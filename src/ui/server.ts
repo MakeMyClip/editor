@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createWriteStream, existsSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -124,6 +124,33 @@ function isLoopbackHost(host: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Parse a single-range `Range: bytes=a-b` header. Returns null for no (or a
+ * multi-range) header and for an empty file, which are answered with the whole
+ * file, and 'invalid' for a range outside the file.
+ */
+export function parseRange(
+  header: string | undefined,
+  size: number,
+): [number, number] | null | 'invalid' {
+  const m = header?.match(/^bytes=(\d*)-(\d*)$/i);
+  // An empty file has no bytes to range over; it is sent whole (and empty).
+  if (!m || size === 0) return null;
+  const [, a = '', b = ''] = m;
+  if (a === '' && b === '') return 'invalid';
+  let start: number;
+  let end: number;
+  if (a === '') {
+    start = Math.max(0, size - Number(b));
+    end = size - 1;
+  } else {
+    start = Number(a);
+    end = b === '' ? size - 1 : Math.min(Number(b), size - 1);
+  }
+  if (start >= size || start > end) return 'invalid';
+  return [start, end];
 }
 
 export interface UiServerOptions {
@@ -792,27 +819,35 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
               ? 'image/png'
               : 'application/octet-stream';
 
-    // Hono on Node can stream via a ReadableStream from a file. For v0.1
-    // we use Node's createReadStream wrapped in a web stream.
-    const { createReadStream } = await import('node:fs');
-    const nodeStream = createReadStream(path);
-    const webStream = new ReadableStream({
-      start(controller) {
-        nodeStream.on('data', (chunk) => controller.enqueue(chunk as Uint8Array));
-        nodeStream.on('end', () => controller.close());
-        nodeStream.on('error', (err) => controller.error(err));
-      },
-      cancel() {
-        nodeStream.destroy();
-      },
-    });
-
-    return new Response(webStream, {
-      headers: {
-        'Content-Type': mime,
-        'Content-Length': String(size),
-      },
-    });
+    // Our exports keep the mp4 index at the end, so a player without ranges
+    // downloads the whole file before the first frame. Ranges apply to GET
+    // only. `If-Range` asks for the range only if the file is unchanged, which
+    // this route can't check, so such a request gets the whole file.
+    const isHead = c.req.method === 'HEAD';
+    const range =
+      isHead || c.req.header('if-range') ? null : parseRange(c.req.header('range'), size);
+    if (range === 'invalid') {
+      return c.body(null, 416, { 'Content-Range': `bytes */${size}` });
+    }
+    const [start, end] = range ?? [0, size - 1];
+    const headers: Record<string, string> = {
+      'Content-Type': mime,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(end - start + 1),
+    };
+    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    const status = range ? 206 : 200;
+    // A HEAD reply has no body; opening the file for it would leave it open.
+    if (isHead) return c.body(null, status, headers);
+    // No range means the whole file, which also covers an empty one (end -1).
+    // The signal closes the file when the player drops the request.
+    const body = Readable.toWeb(
+      createReadStream(path, {
+        ...(range ? { start, end } : {}),
+        signal: c.req.raw.signal,
+      }),
+    ) as ReadableStream;
+    return c.body(body, status, headers);
   });
 
   /**

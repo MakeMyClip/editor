@@ -34,6 +34,7 @@ const SAMPLES: Record<CompositionOpKind, CompositionOp> = {
   moveClip: { op: 'moveClip', clipId: 'c1', startSec: 2, toTrackId: 'v1' },
   setTrim: { op: 'setTrim', clipId: 'c1', sourceInSec: 1, sourceOutSec: 3 },
   setDuration: { op: 'setDuration', clipId: 't1', durationSec: 5 },
+  setText: { op: 'setText', clipId: 't1', text: 'Hi', style: { fontSize: 72, background: null } },
   splitClip: { op: 'splitClip', clipId: 'c1', atSec: 2, newClipId: 'c1b' },
   silenceCut: {
     op: 'silenceCut',
