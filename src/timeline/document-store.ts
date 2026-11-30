@@ -19,6 +19,8 @@ import {
   type DocOpLog,
   type DocOpLogEntry,
   emptyDocOpLog,
+  isRedoBlocked,
+  isUndoBlocked,
   parseDocOpLog,
   reconcile,
   recordOps,
@@ -391,35 +393,47 @@ export async function applyVerbs(
 }
 
 /** Undo the most recent recorded edit (apply its inverse), moving the op-log
- *  cursor back. `undone: false` when there is nothing to undo. */
+ *  cursor back. `undone: false` when there is nothing to undo; `blocked` then
+ *  says the history goes on but its next step was recorded by a newer version. */
 export async function undoLastDocOp(timeline: string = MAIN_TIMELINE): Promise<{
   undone: boolean;
+  blocked: boolean;
   doc: Composition;
   label: string | null;
 }> {
+  let blocked = false;
   const committed = await commitDocAndLog(timeline, false, (current, log) => {
     const step = undoLog(log);
+    blocked = isUndoBlocked(log);
     if (!step) return null;
     return { doc: applyOps(current, step.entry.inverse), log: step.log, result: step.entry.label };
   });
-  if (!committed) return { undone: false, doc: await readComposition(timeline), label: null };
-  return { undone: true, doc: committed.doc, label: committed.result };
+  if (!committed) {
+    return { undone: false, blocked, doc: await readComposition(timeline), label: null };
+  }
+  return { undone: true, blocked: false, doc: committed.doc, label: committed.result };
 }
 
 /** Redo the most recently undone edit (re-apply its forward ops), moving the
- *  cursor forward. `redone: false` when there is nothing to redo. */
+ *  cursor forward. `redone: false` when there is nothing to redo; `blocked` then
+ *  says the next step to redo was recorded by a newer version. */
 export async function redoDocOp(timeline: string = MAIN_TIMELINE): Promise<{
   redone: boolean;
+  blocked: boolean;
   doc: Composition;
   label: string | null;
 }> {
+  let blocked = false;
   const committed = await commitDocAndLog(timeline, false, (current, log) => {
     const step = redoLog(log);
+    blocked = isRedoBlocked(log);
     if (!step) return null;
     return { doc: applyOps(current, step.entry.forward), log: step.log, result: step.entry.label };
   });
-  if (!committed) return { redone: false, doc: await readComposition(timeline), label: null };
-  return { redone: true, doc: committed.doc, label: committed.result };
+  if (!committed) {
+    return { redone: false, blocked, doc: await readComposition(timeline), label: null };
+  }
+  return { redone: true, blocked: false, doc: committed.doc, label: committed.result };
 }
 
 /**

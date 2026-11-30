@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runTimeline } from '../src/cli-timeline.js';
 import { emptyComposition } from '../src/timeline/composition.js';
-import { canRedo, canUndo } from '../src/timeline/doc-op-log.js';
+import { canRedo, canUndo, historyBlockedMessage } from '../src/timeline/doc-op-log.js';
 import {
   compositionOpsPath,
   compositionPath,
@@ -206,14 +206,19 @@ describe('op-log entries written by a newer clip', () => {
 
     const log = await readDocOpLog();
     expect(log.entries).toHaveLength(3);
-    expect(log.entries[1]).toEqual({ unreadable: true, raw: future });
+    expect(log.entries[1]).toEqual({
+      unreadable: true,
+      id: expect.any(String),
+      label: 'futureOp',
+      raw: future,
+    });
 
     // Undo works down to the entry it can't read...
     expect((await undoLastDocOp()).undone).toBe(true);
     expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
     // ...and stops there, leaving the document and the cursor as they are.
     const blocked = await readComposition();
-    expect((await undoLastDocOp()).undone).toBe(false);
+    expect(await undoLastDocOp()).toMatchObject({ undone: false, blocked: true });
     expect(await readComposition()).toEqual(blocked);
     expect((await readDocOpLog()).cursor).toBe(2);
     expect(canUndo(await readDocOpLog())).toBe(false);
@@ -235,7 +240,7 @@ describe('op-log entries written by a newer clip', () => {
     const future = await recordedByNewerClip(1);
 
     expect(canRedo(await readDocOpLog())).toBe(false);
-    expect((await redoDocOp()).redone).toBe(false);
+    expect(await redoDocOp()).toMatchObject({ redone: false, blocked: true });
     expect((await undoLastDocOp()).undone).toBe(true);
     expect((await readComposition()).tracks).toEqual([]);
     expect((await redoDocOp()).redone).toBe(true);
@@ -243,7 +248,7 @@ describe('op-log entries written by a newer clip', () => {
     expect((await storedLog()).entries[1]).toEqual(future);
   });
 
-  it('clip timeline log lists the entry as unreadable and reports undo/redo correctly', async () => {
+  it('clip timeline log lists the entry as unreadable; undo says why it stopped', async () => {
     await mutateComposition(addTrack('v0'));
     await mutateComposition([{ op: 'setCanvas', width: 1280 }]);
     await recordedByNewerClip(1);
@@ -256,8 +261,14 @@ describe('op-log entries written by a newer clip', () => {
       expect(printed.canRedo).toBe(false);
       expect(printed.entries).toEqual([
         { id: expect.any(String), label: 'addTrack', state: 'applied' },
-        { unreadable: true, state: 'applied' },
+        { id: expect.any(String), label: 'futureOp', unreadable: true, state: 'applied' },
       ]);
+
+      await runTimeline(['undo']);
+      expect(JSON.parse(String(write.mock.calls[1]?.[0]))).toEqual({
+        undone: false,
+        message: historyBlockedMessage('undo'),
+      });
     } finally {
       write.mockRestore();
     }
@@ -268,7 +279,7 @@ describe('op-log entries written by a newer clip', () => {
     await writeFile(compositionOpsPath(), JSON.stringify({ ...(await storedLog()), version: 2 }));
 
     expect((await readDocOpLog()).entries).toEqual([]);
-    expect((await undoLastDocOp()).undone).toBe(false);
+    expect(await undoLastDocOp()).toMatchObject({ undone: false, blocked: false });
     expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
   });
 });

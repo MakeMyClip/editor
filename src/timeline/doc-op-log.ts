@@ -24,9 +24,10 @@ import { type CompositionOp, CompositionOpSchema } from './ops.js';
  *
  * Several `clip` versions (the CLI, `clip ui`, the MCP server) can share one
  * workspace, so the log may hold entries written by a newer version — an op kind
- * this one doesn't know. Those load as `UnreadableDocOpLogEntry`: written back
- * verbatim, and undo/redo stop at them, because the document can't be stepped
- * past an edit this version can't reverse or replay.
+ * this one doesn't know, or a field it would drop from a known op. Those load as
+ * `UnreadableDocOpLogEntry`: written back verbatim, and undo/redo stop at them,
+ * because the document can't be stepped past an edit this version can't reverse
+ * or replay in full.
  */
 export interface DocOpLogEntry {
   id: string;
@@ -39,9 +40,12 @@ export interface DocOpLogEntry {
 }
 
 /** A persisted entry this version can't parse, kept as the raw JSON it was read
- *  from so serializing the log writes it back unchanged. */
+ *  from so serializing the log writes it back unchanged. `id` and `label` are
+ *  copied from it when present (empty otherwise), for listing the history. */
 export interface UnreadableDocOpLogEntry {
   unreadable: true;
+  id: string;
+  label: string;
   raw: unknown;
 }
 
@@ -99,6 +103,30 @@ export function canRedo(log: DocOpLog): boolean {
   return readableAt(log, log.cursor) !== null;
 }
 
+function unreadableAt(log: DocOpLog, index: number): boolean {
+  const entry = log.entries[index];
+  return entry !== undefined && !isReadableEntry(entry);
+}
+
+/** Undo is stopped by an entry this version can't read, not by an empty history. */
+export function isUndoBlocked(log: DocOpLog): boolean {
+  return unreadableAt(log, log.cursor - 1);
+}
+
+/** Redo is stopped by an entry this version can't read, not by an empty redo tail. */
+export function isRedoBlocked(log: DocOpLog): boolean {
+  return unreadableAt(log, log.cursor);
+}
+
+/** What to tell the user when `isUndoBlocked` / `isRedoBlocked`. */
+export function historyBlockedMessage(action: 'undo' | 'redo'): string {
+  const which = action === 'undo' ? 'The next edit to undo' : 'The next edit to redo';
+  return (
+    `${which} was recorded by a newer clip version, and this one can't ${action} it. ` +
+    `Update clip, or ${action} it with the version that made it.`
+  );
+}
+
 /** The entry an undo would reverse (apply its `inverse`) plus the log with the
  *  cursor moved back, or null if there is nothing to undo — including when the
  *  entry is one this version can't read. */
@@ -131,17 +159,44 @@ export function reconcile(log: DocOpLog, docRev: number): DocOpLog {
 
 /** Parse + validate a persisted log. Throws on a malformed envelope — not an
  *  object, wrong `version`, bad `rev`/`cursor` (the reader treats that the same
- *  as a desync: drop history, keep the doc). An entry that fails validation, such
- *  as one holding an op kind from a newer version, becomes an
- *  `UnreadableDocOpLogEntry` instead. */
+ *  as a desync: drop history, keep the doc). An entry that fails validation, or
+ *  whose ops carry fields validation would drop — both what a newer version
+ *  writes — becomes an `UnreadableDocOpLogEntry` instead. */
 export function parseDocOpLog(raw: unknown): DocOpLog {
   const file = DocOpLogSchema.parse(raw);
   return { ...file, entries: file.entries.map(parseEntry) };
 }
 
+const EntryNameSchema = z.object({ id: z.string().catch(''), label: z.string().catch('') });
+
 function parseEntry(raw: unknown): StoredDocOpLogEntry {
   const parsed = DocOpLogEntrySchema.safeParse(raw);
-  return parsed.success ? (parsed.data as unknown as DocOpLogEntry) : { unreadable: true, raw };
+  if (parsed.success && !dropsFields(raw, parsed.data, ['forward', 'inverse'])) {
+    return parsed.data as unknown as DocOpLogEntry;
+  }
+  const name = EntryNameSchema.safeParse(raw);
+  return { unreadable: true, id: name.data?.id ?? '', label: name.data?.label ?? '', raw };
+}
+
+/** Whether `parsed` lost a key that `raw` has, under the given top-level keys (or
+ *  anywhere, when none are given). Zod drops unknown keys, so a field a newer
+ *  version added to a known op would otherwise vanish on replay and on the next
+ *  write. Defaults that parsing adds are fine. */
+function dropsFields(raw: unknown, parsed: unknown, keys?: string[]): boolean {
+  if (Array.isArray(raw)) {
+    return !Array.isArray(parsed) || raw.some((item, i) => dropsFields(item, parsed[i]));
+  }
+  if (raw === null || typeof raw !== 'object') return false;
+  if (parsed === null || typeof parsed !== 'object') return true;
+  return (keys ?? Object.keys(raw)).some(
+    (key) =>
+      Object.hasOwn(raw, key) &&
+      (!Object.hasOwn(parsed, key) ||
+        dropsFields(
+          (raw as Record<string, unknown>)[key],
+          (parsed as Record<string, unknown>)[key],
+        )),
+  );
 }
 
 export function serializeDocOpLog(log: DocOpLog): string {

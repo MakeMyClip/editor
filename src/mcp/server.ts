@@ -13,6 +13,7 @@ import {
   compileTimeline,
 } from '../timeline/compile.js';
 import type { Composition } from '../timeline/composition.js';
+import { historyBlockedMessage } from '../timeline/doc-op-log.js';
 import {
   applyVerbs,
   listTimelines,
@@ -292,8 +293,12 @@ export function buildMcpServer(): McpServer {
     },
     async ({ timeline = MAIN_TIMELINE }) =>
       answeringTimelineErrors(async () => {
-        const { undone, label } = await undoLastDocOp(timeline);
-        return jsonResult(undone ? { undone, label } : { undone, message: 'Nothing to undo.' });
+        const { undone, blocked, label } = await undoLastDocOp(timeline);
+        if (undone) return jsonResult({ undone, label });
+        return jsonResult({
+          undone,
+          message: blocked ? historyBlockedMessage('undo') : 'Nothing to undo.',
+        });
       }),
   );
 
@@ -306,8 +311,12 @@ export function buildMcpServer(): McpServer {
     },
     async ({ timeline = MAIN_TIMELINE }) =>
       answeringTimelineErrors(async () => {
-        const { redone, label } = await redoDocOp(timeline);
-        return jsonResult(redone ? { redone, label } : { redone, message: 'Nothing to redo.' });
+        const { redone, blocked, label } = await redoDocOp(timeline);
+        if (redone) return jsonResult({ redone, label });
+        return jsonResult({
+          redone,
+          message: blocked ? historyBlockedMessage('redo') : 'Nothing to redo.',
+        });
       }),
   );
 

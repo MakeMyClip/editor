@@ -30,7 +30,7 @@ import {
   TargetLufsSchema,
   type TextStyle,
 } from './timeline/composition.js';
-import { canRedo, canUndo, isReadableEntry } from './timeline/doc-op-log.js';
+import { canRedo, canUndo, historyBlockedMessage, isReadableEntry } from './timeline/doc-op-log.js';
 import {
   deleteTimeline,
   listTimelines,
@@ -834,21 +834,27 @@ export async function runTimeline(args: string[]): Promise<void> {
     }
 
     case 'undo': {
-      const { undone, doc, label } = await undoLastDocOp(timeline);
+      const { undone, blocked, doc, label } = await undoLastDocOp(timeline);
       out(
         undone
           ? { undone: true, label, rev: doc.rev }
-          : { undone: false, message: 'Nothing to undo.' },
+          : {
+              undone: false,
+              message: blocked ? historyBlockedMessage('undo') : 'Nothing to undo.',
+            },
       );
       return;
     }
 
     case 'redo': {
-      const { redone, doc, label } = await redoDocOp(timeline);
+      const { redone, blocked, doc, label } = await redoDocOp(timeline);
       out(
         redone
           ? { redone: true, label, rev: doc.rev }
-          : { redone: false, message: 'Nothing to redo.' },
+          : {
+              redone: false,
+              message: blocked ? historyBlockedMessage('redo') : 'Nothing to redo.',
+            },
       );
       return;
     }
@@ -861,7 +867,9 @@ export async function runTimeline(args: string[]): Promise<void> {
         canUndo: canUndo(log),
         canRedo: canRedo(log),
         entries: log.entries.map((e, i) => ({
-          ...(isReadableEntry(e) ? { id: e.id, label: e.label } : { unreadable: true }),
+          id: e.id,
+          label: e.label,
+          ...(isReadableEntry(e) ? {} : { unreadable: true }),
           state: i < log.cursor ? 'applied' : 'undone',
         })),
       });

@@ -5,7 +5,10 @@ import {
   canUndo,
   type DocOpLogEntry,
   emptyDocOpLog,
+  historyBlockedMessage,
   isReadableEntry,
+  isRedoBlocked,
+  isUndoBlocked,
   parseDocOpLog,
   reconcile,
   recordOps,
@@ -174,9 +177,58 @@ describe('persistence (parse / serialize)', () => {
   it('keeps an entry it cannot parse, such as an op kind from a newer clip, as unreadable', () => {
     const log = parseDocOpLog({ version: 1, rev: 2, cursor: 2, entries: [KNOWN, FUTURE] });
     expect(log.entries[0]).toEqual(KNOWN);
-    expect(log.entries[1]).toEqual({ unreadable: true, raw: FUTURE });
+    expect(log.entries[1]).toEqual({
+      unreadable: true,
+      id: 'dop_2',
+      label: 'futureOp',
+      raw: FUTURE,
+    });
     expect(isReadableEntry(KNOWN)).toBe(true);
     expect(log.entries.map((e) => isReadableEntry(e))).toEqual([true, false]);
+  });
+
+  it('treats a known op carrying a field this version would drop as unreadable', () => {
+    const extended = [
+      { ...KNOWN, forward: [{ op: 'setCanvas', width: 1280, curve: 'ease' }] },
+      {
+        ...KNOWN,
+        forward: [
+          {
+            op: 'setTransform',
+            clipId: 'c1',
+            transform: { scale: 2, skewDeg: 5 },
+          },
+        ],
+      },
+    ];
+    const log = parseDocOpLog({ version: 1, rev: 2, cursor: 2, entries: extended });
+    expect(log.entries.map((e) => isReadableEntry(e))).toEqual([false, false]);
+    expect(JSON.parse(serializeDocOpLog(log)).entries).toEqual(extended);
+  });
+
+  it('an entry whose ops only leave out defaulted fields stays readable', () => {
+    // A text clip without `effects` or `style`: parsing fills both in.
+    const raw = {
+      id: 'dop_1',
+      label: 'addClip',
+      forward: [
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: { kind: 'text', id: 't1', text: 'hi', startSec: 0, durationSec: 2 },
+        },
+      ],
+      inverse: [{ op: 'removeClip', clipId: 't1' }],
+    };
+    const log = parseDocOpLog({ version: 1, rev: 1, cursor: 1, entries: [raw] });
+    expect(log.entries.map((e) => isReadableEntry(e))).toEqual([true]);
+    expect(log.entries[0]).toMatchObject({ forward: [{ clip: { effects: [] } }] });
+  });
+
+  it('an unreadable entry without an id or label lists with empty ones', () => {
+    const log = parseDocOpLog({ version: 1, rev: 1, cursor: 1, entries: [42] });
+    expect(log.entries).toEqual([{ unreadable: true, id: '', label: '', raw: 42 }]);
+    expect(JSON.parse(serializeDocOpLog(log)).entries).toEqual([42]);
   });
 
   it('writes an unreadable entry back verbatim', () => {
@@ -192,7 +244,7 @@ describe('persistence (parse / serialize)', () => {
 });
 
 describe('unreadable entries (written by a newer clip)', () => {
-  const unreadable = { unreadable: true as const, raw: FUTURE };
+  const unreadable = { unreadable: true as const, id: 'dop_2', label: 'futureOp', raw: FUTURE };
   const a = entry('a', [{ op: 'setCanvas', width: 1 }], [{ op: 'setCanvas', width: 9 }]);
   const b = entry('b', [{ op: 'setCanvas', width: 2 }], [{ op: 'setCanvas', width: 1 }]);
 
@@ -204,13 +256,22 @@ describe('unreadable entries (written by a newer clip)', () => {
     const blocked = step?.log ?? log;
     expect(canUndo(blocked)).toBe(false);
     expect(undo(blocked)).toBeNull();
+    expect(isUndoBlocked(blocked)).toBe(true);
+    expect(isUndoBlocked(log)).toBe(false);
   });
 
   it('redo stops at an entry it cannot read; undo below it still works', () => {
     const log = { ...emptyDocOpLog(2), entries: [a, unreadable], cursor: 1 };
     expect(canRedo(log)).toBe(false);
     expect(redo(log)).toBeNull();
+    expect(isRedoBlocked(log)).toBe(true);
     expect(undo(log)?.entry.id).toBe('a');
+  });
+
+  it('an empty history or redo tail is not blocked', () => {
+    expect(isUndoBlocked(emptyDocOpLog())).toBe(false);
+    expect(isRedoBlocked(recordOps(emptyDocOpLog(), a))).toBe(false);
+    expect(historyBlockedMessage('undo')).toMatch(/newer clip version/);
   });
 
   it('a fresh edit keeps the unreadable entries below the cursor, verbatim on disk', () => {
