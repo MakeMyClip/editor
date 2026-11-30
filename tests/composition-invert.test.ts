@@ -124,6 +124,27 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     expectRoundtrip(richDoc(), { op: 'setDuration', clipId: 't1', durationSec: 6 });
   });
 
+  it('setText', () => {
+    expectRoundtrip(richDoc(), { op: 'setText', clipId: 't1', text: 'hello' });
+    expectRoundtrip(richDoc(), {
+      op: 'setText',
+      clipId: 't1',
+      style: { fontSize: 96, color: 'yellow', background: 'black' },
+    });
+  });
+
+  it('setText leaves a style field passed as undefined alone', () => {
+    const doc = applyOps(richDoc(), [
+      { op: 'setText', clipId: 't1', style: { fontSize: 96 } },
+      { op: 'setText', clipId: 't1', style: { fontSize: undefined, anchor: 'top-center' } },
+    ]);
+    const clip = doc.tracks.flatMap((t) => t.clips).find((c) => c.id === 't1');
+    expect(clip?.kind === 'text' && clip.style).toMatchObject({
+      fontSize: 96,
+      anchor: 'top-center',
+    });
+  });
+
   it('splitClip (media) WITH a following transition', () => {
     expectRoundtrip(richDoc(), { op: 'splitClip', clipId: 'c1', atSec: 2, newClipId: 'c1b' });
   });
