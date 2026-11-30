@@ -51,7 +51,9 @@ async function dominant(sheet: string, x: number): Promise<'red' | 'green' | 'bl
   return r >= g && r >= b ? 'red' : g >= b ? 'green' : 'blue';
 }
 
-describe.skipIf(!IS_CI)('timeline review against real FFmpeg', () => {
+// The first case runs FFmpeg 14 times, so a busy machine can stretch it past
+// vitest's 5 s default; 120 s matches the other real-FFmpeg integration tests.
+describe.skipIf(!IS_CI)('timeline review against real FFmpeg', { timeout: 120_000 }, () => {
   it('flags a cut planted mid-tone, passes one at a pause, and returns images over MCP', async () => {
     // 6s: a tone for the first 1.5s of every 3s, silence otherwise.
     const path = join(workspace, 'pauses.mp4');
