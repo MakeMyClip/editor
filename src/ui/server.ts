@@ -23,6 +23,7 @@ import {
   checkExportable,
   compileTimeline,
 } from '../timeline/compile.js';
+import { canRedo, canUndo } from '../timeline/doc-op-log.js';
 import {
   applyVerbs,
   CompositionConflictError,
@@ -506,8 +507,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   app.get('/api/timeline/history', async (c) => {
     const log = await readDocOpLog(timelineOf(c));
     return c.json({
-      canUndo: log.cursor > 0,
-      canRedo: log.cursor < log.entries.length,
+      canUndo: canUndo(log),
+      canRedo: canRedo(log),
     });
   });
 

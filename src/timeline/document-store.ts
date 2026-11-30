@@ -226,8 +226,9 @@ function labelForOps(ops: CompositionOp[]): string {
 }
 
 /** Read the raw op-log file. Missing OR corrupt → an empty log: undo history is a
- *  convenience, never worth failing a read for. The caller reconciles it against
- *  the authoritative document rev. */
+ *  convenience, never worth failing a read for. Entries a newer `clip` wrote are
+ *  kept (see `parseDocOpLog`), so this version's next write doesn't erase them.
+ *  The caller reconciles the log against the authoritative document rev. */
 async function readDocOpLogFile(timeline: string): Promise<DocOpLog> {
   await ensureWorkspace();
   let raw: string;

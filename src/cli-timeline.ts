@@ -30,6 +30,7 @@ import {
   TargetLufsSchema,
   type TextStyle,
 } from './timeline/composition.js';
+import { canRedo, canUndo, isReadableEntry } from './timeline/doc-op-log.js';
 import {
   deleteTimeline,
   listTimelines,
@@ -857,11 +858,10 @@ export async function runTimeline(args: string[]): Promise<void> {
       out({
         rev: log.rev,
         cursor: log.cursor,
-        canUndo: log.cursor > 0,
-        canRedo: log.cursor < log.entries.length,
+        canUndo: canUndo(log),
+        canRedo: canRedo(log),
         entries: log.entries.map((e, i) => ({
-          id: e.id,
-          label: e.label,
+          ...(isReadableEntry(e) ? { id: e.id, label: e.label } : { unreadable: true }),
           state: i < log.cursor ? 'applied' : 'undone',
         })),
       });

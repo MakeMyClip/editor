@@ -5,6 +5,7 @@ import {
   canUndo,
   type DocOpLogEntry,
   emptyDocOpLog,
+  isReadableEntry,
   parseDocOpLog,
   reconcile,
   recordOps,
@@ -26,6 +27,20 @@ const M = 'm_aaaaaaaaaaaa' as MediaId;
 function entry(id: string, forward: CompositionOp[], inverse: CompositionOp[]): DocOpLogEntry {
   return { id, label: forward.map((o) => o.op).join('+'), forward, inverse };
 }
+
+const KNOWN = entry(
+  'dop_1',
+  [{ op: 'setCanvas', width: 1280 }],
+  [{ op: 'setCanvas', width: 1920 }],
+);
+
+/** An entry as a newer clip writes it: an op kind this version doesn't know. */
+const FUTURE = {
+  id: 'dop_2',
+  label: 'futureOp',
+  forward: [{ op: 'futureOp', clipId: 'c1', value: 2 }],
+  inverse: [{ op: 'futureOp', clipId: 'c1', value: 1 }],
+};
 
 describe('applyOpsTracked', () => {
   it('matches applyOps forward and returns an inverse that undoes the whole batch', () => {
@@ -156,14 +171,52 @@ describe('persistence (parse / serialize)', () => {
     });
   });
 
-  it('rejects a log carrying a malformed op', () => {
-    expect(() =>
-      parseDocOpLog({
-        version: 1,
-        rev: 0,
-        cursor: 0,
-        entries: [{ id: 'x', label: 'bad', forward: [{ op: 'nope' }], inverse: [] }],
-      }),
-    ).toThrow();
+  it('keeps an entry it cannot parse, such as an op kind from a newer clip, as unreadable', () => {
+    const log = parseDocOpLog({ version: 1, rev: 2, cursor: 2, entries: [KNOWN, FUTURE] });
+    expect(log.entries[0]).toEqual(KNOWN);
+    expect(log.entries[1]).toEqual({ unreadable: true, raw: FUTURE });
+    expect(isReadableEntry(KNOWN)).toBe(true);
+    expect(log.entries.map((e) => isReadableEntry(e))).toEqual([true, false]);
+  });
+
+  it('writes an unreadable entry back verbatim', () => {
+    const file = { version: 1, rev: 2, cursor: 2, entries: [KNOWN, FUTURE] };
+    expect(JSON.parse(serializeDocOpLog(parseDocOpLog(file)))).toEqual(file);
+  });
+
+  it('still rejects a malformed file: wrong version, not an object, entries not a list', () => {
+    expect(() => parseDocOpLog({ version: 2, rev: 0, cursor: 0, entries: [] })).toThrow();
+    expect(() => parseDocOpLog('not a log')).toThrow();
+    expect(() => parseDocOpLog({ version: 1, entries: { 0: KNOWN } })).toThrow();
+  });
+});
+
+describe('unreadable entries (written by a newer clip)', () => {
+  const unreadable = { unreadable: true as const, raw: FUTURE };
+  const a = entry('a', [{ op: 'setCanvas', width: 1 }], [{ op: 'setCanvas', width: 9 }]);
+  const b = entry('b', [{ op: 'setCanvas', width: 2 }], [{ op: 'setCanvas', width: 1 }]);
+
+  it('undo reverses the entries above one it cannot read, then stops there', () => {
+    const log = { ...emptyDocOpLog(3), entries: [a, unreadable, b], cursor: 3 };
+    const step = undo(log);
+    expect(step?.entry.id).toBe('b');
+    expect(step?.log.cursor).toBe(2);
+    const blocked = step?.log ?? log;
+    expect(canUndo(blocked)).toBe(false);
+    expect(undo(blocked)).toBeNull();
+  });
+
+  it('redo stops at an entry it cannot read; undo below it still works', () => {
+    const log = { ...emptyDocOpLog(2), entries: [a, unreadable], cursor: 1 };
+    expect(canRedo(log)).toBe(false);
+    expect(redo(log)).toBeNull();
+    expect(undo(log)?.entry.id).toBe('a');
+  });
+
+  it('a fresh edit keeps the unreadable entries below the cursor, verbatim on disk', () => {
+    const log = recordOps({ ...emptyDocOpLog(2), entries: [a, unreadable], cursor: 2 }, b);
+    expect(log.entries).toEqual([a, unreadable, b]);
+    expect(log.cursor).toBe(3);
+    expect(JSON.parse(serializeDocOpLog(log)).entries).toEqual([a, FUTURE, b]);
   });
 });
