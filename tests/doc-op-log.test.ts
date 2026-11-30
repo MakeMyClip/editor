@@ -14,6 +14,7 @@ import {
   recordOps,
   redo,
   serializeDocOpLog,
+  UNREADABLE_ENTRY,
   undo,
 } from '../src/timeline/doc-op-log.js';
 import {
@@ -178,7 +179,7 @@ describe('persistence (parse / serialize)', () => {
     const log = parseDocOpLog({ version: 1, rev: 2, cursor: 2, entries: [KNOWN, FUTURE] });
     expect(log.entries[0]).toEqual(KNOWN);
     expect(log.entries[1]).toEqual({
-      unreadable: true,
+      unreadable: UNREADABLE_ENTRY,
       id: 'dop_2',
       label: 'futureOp',
       raw: FUTURE,
@@ -227,13 +228,20 @@ describe('persistence (parse / serialize)', () => {
 
   it('an unreadable entry without an id or label lists with empty ones', () => {
     const log = parseDocOpLog({ version: 1, rev: 1, cursor: 1, entries: [42] });
-    expect(log.entries).toEqual([{ unreadable: true, id: '', label: '', raw: 42 }]);
+    expect(log.entries).toEqual([{ unreadable: UNREADABLE_ENTRY, id: '', label: '', raw: 42 }]);
     expect(JSON.parse(serializeDocOpLog(log)).entries).toEqual([42]);
   });
 
   it('writes an unreadable entry back verbatim', () => {
     const file = { version: 1, rev: 2, cursor: 2, entries: [KNOWN, FUTURE] };
     expect(JSON.parse(serializeDocOpLog(parseDocOpLog(file)))).toEqual(file);
+  });
+
+  it('an entry with its own `unreadable` key is still read and written as itself', () => {
+    const file = { version: 1, rev: 1, cursor: 1, entries: [{ ...KNOWN, unreadable: true }] };
+    const log = parseDocOpLog(file);
+    expect(canUndo(log)).toBe(true);
+    expect(JSON.parse(serializeDocOpLog(log))).toEqual(file);
   });
 
   it('keeps keys a newer version added to the file or to a readable entry', () => {
@@ -258,7 +266,12 @@ describe('persistence (parse / serialize)', () => {
 });
 
 describe('unreadable entries (written by a newer clip)', () => {
-  const unreadable = { unreadable: true as const, id: 'dop_2', label: 'futureOp', raw: FUTURE };
+  const unreadable = {
+    unreadable: UNREADABLE_ENTRY,
+    id: 'dop_2',
+    label: 'futureOp',
+    raw: FUTURE,
+  };
   const a = entry('a', [{ op: 'setCanvas', width: 1 }], [{ op: 'setCanvas', width: 9 }]);
   const b = entry('b', [{ op: 'setCanvas', width: 2 }], [{ op: 'setCanvas', width: 1 }]);
 

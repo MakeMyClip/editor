@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runTimeline } from '../src/cli-timeline.js';
 import { emptyComposition } from '../src/timeline/composition.js';
-import { canRedo, canUndo, historyBlockedMessage } from '../src/timeline/doc-op-log.js';
+import {
+  canRedo,
+  canUndo,
+  historyBlockedMessage,
+  UNREADABLE_ENTRY,
+} from '../src/timeline/doc-op-log.js';
 import {
   compositionOpsPath,
   compositionPath,
@@ -207,7 +212,7 @@ describe('op-log entries written by a newer clip', () => {
     const log = await readDocOpLog();
     expect(log.entries).toHaveLength(3);
     expect(log.entries[1]).toEqual({
-      unreadable: true,
+      unreadable: UNREADABLE_ENTRY,
       id: expect.any(String),
       label: 'futureOp',
       raw: future,

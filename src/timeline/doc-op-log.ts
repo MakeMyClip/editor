@@ -39,11 +39,15 @@ export interface DocOpLogEntry {
   inverse: CompositionOp[];
 }
 
+/** Tags an `UnreadableDocOpLogEntry`. A symbol, so no key or value read from
+ *  JSON (a readable entry keeps keys it doesn't know) can pass for it. */
+export const UNREADABLE_ENTRY: unique symbol = Symbol('unreadable op-log entry');
+
 /** A persisted entry this version can't parse, kept as the raw JSON it was read
  *  from so serializing the log writes it back unchanged. `id` and `label` are
  *  copied from it when present (empty otherwise), for listing the history. */
 export interface UnreadableDocOpLogEntry {
-  unreadable: true;
+  unreadable: typeof UNREADABLE_ENTRY;
   id: string;
   label: string;
   raw: unknown;
@@ -90,7 +94,7 @@ export function recordOps(log: DocOpLog, entry: DocOpLogEntry): DocOpLog {
 }
 
 export function isReadableEntry(entry: StoredDocOpLogEntry): entry is DocOpLogEntry {
-  return !('unreadable' in entry);
+  return (entry as { unreadable?: unknown }).unreadable !== UNREADABLE_ENTRY;
 }
 
 function readableAt(log: DocOpLog, index: number): DocOpLogEntry | null {
@@ -179,7 +183,12 @@ function parseEntry(raw: unknown): StoredDocOpLogEntry {
     return { ...(raw as object), ...parsed.data } as unknown as DocOpLogEntry;
   }
   const name = EntryNameSchema.safeParse(raw);
-  return { unreadable: true, id: name.data?.id ?? '', label: name.data?.label ?? '', raw };
+  return {
+    unreadable: UNREADABLE_ENTRY,
+    id: name.data?.id ?? '',
+    label: name.data?.label ?? '',
+    raw,
+  };
 }
 
 /** Whether `parsed` lost a key that `raw` has, under the given top-level keys (or
