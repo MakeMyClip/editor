@@ -166,7 +166,8 @@ export function reconcile(log: DocOpLog, docRev: number): DocOpLog {
  *  writes — becomes an `UnreadableDocOpLogEntry` instead. */
 export function parseDocOpLog(raw: unknown): DocOpLog {
   const file = DocOpLogSchema.parse(raw);
-  return { ...file, entries: file.entries.map(parseEntry) };
+  // Keys a newer version added to the file ride along, so a write keeps them.
+  return { ...(raw as object), ...file, entries: file.entries.map(parseEntry) };
 }
 
 const EntryNameSchema = z.object({ id: z.string().catch(''), label: z.string().catch('') });
@@ -174,7 +175,8 @@ const EntryNameSchema = z.object({ id: z.string().catch(''), label: z.string().c
 function parseEntry(raw: unknown): StoredDocOpLogEntry {
   const parsed = DocOpLogEntrySchema.safeParse(raw);
   if (parsed.success && !dropsFields(raw, parsed.data, ['forward', 'inverse'])) {
-    return parsed.data as unknown as DocOpLogEntry;
+    // Entry-level keys this version doesn't know don't affect replay; keep them.
+    return { ...(raw as object), ...parsed.data } as unknown as DocOpLogEntry;
   }
   const name = EntryNameSchema.safeParse(raw);
   return { unreadable: true, id: name.data?.id ?? '', label: name.data?.label ?? '', raw };

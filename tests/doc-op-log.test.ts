@@ -236,6 +236,20 @@ describe('persistence (parse / serialize)', () => {
     expect(JSON.parse(serializeDocOpLog(parseDocOpLog(file)))).toEqual(file);
   });
 
+  it('keeps keys a newer version added to the file or to a readable entry', () => {
+    const file = {
+      version: 1,
+      rev: 2,
+      cursor: 1,
+      writtenBy: '9.9.9',
+      entries: [{ ...KNOWN, groupId: 'g1' }],
+    };
+    const log = parseDocOpLog(file);
+    expect(log.entries.map((e) => isReadableEntry(e))).toEqual([true]);
+    expect(JSON.parse(serializeDocOpLog(log))).toEqual(file);
+    expect(JSON.parse(serializeDocOpLog(undo(log)?.log ?? log))).toEqual({ ...file, cursor: 0 });
+  });
+
   it('still rejects a malformed file: wrong version, not an object, entries not a list', () => {
     expect(() => parseDocOpLog({ version: 2, rev: 0, cursor: 0, entries: [] })).toThrow();
     expect(() => parseDocOpLog('not a log')).toThrow();
