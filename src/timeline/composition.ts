@@ -125,6 +125,17 @@ export const TextStyleSchema = z.object({
 });
 export type TextStyle = z.infer<typeof TextStyleSchema>;
 
+/** Some of a text style, for an edit. Unlike `TextStyleSchema.partial()`, it
+ *  fills in no defaults, so a stored edit replayed by redo only changes the
+ *  fields it names. */
+export const TextStylePatchSchema = z.object({
+  fontSize: z.number().int().positive().optional(),
+  color: z.string().optional(),
+  background: z.string().nullable().optional(),
+  anchor: AnchorSchema.optional(),
+  margin: TextStyleSchema.shape.margin,
+});
+
 // Fields shared by every clip kind. Spread into each discriminated member.
 const clipCommon = {
   id: z.string().min(1),

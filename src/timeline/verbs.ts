@@ -108,6 +108,22 @@ const EDITABLE_VERB_SCHEMAS = [
     anchor: AnchorSchema.optional(),
   }),
   z.object({
+    verb: z.literal('edit_text'),
+    clipId: z.string(),
+    text: z.string().min(1).optional().describe('New text; omit to keep it.'),
+    fontSize: z.number().int().positive().optional(),
+    color: ColorSchema.optional(),
+    background: ColorSchema.nullable()
+      .optional()
+      .describe('Box color behind the text, or null for none.'),
+    anchor: AnchorSchema.optional(),
+  }),
+  z.object({
+    verb: z.literal('set_duration'),
+    clipId: z.string(),
+    durationSec: z.number().positive().describe('New on-screen length of a text or color clip.'),
+  }),
+  z.object({
     verb: z.literal('add_color'),
     id: z
       .string()
@@ -484,6 +500,25 @@ export async function lowerVerb(
       });
       return [...ensureTrack(comp, trackId), { op: 'addClip', trackId, clip }];
     }
+    case 'edit_text': {
+      const { clipId, verb: _verb, text, ...fields } = verb;
+      // A field passed as undefined is the same as one left out.
+      const style = Object.fromEntries(
+        Object.entries(fields).filter(([, value]) => value !== undefined),
+      );
+      const hasStyle = Object.keys(style).length > 0;
+      if (text === undefined && !hasStyle) return [];
+      return [
+        {
+          op: 'setText',
+          clipId,
+          ...(text !== undefined ? { text } : {}),
+          ...(hasStyle ? { style } : {}),
+        },
+      ];
+    }
+    case 'set_duration':
+      return [{ op: 'setDuration', clipId: verb.clipId, durationSec: verb.durationSec }];
     case 'add_color': {
       const trackId = verb.track ?? ctx.defaultTrack;
       const clip = colorClip({

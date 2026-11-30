@@ -102,6 +102,30 @@ describe('lowerVerb', () => {
     expect(
       await lowerVerb(empty, { verb: 'move', clipId: 'c1', startSec: 2, toTrack: 'v1' }, ctx()),
     ).toEqual([{ op: 'moveClip', clipId: 'c1', startSec: 2, toTrackId: 'v1' }]);
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'edit_text', clipId: 't1', text: 'Hi', fontSize: 72, color: 'yellow' },
+        ctx(),
+      ),
+    ).toEqual([
+      { op: 'setText', clipId: 't1', text: 'Hi', style: { fontSize: 72, color: 'yellow' } },
+    ]);
+    expect(await lowerVerb(empty, { verb: 'edit_text', clipId: 't1' }, ctx())).toEqual([]);
+    expect(
+      await lowerVerb(empty, { verb: 'edit_text', clipId: 't1', fontSize: undefined }, ctx()),
+    ).toEqual([]);
+    // FFmpeg would refuse an unknown color at export, so the verb refuses it now.
+    expect(
+      EditableVerbSchema.safeParse({ verb: 'edit_text', clipId: 't1', color: 'not-a-color' })
+        .success,
+    ).toBe(false);
+    expect(
+      EditableVerbSchema.safeParse({ verb: 'edit_text', clipId: 't1', background: null }).success,
+    ).toBe(true);
+    expect(
+      await lowerVerb(empty, { verb: 'set_duration', clipId: 't1', durationSec: 4 }, ctx()),
+    ).toEqual([{ op: 'setDuration', clipId: 't1', durationSec: 4 }]);
     expect(await lowerVerb(empty, { verb: 'remove', clipId: 'c1' }, ctx())).toEqual([
       { op: 'removeClip', clipId: 'c1' },
     ]);

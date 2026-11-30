@@ -17,6 +17,7 @@ import {
   applyOpsTracked,
   type CompositionOp,
   mediaClip,
+  textClip,
   videoTrack,
 } from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
@@ -145,6 +146,35 @@ describe('persistence (parse / serialize)', () => {
       ),
     );
     expect(parseDocOpLog(JSON.parse(serializeDocOpLog(log)))).toEqual(log);
+  });
+
+  it('keeps a partial text-style edit partial, so redo after a reload changes only what it named', () => {
+    const forward: CompositionOp[] = [{ op: 'setText', clipId: 't1', style: { fontSize: 96 } }];
+    const log = recordOps(emptyDocOpLog(0), entry('dop_1', forward, []));
+    const reloaded = parseDocOpLog(JSON.parse(serializeDocOpLog(log)));
+    expect(reloaded.entries[0]?.forward).toEqual(forward);
+
+    const doc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({
+          id: 't1',
+          text: 'Title',
+          durationSec: 3,
+          startSec: 0,
+          style: { color: 'yellow', anchor: 'top-center' },
+        }),
+      },
+    ]);
+    const redone = applyOps(doc, reloaded.entries[0]?.forward ?? []);
+    const clip = redone.tracks[0]?.clips[0];
+    expect(clip?.kind === 'text' && clip.style).toMatchObject({
+      fontSize: 96,
+      color: 'yellow',
+      anchor: 'top-center',
+    });
   });
 
   it('loads a rev-less / cursor-less legacy log with defaults', () => {
