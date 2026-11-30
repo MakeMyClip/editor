@@ -1,8 +1,15 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runTimeline } from '../src/cli-timeline.js';
 import { emptyComposition } from '../src/timeline/composition.js';
+import {
+  canRedo,
+  canUndo,
+  historyBlockedMessage,
+  UNREADABLE_ENTRY,
+} from '../src/timeline/doc-op-log.js';
 import {
   compositionOpsPath,
   compositionPath,
@@ -15,7 +22,7 @@ import {
   undoLastDocOp,
   writeCompositionIfUnchanged,
 } from '../src/timeline/document-store.js';
-import { mediaClip, videoTrack } from '../src/timeline/ops.js';
+import { type CompositionOp, mediaClip, videoTrack } from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
 
 const M = 'm_aaaaaaaaaaaa' as MediaId;
@@ -170,5 +177,125 @@ describe('op-log lockstep across non-recording doc writers (regressions)', () =>
     expect(reset.rev).toBeGreaterThan(2);
     expect((await readComposition()).rev).toBe(reset.rev);
     expect((await readDocOpLog()).rev).toBe(reset.rev);
+  });
+});
+
+describe('op-log entries written by a newer clip', () => {
+  async function storedLog(): Promise<{ version: number; cursor: number; entries: unknown[] }> {
+    return JSON.parse(await readFile(compositionOpsPath(), 'utf-8'));
+  }
+
+  /** Rewrite entry `index` of the stored log the way a newer clip would have
+   *  recorded it: an op kind this version doesn't know. The rev stays, so the log
+   *  still matches the document. */
+  async function recordedByNewerClip(index: number): Promise<unknown> {
+    const file = await storedLog();
+    const future = {
+      ...(file.entries[index] as object),
+      label: 'futureOp',
+      forward: [{ op: 'futureOp', clipId: 'c1', value: 2 }],
+      inverse: [{ op: 'futureOp', clipId: 'c1', value: 1 }],
+    };
+    file.entries[index] = future;
+    await writeFile(compositionOpsPath(), JSON.stringify(file));
+    return future;
+  }
+
+  const addTrack = (id: string) => [{ op: 'addTrack' as const, track: videoTrack({ id }) }];
+
+  it('keeps the entry through a read and a later write; undo stops at it', async () => {
+    await mutateComposition(addTrack('v0'));
+    await mutateComposition([{ op: 'setCanvas', width: 1280 }]); // the newer clip's edit
+    await mutateComposition(addTrack('v1'));
+    const future = await recordedByNewerClip(1);
+
+    const log = await readDocOpLog();
+    expect(log.entries).toHaveLength(3);
+    expect(log.entries[1]).toEqual({
+      unreadable: UNREADABLE_ENTRY,
+      id: expect.any(String),
+      label: 'futureOp',
+      raw: future,
+    });
+
+    // Undo works down to the entry it can't read...
+    expect((await undoLastDocOp()).undone).toBe(true);
+    expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
+    // ...and stops there, leaving the document and the cursor as they are.
+    const blocked = await readComposition();
+    expect(await undoLastDocOp()).toMatchObject({ undone: false, blocked: true });
+    expect(await readComposition()).toEqual(blocked);
+    expect((await readDocOpLog()).cursor).toBe(2);
+    expect(canUndo(await readDocOpLog())).toBe(false);
+
+    // This version's next edit writes the log again and keeps the entry as it was.
+    await mutateComposition(addTrack('v2'));
+    const stored = await storedLog();
+    expect(stored.entries).toHaveLength(3);
+    expect(stored.entries[1]).toEqual(future);
+    expect((await undoLastDocOp()).undone).toBe(true);
+    expect((await undoLastDocOp()).undone).toBe(false);
+    expect((await storedLog()).entries[1]).toEqual(future);
+  });
+
+  it('redo stops at the entry; undo and redo below it still work', async () => {
+    await mutateComposition(addTrack('v0'));
+    await mutateComposition([{ op: 'setCanvas', width: 1280 }]);
+    await undoLastDocOp(); // the newer clip's edit is now in the redo tail
+    const future = await recordedByNewerClip(1);
+
+    expect(canRedo(await readDocOpLog())).toBe(false);
+    expect(await redoDocOp()).toMatchObject({ redone: false, blocked: true });
+    expect((await undoLastDocOp()).undone).toBe(true);
+    expect((await readComposition()).tracks).toEqual([]);
+    expect((await redoDocOp()).redone).toBe(true);
+    expect((await redoDocOp()).redone).toBe(false);
+    expect((await storedLog()).entries[1]).toEqual(future);
+  });
+
+  it('clip timeline log lists the entry as unreadable; undo says why it stopped', async () => {
+    await mutateComposition(addTrack('v0'));
+    await mutateComposition([{ op: 'setCanvas', width: 1280 }]);
+    await recordedByNewerClip(1);
+
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await runTimeline(['log']);
+      const printed = JSON.parse(String(write.mock.calls[0]?.[0]));
+      expect(printed.canUndo).toBe(false);
+      expect(printed.canRedo).toBe(false);
+      expect(printed.entries).toEqual([
+        { id: expect.any(String), label: 'addTrack', state: 'applied' },
+        { id: expect.any(String), label: 'futureOp', unreadable: true, state: 'applied' },
+      ]);
+
+      await runTimeline(['undo']);
+      expect(JSON.parse(String(write.mock.calls[1]?.[0]))).toEqual({
+        undone: false,
+        message: historyBlockedMessage('undo'),
+      });
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('an edit whose ops carry an extra key is recorded without it, so it stays undoable', async () => {
+    const op = { op: 'setCanvas', width: 1280, note: 'from a script' } as CompositionOp;
+    await mutateComposition([op]);
+
+    const log = await readDocOpLog();
+    expect(canUndo(log)).toBe(true);
+    expect(log.entries[0]).toMatchObject({ forward: [{ op: 'setCanvas', width: 1280 }] });
+    expect((await storedLog()).entries[0]).not.toHaveProperty('forward.0.note');
+    expect((await undoLastDocOp()).undone).toBe(true);
+  });
+
+  it('a file with the wrong version still resets the history', async () => {
+    await mutateComposition(addTrack('v0'));
+    await writeFile(compositionOpsPath(), JSON.stringify({ ...(await storedLog()), version: 2 }));
+
+    expect((await readDocOpLog()).entries).toEqual([]);
+    expect(await undoLastDocOp()).toMatchObject({ undone: false, blocked: false });
+    expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
   });
 });

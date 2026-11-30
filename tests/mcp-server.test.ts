@@ -7,7 +7,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildMcpServer } from '../src/mcp/server.js';
 import { appendOp } from '../src/session/store.js';
-import { mutateComposition, readComposition } from '../src/timeline/document-store.js';
+import { historyBlockedMessage } from '../src/timeline/doc-op-log.js';
+import {
+  compositionOpsPath,
+  mutateComposition,
+  readComposition,
+} from '../src/timeline/document-store.js';
 import { mediaClip, videoTrack } from '../src/timeline/ops.js';
 import { makeMediaId } from '../src/timeline/schema.js';
 import type { Transcript } from '../src/timeline/transcript.js';
@@ -145,6 +150,24 @@ describe('MCP server', () => {
 
       const redo = payload(await client.callTool({ name: 'timeline_redo', arguments: {} }));
       expect(redo.redone).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it('timeline_undo says when the next step back was recorded by a newer version', async () => {
+    await mutateComposition([{ op: 'addTrack', track: videoTrack({ id: 'v0' }) }]);
+    await mutateComposition([{ op: 'setCanvas', width: 1280 }]);
+    const log = JSON.parse(await readFile(compositionOpsPath(), 'utf-8'));
+    log.entries[1].forward = [{ op: 'futureOp' }];
+    await writeFile(compositionOpsPath(), JSON.stringify(log));
+
+    const { client, close } = await connect();
+    try {
+      const undo = payload(await client.callTool({ name: 'timeline_undo', arguments: {} }));
+      expect(undo).toEqual({ undone: false, message: historyBlockedMessage('undo') });
+      const redo = payload(await client.callTool({ name: 'timeline_redo', arguments: {} }));
+      expect(redo).toEqual({ redone: false, message: 'Nothing to redo.' });
     } finally {
       await close();
     }
