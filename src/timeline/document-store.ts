@@ -394,7 +394,7 @@ export async function applyVerbs(
 
 /** Undo the most recent recorded edit (apply its inverse), moving the op-log
  *  cursor back. `undone: false` when there is nothing to undo; `blocked` then
- *  says the history goes on but its next step was recorded by a newer version. */
+ *  says the history goes on but this version can't read its next step. */
 export async function undoLastDocOp(timeline: string = MAIN_TIMELINE): Promise<{
   undone: boolean;
   blocked: boolean;
@@ -416,7 +416,7 @@ export async function undoLastDocOp(timeline: string = MAIN_TIMELINE): Promise<{
 
 /** Redo the most recently undone edit (re-apply its forward ops), moving the
  *  cursor forward. `redone: false` when there is nothing to redo; `blocked` then
- *  says the next step to redo was recorded by a newer version. */
+ *  says there is a step to redo but this version can't read it. */
 export async function redoDocOp(timeline: string = MAIN_TIMELINE): Promise<{
   redone: boolean;
   blocked: boolean;

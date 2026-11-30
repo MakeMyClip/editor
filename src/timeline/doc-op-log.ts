@@ -79,10 +79,13 @@ export function emptyDocOpLog(rev = 0): DocOpLog {
 }
 
 /** Record a freshly-applied batch: drop any redo tail at the cursor, append the
- *  entry, and advance the cursor to the new end. */
+ *  entry, and advance the cursor to the new end. The entry is stored the way it
+ *  reads back (keys the schema doesn't know dropped, defaults filled in), so this
+ *  version never records an entry it then can't replay. */
 export function recordOps(log: DocOpLog, entry: DocOpLogEntry): DocOpLog {
   const entries = log.entries.slice(0, log.cursor);
-  entries.push(entry);
+  const parsed = DocOpLogEntrySchema.safeParse(entry);
+  entries.push(parsed.success ? (parsed.data as unknown as DocOpLogEntry) : entry);
   return { ...log, entries, cursor: entries.length };
 }
 
@@ -120,10 +123,9 @@ export function isRedoBlocked(log: DocOpLog): boolean {
 
 /** What to tell the user when `isUndoBlocked` / `isRedoBlocked`. */
 export function historyBlockedMessage(action: 'undo' | 'redo'): string {
-  const which = action === 'undo' ? 'The next edit to undo' : 'The next edit to redo';
   return (
-    `${which} was recorded by a newer clip version, and this one can't ${action} it. ` +
-    `Update clip, or ${action} it with the version that made it.`
+    `This clip version can't read the next edit to ${action}. A newer clip version most ` +
+    `likely recorded it: update clip, or ${action} it with the version that made it.`
   );
 }
 

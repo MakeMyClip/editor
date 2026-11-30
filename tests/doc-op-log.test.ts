@@ -271,7 +271,7 @@ describe('unreadable entries (written by a newer clip)', () => {
   it('an empty history or redo tail is not blocked', () => {
     expect(isUndoBlocked(emptyDocOpLog())).toBe(false);
     expect(isRedoBlocked(recordOps(emptyDocOpLog(), a))).toBe(false);
-    expect(historyBlockedMessage('undo')).toMatch(/newer clip version/);
+    expect(historyBlockedMessage('undo')).toMatch(/can't read the next edit to undo/);
   });
 
   it('a fresh edit keeps the unreadable entries below the cursor, verbatim on disk', () => {

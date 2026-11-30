@@ -17,7 +17,7 @@ import {
   undoLastDocOp,
   writeCompositionIfUnchanged,
 } from '../src/timeline/document-store.js';
-import { mediaClip, videoTrack } from '../src/timeline/ops.js';
+import { type CompositionOp, mediaClip, videoTrack } from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
 
 const M = 'm_aaaaaaaaaaaa' as MediaId;
@@ -272,6 +272,17 @@ describe('op-log entries written by a newer clip', () => {
     } finally {
       write.mockRestore();
     }
+  });
+
+  it('an edit whose ops carry an extra key is recorded without it, so it stays undoable', async () => {
+    const op = { op: 'setCanvas', width: 1280, note: 'from a script' } as CompositionOp;
+    await mutateComposition([op]);
+
+    const log = await readDocOpLog();
+    expect(canUndo(log)).toBe(true);
+    expect(log.entries[0]).toMatchObject({ forward: [{ op: 'setCanvas', width: 1280 }] });
+    expect((await storedLog()).entries[0]).not.toHaveProperty('forward.0.note');
+    expect((await undoLastDocOp()).undone).toBe(true);
   });
 
   it('a file with the wrong version still resets the history', async () => {
