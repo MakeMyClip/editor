@@ -384,7 +384,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     const tag = `frame-${randomBytes(4).toString('hex')}`;
     try {
       const comp = await readComposition(timelineOf(c));
-      const media = await buildMediaMap();
+      const media = await confinedMediaMap(comp);
       const plan = buildFrameAtPlan(comp, { media, dir: getWorkspace(), output, tag }, atSec);
       const result = await runPlan(plan);
       const jpeg = await readFile(result.output);
@@ -393,6 +393,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     } catch (err) {
       await unlink(output).catch(() => {});
       if (isTimelineError(err)) throw err;
+      if (err instanceof WorkspaceBoundaryError) return c.json({ error: err.message }, 403);
       if (err instanceof CompileError) return c.json({ error: err.message }, 422);
       // Not a document problem — a transient render failure (e.g. an FFmpeg
       // hiccup). Surface it as retryable instead of leaking a raw 500.
@@ -492,8 +493,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       }
     }
     const comp = await readComposition(timeline);
-    const media = await buildMediaMap();
     try {
+      const media = await confinedMediaMap(comp);
       const target = output ? resolveInWorkspace(output) : newOutputPath('timeline-export', 'mp4');
       const plan = compileTimeline(comp, { media, dir: getWorkspace(), output: target });
       const result = await runPlan(plan);
