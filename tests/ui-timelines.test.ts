@@ -1,7 +1,7 @@
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { appendOp } from '../src/session/store.js';
 import { emptyComposition } from '../src/timeline/composition.js';
 import {
@@ -211,5 +211,52 @@ describe('/api/timelines', () => {
     } finally {
       await rm(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe('render paths on a timeline whose media was swapped for a link out of the workspace', () => {
+  let outside: string;
+
+  beforeEach(async () => {
+    outside = await mkdtemp(join(tmpdir(), 'mmc-ui-outside-'));
+    await writeFile(join(outside, 'private.mp4'), 'not for the render');
+    const linked = join(workspace, 'talk.mp4');
+    await symlink(join(outside, 'private.mp4'), linked);
+    await appendOp({
+      tool: 'ingest',
+      args: { path: linked },
+      result: { mediaId: 'm_0123456789ab', ref: { path: linked, audio: null, video: null } },
+    });
+    await mutateComposition([
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'c1',
+          mediaId: 'm_0123456789ab' as MediaId,
+          sourceOutSec: 2,
+          startSec: 0,
+        }),
+      },
+    ]);
+  });
+
+  afterEach(async () => {
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  it('refuses the mp4 export', async () => {
+    const reply = await call('POST', '/api/timeline/export', {});
+    expect(reply.status).toBe(403);
+    expect(reply.json.error).toContain('outside the workspace');
+    const session = await call('GET', '/api/session');
+    expect(session.json.entries).toHaveLength(1); // the ingest only, no export
+  });
+
+  it('refuses the frame preview', async () => {
+    const reply = await call('GET', '/api/timeline/frame?at=0.5');
+    expect(reply.status).toBe(403);
+    expect(reply.json.error).toContain('outside the workspace');
   });
 });

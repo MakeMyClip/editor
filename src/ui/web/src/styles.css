@@ -1524,6 +1524,7 @@ select.form-input {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  container-type: size;
 }
 
 .viewer {
@@ -1538,8 +1539,11 @@ select.form-input {
   align-items: center;
   justify-content: center;
   background: #000;
-  min-height: 220px;
-  max-height: 44vh;
+  /* On a short window the frame gives way: the viewer bar and the clip
+     inspector keep 16rem between them, or half of a very short stage
+     (2rem is the bar). */
+  min-height: min(220px, max(50cqh - 2rem, 100cqh - 16rem));
+  max-height: min(44vh, max(50cqh - 2rem, 100cqh - 16rem));
   padding: 0.75rem;
 }
 

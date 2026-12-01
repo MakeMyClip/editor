@@ -160,6 +160,12 @@ export {
   TransitionSchema,
 } from './timeline/composition.js';
 export {
+  type DocOpLogEntry,
+  isReadableEntry,
+  type StoredDocOpLogEntry,
+  type UnreadableDocOpLogEntry,
+} from './timeline/doc-op-log.js';
+export {
   applyVerbs,
   CompositionConflictError,
   CompositionCorruptError,

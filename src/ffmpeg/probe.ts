@@ -21,30 +21,60 @@ export interface MediaProbe {
 }
 
 /**
+ * Decode one video frame and the first half second of audio, from the streams
+ * ffmpeg picks itself, as the full decode did. `-frames:v 1` also ends cover
+ * art, whose single frame would never reach `-t` and keep the audio decoding.
+ */
+const QUICK_DECODE_ARGS = ['-frames:v', '1', '-t', '0.5'];
+
+/**
  * Probe a media file by invoking ffmpeg with `-f null -` and parsing the
  * structured stderr output. We use ffmpeg rather than ffprobe because
  * ffmpeg-static doesn't bundle ffprobe and the maintained ffprobe wrappers
  * ship stale binaries that drift from our ffmpeg version.
  *
+ * Everything parsed here comes from the container header. The decode is cut
+ * short: enough for ffmpeg to reject a file with no audio or video stream or
+ * one it can't decode, while the cost stays flat however long the file is.
+ *
  * LC_ALL=C forces English output so the regexes are stable across user locales.
  */
 export async function probe(inputPath: string): Promise<MediaProbe> {
-  const { stderr, exitCode } = await execa(
+  let { stderr, exitCode } = await decodeForProbe(inputPath, QUICK_DECODE_ARGS);
+
+  // ffmpeg's decode-error limit is a share of the frames read, so damage in
+  // the opening frames can fail the short decode of a file that plays. Before
+  // rejecting a file ffmpeg could open, decode all of it, as probe always did.
+  if (hasFailed(exitCode) && /^Input #0/m.test(stderr)) {
+    ({ stderr, exitCode } = await decodeForProbe(inputPath, []));
+  }
+
+  // ffmpeg exits non-zero when the input is missing, unreadable, has nothing
+  // to decode, or fails to decode. It exits 0 on a valid input even though no
+  // output is written.
+  if (hasFailed(exitCode)) {
+    throw new Error(`ffmpeg probe failed for ${inputPath} (exit ${exitCode}):\n${stderr}`);
+  }
+
+  return parseProbeOutput(stderr);
+}
+
+function decodeForProbe(
+  inputPath: string,
+  limits: string[],
+): Promise<{ stderr: string; exitCode?: number | null }> {
+  return execa(
     resolveFfmpeg().path,
-    ['-hide_banner', '-i', inputPath, '-f', 'null', '-'],
+    ['-hide_banner', '-i', inputPath, ...limits, '-f', 'null', '-'],
     {
       reject: false,
       env: { ...process.env, LC_ALL: 'C' },
     },
   );
+}
 
-  // ffmpeg exits non-zero when the input is missing or unreadable.
-  // With `-f null -` it exits 0 on a valid input even though no output is written.
-  if (exitCode !== 0 && exitCode !== null) {
-    throw new Error(`ffmpeg probe failed for ${inputPath} (exit ${exitCode}):\n${stderr}`);
-  }
-
-  return parseProbeOutput(stderr);
+function hasFailed(exitCode: number | null | undefined): boolean {
+  return exitCode !== 0 && exitCode !== null;
 }
 
 export function parseProbeOutput(stderr: string): MediaProbe {

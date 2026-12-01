@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +7,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildMcpServer } from '../src/mcp/server.js';
 import { appendOp } from '../src/session/store.js';
-import { mutateComposition, readComposition } from '../src/timeline/document-store.js';
+import { historyBlockedMessage } from '../src/timeline/doc-op-log.js';
+import {
+  compositionOpsPath,
+  mutateComposition,
+  readComposition,
+} from '../src/timeline/document-store.js';
 import { mediaClip, videoTrack } from '../src/timeline/ops.js';
 import { makeMediaId } from '../src/timeline/schema.js';
 import type { Transcript } from '../src/timeline/transcript.js';
@@ -150,6 +155,24 @@ describe('MCP server', () => {
     }
   });
 
+  it('timeline_undo says when the next step back was recorded by a newer version', async () => {
+    await mutateComposition([{ op: 'addTrack', track: videoTrack({ id: 'v0' }) }]);
+    await mutateComposition([{ op: 'setCanvas', width: 1280 }]);
+    const log = JSON.parse(await readFile(compositionOpsPath(), 'utf-8'));
+    log.entries[1].forward = [{ op: 'futureOp' }];
+    await writeFile(compositionOpsPath(), JSON.stringify(log));
+
+    const { client, close } = await connect();
+    try {
+      const undo = payload(await client.callTool({ name: 'timeline_undo', arguments: {} }));
+      expect(undo).toEqual({ undone: false, message: historyBlockedMessage('undo') });
+      const redo = payload(await client.callTool({ name: 'timeline_redo', arguments: {} }));
+      expect(redo).toEqual({ redone: false, message: 'Nothing to redo.' });
+    } finally {
+      await close();
+    }
+  });
+
   it('reframes the canvas to 9:16 and reports the new shape', async () => {
     const { client, close } = await connect();
     try {
@@ -222,6 +245,35 @@ describe('MCP server', () => {
       expect(String(empty.error)).toMatch(/Nothing to export/);
     } finally {
       await close();
+    }
+  });
+
+  it('refuses to render media swapped for a link out of the workspace', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'mmc-mcp-outside-'));
+    const { client, close } = await connect();
+    try {
+      await writeFile(join(outside, 'private.mp4'), 'not for the render');
+      const linked = join(workspace, 'talk.mp4');
+      await symlink(join(outside, 'private.mp4'), linked);
+      const mediaId = makeMediaId(linked);
+      await appendOp({
+        tool: 'ingest',
+        args: { path: linked },
+        result: { mediaId, ref: { path: linked, audio: null, video: null } },
+      });
+      await mutateComposition([
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'c1', mediaId, sourceOutSec: 2, startSec: 0 }),
+        },
+      ]);
+      const reply = payload(await client.callTool({ name: 'timeline_export', arguments: {} }));
+      expect(String(reply.error)).toMatch(/outside the workspace/);
+    } finally {
+      await close();
+      await rm(outside, { recursive: true, force: true });
     }
   });
 });
