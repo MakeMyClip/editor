@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -245,6 +245,35 @@ describe('MCP server', () => {
       expect(String(empty.error)).toMatch(/Nothing to export/);
     } finally {
       await close();
+    }
+  });
+
+  it('refuses to render media swapped for a link out of the workspace', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'mmc-mcp-outside-'));
+    const { client, close } = await connect();
+    try {
+      await writeFile(join(outside, 'private.mp4'), 'not for the render');
+      const linked = join(workspace, 'talk.mp4');
+      await symlink(join(outside, 'private.mp4'), linked);
+      const mediaId = makeMediaId(linked);
+      await appendOp({
+        tool: 'ingest',
+        args: { path: linked },
+        result: { mediaId, ref: { path: linked, audio: null, video: null } },
+      });
+      await mutateComposition([
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'c1', mediaId, sourceOutSec: 2, startSec: 0 }),
+        },
+      ]);
+      const reply = payload(await client.callTool({ name: 'timeline_export', arguments: {} }));
+      expect(String(reply.error)).toMatch(/outside the workspace/);
+    } finally {
+      await close();
+      await rm(outside, { recursive: true, force: true });
     }
   });
 });

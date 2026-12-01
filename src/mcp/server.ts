@@ -360,7 +360,7 @@ export function buildMcpServer(): McpServer {
             notes: result.notes,
           });
         }
-        const media = await buildMediaMap();
+        const media = await confinedMediaMap(comp);
         const target = output
           ? resolveInWorkspace(output)
           : newOutputPath('timeline-export', 'mp4');
