@@ -120,30 +120,43 @@ function isInvisible(cp: number): boolean {
 
 type Coverage = (codePoint: number) => boolean;
 
-const coverageCache = new Map<string, Coverage | null>();
+/** A cached character map, with the file size and mtime it was read from. */
+interface CachedCoverage {
+  size: number;
+  mtimeMs: number;
+  covers: Coverage | null;
+}
+
+const coverageCache = new Map<string, CachedCoverage>();
 
 /**
- * The font's character map as a lookup, or null when it can't be read. Kept
- * per file size and mtime, and a missing file is looked for again next time,
- * so a font installed while `clip ui` or `clip mcp` runs is picked up.
+ * The font's character map as a lookup, or null when it can't be read. One
+ * entry per path: the size and mtime are recorded with it, and a font that
+ * changed on disk is re-read instead of serving stale tables. A missing file
+ * is looked for again next time, so a font installed while `clip ui` or
+ * `clip mcp` runs is picked up.
  */
 function coverageOf(path: string): Coverage | null {
-  let key: string;
+  let size: number;
+  let mtimeMs: number;
   try {
-    const { size, mtimeMs } = statSync(path);
-    key = `${path}:${size}:${mtimeMs}`;
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
   } catch {
     return null;
   }
-  let covers = coverageCache.get(key);
-  if (covers === undefined) {
-    try {
-      covers = readCoverage(path);
-    } catch {
-      covers = null;
-    }
-    coverageCache.set(key, covers);
+  const cached = coverageCache.get(path);
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
+    return cached.covers;
   }
+  let covers: Coverage | null;
+  try {
+    covers = readCoverage(path);
+  } catch {
+    covers = null;
+  }
+  coverageCache.set(path, { size, mtimeMs, covers });
   return covers;
 }
 
@@ -183,7 +196,14 @@ export function readCoverage(path: string): Coverage | null {
  *  for the code point. */
 export type GlyphWidths = (codePoint: number) => number | undefined;
 
-const glyphWidthsCache = new Map<string, GlyphWidths | null>();
+/** A cached advance-width lookup, with the file size and mtime it was read from. */
+interface CachedGlyphWidths {
+  size: number;
+  mtimeMs: number;
+  widths: GlyphWidths | null;
+}
+
+const glyphWidthsCache = new Map<string, CachedGlyphWidths>();
 
 /**
  * The advance widths of a TrueType/OpenType font, or of the first font in a
@@ -193,22 +213,26 @@ const glyphWidthsCache = new Map<string, GlyphWidths | null>();
  * metric reuse its advance, as the format specifies.
  */
 export function glyphWidthsOf(path: string): GlyphWidths | null {
-  let key: string;
+  let size: number;
+  let mtimeMs: number;
   try {
-    const { size, mtimeMs } = statSync(path);
-    key = `${path}:${size}:${mtimeMs}`;
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
   } catch {
     return null;
   }
-  let widths = glyphWidthsCache.get(key);
-  if (widths === undefined) {
-    try {
-      widths = readGlyphWidths(path);
-    } catch {
-      widths = null;
-    }
-    glyphWidthsCache.set(key, widths);
+  const cached = glyphWidthsCache.get(path);
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
+    return cached.widths;
   }
+  let widths: GlyphWidths | null;
+  try {
+    widths = readGlyphWidths(path);
+  } catch {
+    widths = null;
+  }
+  glyphWidthsCache.set(path, { size, mtimeMs, widths });
   return widths;
 }
 
@@ -244,11 +268,21 @@ function readGlyphWidths(path: string): GlyphWidths | null {
     const numMetrics = hhea.readUInt16BE(34);
     if (unitsPerEm === 0 || numMetrics === 0 || hmtx.length < numMetrics * 4) return null;
     const lastAdvance = hmtx.readUInt16BE((numMetrics - 1) * 4);
+    // Caption planning re-measures each line as it grows, so the same code
+    // points are looked up again and again; remember them instead of
+    // walking the character map each time.
+    const seen = new Map<number, number | undefined>();
     return (cp) => {
+      if (seen.has(cp)) return seen.get(cp);
       const gid = glyphId(cp);
-      if (gid === 0) return undefined;
+      if (gid === 0) {
+        seen.set(cp, undefined);
+        return undefined;
+      }
       const advance = gid < numMetrics ? hmtx.readUInt16BE(gid * 4) : lastAdvance;
-      return advance / unitsPerEm;
+      const em = advance / unitsPerEm;
+      seen.set(cp, em);
+      return em;
     };
   } finally {
     closeSync(fd);
@@ -291,17 +325,42 @@ function unicodeSubtable(cmap: Buffer): { format: 12 | 4; offset: number } | nul
 function format12Glyphs(cmap: Buffer, offset: number): (cp: number) => number {
   const ranges = format12Ranges(cmap, offset);
   return (cp) => {
-    for (const [start, end, glyph] of ranges) {
-      if (cp >= start && cp <= end) return glyph + (cp - start);
-    }
-    return 0;
+    const range = rangeAtOrAfter(ranges, cp);
+    if (range === undefined || cp < range[0]) return 0;
+    return range[2] + (cp - range[0]);
   };
 }
 
 function format12(cmap: Buffer, offset: number): Coverage {
   const ranges = format12Ranges(cmap, offset);
-  return (cp) =>
-    ranges.some(([start, end, glyph]) => cp >= start && cp <= end && glyph + (cp - start) !== 0);
+  return (cp) => {
+    const range = rangeAtOrAfter(ranges, cp);
+    return range !== undefined && cp >= range[0] && range[2] + (cp - range[0]) !== 0;
+  };
+}
+
+/** The first range whose end is at least `cp`, or undefined when every range
+ *  ends before it. Ranges are sorted by start code point, so a binary search
+ *  replaces the scan — a CJK font's format 12 map holds thousands of groups. */
+function rangeAtOrAfter(
+  ranges: [number, number, number][],
+  cp: number,
+): [number, number, number] | undefined {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  let found: [number, number, number] | undefined;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const range = ranges[mid];
+    if (range === undefined) return undefined;
+    if (cp <= range[1]) {
+      found = range;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return found;
 }
 
 /** The [start, end, first glyph] groups of a format 12 subtable. */
@@ -323,19 +382,17 @@ function format4Glyphs(cmap: Buffer, offset: number): (cp: number) => number {
   const rangeOffsets = deltas + segments * 2;
   return (cp) => {
     if (cp > 0xffff) return 0;
-    for (let s = 0; s < segments; s++) {
-      if (cp > cmap.readUInt16BE(ends + s * 2)) continue;
-      const start = cmap.readUInt16BE(starts + s * 2);
-      if (cp < start) return 0;
-      const delta = cmap.readInt16BE(deltas + s * 2);
-      const rangeOffset = cmap.readUInt16BE(rangeOffsets + s * 2);
-      if (rangeOffset === 0) return (cp + delta) & 0xffff;
-      const at = rangeOffsets + s * 2 + rangeOffset + (cp - start) * 2;
-      if (at + 2 > cmap.length) return 0;
-      const glyph = cmap.readUInt16BE(at);
-      return glyph === 0 ? 0 : (glyph + delta) & 0xffff;
-    }
-    return 0;
+    const s = segmentAtOrAfter(cmap, ends, segments, cp);
+    if (s === -1) return 0;
+    const start = cmap.readUInt16BE(starts + s * 2);
+    if (cp < start) return 0;
+    const delta = cmap.readInt16BE(deltas + s * 2);
+    const rangeOffset = cmap.readUInt16BE(rangeOffsets + s * 2);
+    if (rangeOffset === 0) return (cp + delta) & 0xffff;
+    const at = rangeOffsets + s * 2 + rangeOffset + (cp - start) * 2;
+    if (at + 2 > cmap.length) return 0;
+    const glyph = cmap.readUInt16BE(at);
+    return glyph === 0 ? 0 : (glyph + delta) & 0xffff;
   };
 }
 
@@ -347,18 +404,35 @@ function format4Lookup(cmap: Buffer, offset: number): Coverage {
   const rangeOffsets = deltas + segments * 2;
   return (cp) => {
     if (cp > 0xffff) return false;
-    for (let s = 0; s < segments; s++) {
-      if (cp > cmap.readUInt16BE(ends + s * 2)) continue;
-      const start = cmap.readUInt16BE(starts + s * 2);
-      if (cp < start) return false;
-      const delta = cmap.readInt16BE(deltas + s * 2);
-      const rangeOffset = cmap.readUInt16BE(rangeOffsets + s * 2);
-      if (rangeOffset === 0) return ((cp + delta) & 0xffff) !== 0;
-      const at = rangeOffsets + s * 2 + rangeOffset + (cp - start) * 2;
-      if (at + 2 > cmap.length) return false;
-      const glyph = cmap.readUInt16BE(at);
-      return glyph !== 0 && ((glyph + delta) & 0xffff) !== 0;
-    }
-    return false;
+    const s = segmentAtOrAfter(cmap, ends, segments, cp);
+    if (s === -1) return false;
+    const start = cmap.readUInt16BE(starts + s * 2);
+    if (cp < start) return false;
+    const delta = cmap.readInt16BE(deltas + s * 2);
+    const rangeOffset = cmap.readUInt16BE(rangeOffsets + s * 2);
+    if (rangeOffset === 0) return ((cp + delta) & 0xffff) !== 0;
+    const at = rangeOffsets + s * 2 + rangeOffset + (cp - start) * 2;
+    if (at + 2 > cmap.length) return false;
+    const glyph = cmap.readUInt16BE(at);
+    return glyph !== 0 && ((glyph + delta) & 0xffff) !== 0;
   };
+}
+
+/** The first segment whose end code is at least `cp`, or -1 when every
+ *  segment ends before it. Segments are sorted by end code, so a binary
+ *  search replaces the scan. */
+function segmentAtOrAfter(cmap: Buffer, ends: number, segments: number, cp: number): number {
+  let lo = 0;
+  let hi = segments - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cp <= cmap.readUInt16BE(ends + mid * 2)) {
+      found = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return found;
 }
