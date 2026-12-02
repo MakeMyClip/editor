@@ -120,30 +120,43 @@ function isInvisible(cp: number): boolean {
 
 type Coverage = (codePoint: number) => boolean;
 
-const coverageCache = new Map<string, Coverage | null>();
+/** A cached character map, with the file size and mtime it was read from. */
+interface CachedCoverage {
+  size: number;
+  mtimeMs: number;
+  covers: Coverage | null;
+}
+
+const coverageCache = new Map<string, CachedCoverage>();
 
 /**
- * The font's character map as a lookup, or null when it can't be read. Kept
- * per file size and mtime, and a missing file is looked for again next time,
- * so a font installed while `clip ui` or `clip mcp` runs is picked up.
+ * The font's character map as a lookup, or null when it can't be read. One
+ * entry per path: the size and mtime are recorded with it, and a font that
+ * changed on disk is re-read instead of serving stale tables. A missing file
+ * is looked for again next time, so a font installed while `clip ui` or
+ * `clip mcp` runs is picked up.
  */
 function coverageOf(path: string): Coverage | null {
-  let key: string;
+  let size: number;
+  let mtimeMs: number;
   try {
-    const { size, mtimeMs } = statSync(path);
-    key = `${path}:${size}:${mtimeMs}`;
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
   } catch {
     return null;
   }
-  let covers = coverageCache.get(key);
-  if (covers === undefined) {
-    try {
-      covers = readCoverage(path);
-    } catch {
-      covers = null;
-    }
-    coverageCache.set(key, covers);
+  const cached = coverageCache.get(path);
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
+    return cached.covers;
   }
+  let covers: Coverage | null;
+  try {
+    covers = readCoverage(path);
+  } catch {
+    covers = null;
+  }
+  coverageCache.set(path, { size, mtimeMs, covers });
   return covers;
 }
 
@@ -183,7 +196,14 @@ export function readCoverage(path: string): Coverage | null {
  *  for the code point. */
 export type GlyphWidths = (codePoint: number) => number | undefined;
 
-const glyphWidthsCache = new Map<string, GlyphWidths | null>();
+/** A cached advance-width lookup, with the file size and mtime it was read from. */
+interface CachedGlyphWidths {
+  size: number;
+  mtimeMs: number;
+  widths: GlyphWidths | null;
+}
+
+const glyphWidthsCache = new Map<string, CachedGlyphWidths>();
 
 /**
  * The advance widths of a TrueType/OpenType font, or of the first font in a
@@ -193,22 +213,26 @@ const glyphWidthsCache = new Map<string, GlyphWidths | null>();
  * metric reuse its advance, as the format specifies.
  */
 export function glyphWidthsOf(path: string): GlyphWidths | null {
-  let key: string;
+  let size: number;
+  let mtimeMs: number;
   try {
-    const { size, mtimeMs } = statSync(path);
-    key = `${path}:${size}:${mtimeMs}`;
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
   } catch {
     return null;
   }
-  let widths = glyphWidthsCache.get(key);
-  if (widths === undefined) {
-    try {
-      widths = readGlyphWidths(path);
-    } catch {
-      widths = null;
-    }
-    glyphWidthsCache.set(key, widths);
+  const cached = glyphWidthsCache.get(path);
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
+    return cached.widths;
   }
+  let widths: GlyphWidths | null;
+  try {
+    widths = readGlyphWidths(path);
+  } catch {
+    widths = null;
+  }
+  glyphWidthsCache.set(path, { size, mtimeMs, widths });
   return widths;
 }
 
