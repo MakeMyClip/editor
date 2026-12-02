@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -281,8 +281,12 @@ describe('glyphWidthsOf', () => {
 
   it('re-reads a font file that changed in place', async () => {
     const changed = join(dir, 'changed-metrics.ttf');
-    await writeFile(changed, sfntTables(metricsTables()));
-    expect(glyphWidthsOf(changed)?.(0x41)).toBeCloseTo(0.6, 6);
+    const original = sfntTables(metricsTables());
+    const firstSeen = 1_700_000_000;
+    await writeFile(changed, original);
+    await utimes(changed, firstSeen, firstSeen);
+    const first = glyphWidthsOf(changed);
+    expect(first?.(0x41)).toBeCloseTo(0.6, 6);
     // Same path, a wider advance for A and a second cmap range (so the file
     // size changes too): the cached widths must be replaced, not reused.
     const tables: [string, Buffer][] = [
@@ -301,6 +305,11 @@ describe('glyphWidthsOf', () => {
     ];
     await writeFile(changed, sfntTables(tables));
     expect(glyphWidthsOf(changed)?.(0x41)).toBeCloseTo(1, 6);
+    // The original bytes and mtime again: a cache that still held the first
+    // read would hand it back, so getting a fresh lookup proves it was dropped.
+    await writeFile(changed, original);
+    await utimes(changed, firstSeen, firstSeen);
+    expect(glyphWidthsOf(changed)).not.toBe(first);
   });
 
   it('reads the first font of a collection', () => {
