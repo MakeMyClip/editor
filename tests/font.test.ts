@@ -2,7 +2,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { fontFileFor, glyphWidthsOf, MissingFontError, readCoverage } from '../src/ffmpeg/font.js';
+import {
+  fontFileFor,
+  glyphWidthsOf,
+  MissingFontError,
+  parseCmap,
+  parseCmapGlyphIds,
+  readCoverage,
+} from '../src/ffmpeg/font.js';
 
 // Minimal fonts: just an sfnt header and a `cmap`, which is all the coverage
 // check reads.
@@ -50,6 +57,33 @@ function format4(): Buffer {
     buf.writeUInt16BE(s.rangeOffset ? toArray : 0, offsets + i * 2);
   });
   for (const [i, g] of glyphArray.entries()) buf.writeUInt16BE(g, offsets + n * 2 + i * 2);
+  return buf;
+}
+
+/** A format 4 subtable with `n` delta-mapped segments, plus the 0xFFFF
+ *  terminator: segment i covers [0x100 + i * 16, +5] with glyph id cp + i + 1. */
+function format4Many(n: number): Buffer {
+  const segments = Array.from({ length: n }, (_, i) => ({
+    start: 0x100 + i * 16,
+    end: 0x100 + i * 16 + 5,
+    delta: i + 1,
+  }));
+  segments.push({ start: 0xffff, end: 0xffff, delta: 1 });
+  const m = segments.length;
+  const buf = Buffer.alloc(16 + m * 8);
+  buf.writeUInt16BE(4, 0);
+  buf.writeUInt16BE(buf.length, 2);
+  buf.writeUInt16BE(m * 2, 6);
+  const ends = 14;
+  const starts = ends + m * 2 + 2;
+  const deltas = starts + m * 2;
+  const offsets = deltas + m * 2;
+  segments.forEach((s, i) => {
+    buf.writeUInt16BE(s.end, ends + i * 2);
+    buf.writeUInt16BE(s.start, starts + i * 2);
+    buf.writeInt16BE(s.delta, deltas + i * 2);
+    buf.writeUInt16BE(0, offsets + i * 2);
+  });
   return buf;
 }
 
@@ -268,5 +302,51 @@ describe('glyphWidthsOf', () => {
   it('returns null without metrics tables, and for a missing file', () => {
     expect(glyphWidthsOf(paths.noMetrics as string)).toBeNull();
     expect(glyphWidthsOf(join(dir, 'missing.ttf'))).toBeNull();
+  });
+});
+
+describe('many-group lookups', () => {
+  // 3,000 ranges of 5 code points: range i is [10i, 10i + 4] with glyphs
+  // from 1 + 5i, like a CJK font's format 12 map at a smaller scale.
+  const ranges: [number, number][] = Array.from({ length: 3000 }, (_, i) => [i * 10, i * 10 + 4]);
+  const glyphIds = parseCmapGlyphIds(cmapTable(format12(ranges)));
+
+  it('finds glyph ids at the first, middle and last range of format 12', () => {
+    expect(glyphIds?.(0)).toBe(1);
+    expect(glyphIds?.(4)).toBe(5);
+    expect(glyphIds?.(15000)).toBe(7501);
+    expect(glyphIds?.(15004)).toBe(7505);
+    expect(glyphIds?.(29990)).toBe(14996);
+    expect(glyphIds?.(29994)).toBe(15000);
+  });
+
+  it('returns 0 between ranges and past the last range of format 12', () => {
+    expect(glyphIds?.(5)).toBe(0);
+    expect(glyphIds?.(15005)).toBe(0);
+    expect(glyphIds?.(29995)).toBe(0);
+    expect(glyphIds?.(0x10ffff)).toBe(0);
+  });
+
+  it('reads coverage off the same many-range map', () => {
+    const covers = parseCmap(cmapTable(format12(ranges)));
+    expect(covers?.(0)).toBe(true);
+    expect(covers?.(29994)).toBe(true);
+    expect(covers?.(29995)).toBe(false);
+    expect(covers?.(0x10ffff)).toBe(false);
+  });
+
+  it('finds glyph ids at the first, middle and last segment of format 4', () => {
+    const ids = parseCmapGlyphIds(cmapTable(format4Many(500)));
+    expect(ids?.(0x100)).toBe(0x101);
+    expect(ids?.(0x105)).toBe(0x106);
+    expect(ids?.(0x100 + 250 * 16)).toBe(0x100 + 250 * 16 + 251);
+    expect(ids?.(0x100 + 499 * 16 + 5)).toBe(0x100 + 499 * 16 + 5 + 500);
+  });
+
+  it('returns 0 between segments and before the first segment of format 4', () => {
+    const ids = parseCmapGlyphIds(cmapTable(format4Many(500)));
+    expect(ids?.(0x61)).toBe(0);
+    expect(ids?.(0x100 + 250 * 16 + 6)).toBe(0);
+    expect(ids?.(0x10000)).toBe(0);
   });
 });
