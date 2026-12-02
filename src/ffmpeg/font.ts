@@ -179,8 +179,100 @@ export function readCoverage(path: string): Coverage | null {
   }
 }
 
+/** A glyph's advance width in em, or undefined when the font has no glyph
+ *  for the code point. */
+export type GlyphWidths = (codePoint: number) => number | undefined;
+
+const glyphWidthsCache = new Map<string, GlyphWidths | null>();
+
+/**
+ * The advance widths of a TrueType/OpenType font, or of the first font in a
+ * collection (.ttc), as a lookup in em — or null when the file can't be read
+ * or has no metrics tables. Advances come from `hmtx` via the `cmap` glyph
+ * ids, divided by the `head` units per em; glyphs past the last `hhea`
+ * metric reuse its advance, as the format specifies.
+ */
+export function glyphWidthsOf(path: string): GlyphWidths | null {
+  let key: string;
+  try {
+    const { size, mtimeMs } = statSync(path);
+    key = `${path}:${size}:${mtimeMs}`;
+  } catch {
+    return null;
+  }
+  let widths = glyphWidthsCache.get(key);
+  if (widths === undefined) {
+    try {
+      widths = readGlyphWidths(path);
+    } catch {
+      widths = null;
+    }
+    glyphWidthsCache.set(key, widths);
+  }
+  return widths;
+}
+
+function readGlyphWidths(path: string): GlyphWidths | null {
+  const fd = openSync(path, 'r');
+  try {
+    const read = (offset: number, length: number): Buffer => {
+      const buf = Buffer.alloc(length);
+      const n = readSync(fd, buf, 0, length, offset);
+      if (n < length) throw new Error(`Truncated font file: ${path}`);
+      return buf;
+    };
+    let fontOffset = 0;
+    const head = read(0, 12);
+    if (head.toString('latin1', 0, 4) === 'ttcf') fontOffset = read(12, 4).readUInt32BE(0);
+    const numTables = read(fontOffset + 4, 2).readUInt16BE(0);
+    const dir = read(fontOffset + 12, numTables * 16);
+    const tables = new Map<string, Buffer>();
+    for (let i = 0; i < numTables; i++) {
+      const tag = dir.toString('latin1', i * 16, i * 16 + 4);
+      if (tag === 'cmap' || tag === 'head' || tag === 'hhea' || tag === 'hmtx') {
+        tables.set(tag, read(dir.readUInt32BE(i * 16 + 8), dir.readUInt32BE(i * 16 + 12)));
+      }
+    }
+    const cmap = tables.get('cmap');
+    const headTable = tables.get('head');
+    const hhea = tables.get('hhea');
+    const hmtx = tables.get('hmtx');
+    if (!cmap || !headTable || !hhea || !hmtx) return null;
+    const glyphId = parseCmapGlyphIds(cmap);
+    if (glyphId === null) return null;
+    const unitsPerEm = headTable.readUInt16BE(18);
+    const numMetrics = hhea.readUInt16BE(34);
+    if (unitsPerEm === 0 || numMetrics === 0 || hmtx.length < numMetrics * 4) return null;
+    const lastAdvance = hmtx.readUInt16BE((numMetrics - 1) * 4);
+    return (cp) => {
+      const gid = glyphId(cp);
+      if (gid === 0) return undefined;
+      const advance = gid < numMetrics ? hmtx.readUInt16BE(gid * 4) : lastAdvance;
+      return advance / unitsPerEm;
+    };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** A Unicode subtable of a `cmap` table as a lookup (formats 12 and 4). */
 export function parseCmap(cmap: Buffer): Coverage | null {
+  const sub = unicodeSubtable(cmap);
+  if (sub === null) return null;
+  return sub.format === 12 ? format12(cmap, sub.offset) : format4Lookup(cmap, sub.offset);
+}
+
+/** A code point's glyph id (0 when the font has no glyph for it), or null
+ *  when the `cmap` has no Unicode subtable. */
+export function parseCmapGlyphIds(cmap: Buffer): ((codePoint: number) => number) | null {
+  const sub = unicodeSubtable(cmap);
+  if (sub === null) return null;
+  return sub.format === 12 ? format12Glyphs(cmap, sub.offset) : format4Glyphs(cmap, sub.offset);
+}
+
+/** The Unicode subtable to read: the full-Unicode one (format 12) when there
+ *  is one, else the BMP one (format 4). */
+function unicodeSubtable(cmap: Buffer): { format: 12 | 4; offset: number } | null {
   const count = cmap.readUInt16BE(2);
   let format4: number | null = null;
   for (let i = 0; i < count; i++) {
@@ -190,21 +282,61 @@ export function parseCmap(cmap: Buffer): Coverage | null {
     const isUnicode = platform === 0 || (platform === 3 && (encoding === 1 || encoding === 10));
     if (!isUnicode) continue;
     const format = cmap.readUInt16BE(offset);
-    if (format === 12) return format12(cmap, offset);
+    if (format === 12) return { format: 12, offset };
     if (format === 4 && format4 === null) format4 = offset;
   }
-  return format4 === null ? null : format4Lookup(cmap, format4);
+  return format4 === null ? null : { format: 4, offset: format4 };
+}
+
+function format12Glyphs(cmap: Buffer, offset: number): (cp: number) => number {
+  const ranges = format12Ranges(cmap, offset);
+  return (cp) => {
+    for (const [start, end, glyph] of ranges) {
+      if (cp >= start && cp <= end) return glyph + (cp - start);
+    }
+    return 0;
+  };
 }
 
 function format12(cmap: Buffer, offset: number): Coverage {
+  const ranges = format12Ranges(cmap, offset);
+  return (cp) =>
+    ranges.some(([start, end, glyph]) => cp >= start && cp <= end && glyph + (cp - start) !== 0);
+}
+
+/** The [start, end, first glyph] groups of a format 12 subtable. */
+function format12Ranges(cmap: Buffer, offset: number): [number, number, number][] {
   const groups = cmap.readUInt32BE(offset + 12);
   const ranges: [number, number, number][] = [];
   for (let g = 0; g < groups; g++) {
     const at = offset + 16 + g * 12;
     ranges.push([cmap.readUInt32BE(at), cmap.readUInt32BE(at + 4), cmap.readUInt32BE(at + 8)]);
   }
-  return (cp) =>
-    ranges.some(([start, end, glyph]) => cp >= start && cp <= end && glyph + (cp - start) !== 0);
+  return ranges;
+}
+
+function format4Glyphs(cmap: Buffer, offset: number): (cp: number) => number {
+  const segments = cmap.readUInt16BE(offset + 6) / 2;
+  const ends = offset + 14;
+  const starts = ends + segments * 2 + 2;
+  const deltas = starts + segments * 2;
+  const rangeOffsets = deltas + segments * 2;
+  return (cp) => {
+    if (cp > 0xffff) return 0;
+    for (let s = 0; s < segments; s++) {
+      if (cp > cmap.readUInt16BE(ends + s * 2)) continue;
+      const start = cmap.readUInt16BE(starts + s * 2);
+      if (cp < start) return 0;
+      const delta = cmap.readInt16BE(deltas + s * 2);
+      const rangeOffset = cmap.readUInt16BE(rangeOffsets + s * 2);
+      if (rangeOffset === 0) return (cp + delta) & 0xffff;
+      const at = rangeOffsets + s * 2 + rangeOffset + (cp - start) * 2;
+      if (at + 2 > cmap.length) return 0;
+      const glyph = cmap.readUInt16BE(at);
+      return glyph === 0 ? 0 : (glyph + delta) & 0xffff;
+    }
+    return 0;
+  };
 }
 
 function format4Lookup(cmap: Buffer, offset: number): Coverage {
