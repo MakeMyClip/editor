@@ -1,3 +1,4 @@
+import { fontFileFor, type GlyphWidths, glyphWidthsOf } from '../ffmpeg/font.js';
 import { TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
@@ -115,8 +116,13 @@ export async function planCaptions(
 
   const style = { ...defaultCaptionStyle(comp), ...request.style };
   const maxWidth = captionWidthBudget(comp, style);
+  const widths = glyphWidthsFor(
+    sources
+      .flatMap(({ clip, transcript }) => clipWords(transcript, clip).map((w) => w.text))
+      .join(' '),
+  );
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
-    groupCaptions(clipWords(transcript, clip), clipEndSec(clip), maxWords, maxWidth).map(
+    groupCaptions(clipWords(transcript, clip), clipEndSec(clip), maxWords, maxWidth, widths).map(
       (cue): CompositionOp => ({
         op: 'addClip',
         trackId,
@@ -125,7 +131,7 @@ export async function planCaptions(
           text: cue.text,
           startSec: cue.startSec,
           durationSec: roundMs(cue.endSec - cue.startSec),
-          style: fitCaptionStyle(cue.text, style, comp),
+          style: fitCaptionStyle(cue.text, style, comp, widths),
         }),
       }),
     ),
@@ -256,8 +262,13 @@ export function captionWidthBudget(comp: Composition, style: TextStyle): number 
 
 /** The caption style a line is drawn with: a single word too wide for the
  *  room even on a line of its own gets a font size that fits it. */
-export function fitCaptionStyle(text: string, style: TextStyle, comp: Composition): TextStyle {
-  const width = textWidthEm(text);
+export function fitCaptionStyle(
+  text: string,
+  style: TextStyle,
+  comp: Composition,
+  widths?: GlyphWidths,
+): TextStyle {
+  const width = textWidthEm(text, widths);
   const room = captionRoomPx(comp, style);
   if (width * style.fontSize <= room) return style;
   return { ...style, fontSize: Math.max(1, Math.floor(room / width)) };
@@ -274,6 +285,7 @@ export function groupCaptions(
   endSec: number,
   maxWords: number,
   maxWidthEm: number = Number.POSITIVE_INFINITY,
+  widths?: GlyphWidths,
 ): CaptionCue[] {
   const groups: ClipWord[][] = [];
   let current: ClipWord[] = [];
@@ -284,7 +296,7 @@ export function groupCaptions(
       (current.length >= maxWords ||
         word.startSec - prev.endSec > PAUSE_SEC ||
         endsSentence(prev.text) ||
-        tooWide(joinWords([...current, word].map((w) => w.text)), maxWidthEm))
+        tooWide(joinWords([...current, word].map((w) => w.text)), maxWidthEm, widths))
     ) {
       groups.push(current);
       current = [];
@@ -347,8 +359,8 @@ function displayWidth(text: string): number {
   return width;
 }
 
-function tooWide(text: string, maxWidthEm: number): boolean {
-  return displayWidth(text) > MAX_CAPTION_WIDTH || textWidthEm(text) > maxWidthEm;
+function tooWide(text: string, maxWidthEm: number, widths?: GlyphWidths): boolean {
+  return displayWidth(text) > MAX_CAPTION_WIDTH || textWidthEm(text, widths) > maxWidthEm;
 }
 
 const WIDEST = /[WMmw@%#&ÆŒæœ]/u;
@@ -363,20 +375,44 @@ const ASCII = /^[\x20-\x7e]$/;
  * draw (W and m are about 0.95–1.0 em), so the estimate errs wide and a line it
  * lets through fits on screen. Accented Latin counts as its base letter; other
  * scripts count as their widest letters (DejaVu's Щ and Ю are about 1.1 em).
+ * When the font's own widths are given, each character counts at least its
+ * real advance: a font wider than the estimate, or a glyph outside the
+ * classes, can no longer slip a line past the safe area, while narrower
+ * glyphs keep the estimate, so lines fitted before stay fitted.
  */
-export function textWidthEm(text: string): number {
+export function textWidthEm(text: string, widths?: GlyphWidths): number {
   let width = 0;
   for (const ch of text) {
     const base = ch.normalize('NFD').charAt(0);
-    if (base === ' ') width += 0.32;
-    else if (WIDE.test(ch) || WIDEST.test(base)) width += 1;
-    else if (!ASCII.test(base)) width += base === base.toLowerCase() ? 0.95 : 1.1;
-    else if (SIGNS.test(base)) width += 0.85;
-    else if (NARROW.test(base)) width += 0.4;
-    else if (base !== base.toLowerCase()) width += 0.8;
-    else width += 0.64;
+    let est: number;
+    if (base === ' ') est = 0.32;
+    else if (WIDE.test(ch) || WIDEST.test(base)) est = 1;
+    else if (!ASCII.test(base)) est = base === base.toLowerCase() ? 0.95 : 1.1;
+    else if (SIGNS.test(base)) est = 0.85;
+    else if (NARROW.test(base)) est = 0.4;
+    else if (base !== base.toLowerCase()) est = 0.8;
+    else est = 0.64;
+    const real = widths?.(ch.codePointAt(0) ?? 0);
+    width += real === undefined ? est : Math.max(real, est);
   }
   return width;
+}
+
+/**
+ * The advance widths of the font `text` is drawn with, or undefined when no
+ * font file is available: fitting then uses the per-class estimate. Resolved
+ * once for a whole transcript — the first font covering every glyph — so the
+ * cues are fitted by the font they are drawn with in the common case. A
+ * missing font is a planning fallback, not an error: the export still
+ * reports it.
+ */
+export function glyphWidthsFor(text: string): GlyphWidths | undefined {
+  try {
+    const file = fontFileFor(text, { always: true });
+    return file ? (glyphWidthsOf(file) ?? undefined) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function roundMs(sec: number): number {

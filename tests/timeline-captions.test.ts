@@ -1,12 +1,14 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { GlyphWidths } from '../src/ffmpeg/font.js';
 import {
   CaptionError,
   captionWidthBudget,
   defaultCaptionStyle,
   fitCaptionStyle,
+  glyphWidthsFor,
   groupCaptions,
   joinWords,
   planCaptions,
@@ -476,6 +478,43 @@ describe('captions on a vertical canvas', () => {
     expect(fitCaptionStyle('YES', big, vertical)).toBe(big);
   });
 
+  it('use the font widths where they are wider than the estimate, and keep the estimate where they are narrower', () => {
+    // A font that draws W at 1.5 em and everything else narrow.
+    const wide: GlyphWidths = (cp) => (cp === 0x57 ? 1.5 : 0.1);
+    expect(textWidthEm('W', wide)).toBe(1.5);
+    expect(textWidthEm('WOW', wide)).toBeCloseTo(1.5 + 0.8 + 1.5, 6);
+    expect(textWidthEm('i', wide)).toBe(0.4);
+    expect(textWidthEm('W', () => undefined)).toBe(1);
+  });
+
+  it('break a line before it passes the width budget in the font widths', () => {
+    const budget = captionWidthBudget(vertical, defaultCaptionStyle(vertical));
+    // 10 Ws fit the estimate (10 em + 9 spaces at 0.32 = 12.88 em); 11 do not.
+    const words = spoken('W '.repeat(20).trim());
+    expect(groupCaptions(words, 30, 20, budget).map((c) => c.text)).toEqual([
+      'W W W W W W W W W W',
+      'W W W W W W W W W W',
+    ]);
+    // At 1.5 em per W, 7 fit (12.42 em) and the 8th would pass the budget.
+    const wide: GlyphWidths = (cp) => (cp === 0x57 ? 1.5 : undefined);
+    expect(groupCaptions(words, 30, 20, budget, wide).map((c) => c.text)).toEqual([
+      'W W W W W W W',
+      'W W W W W W W',
+      'W W W W W W',
+    ]);
+  });
+
+  it('shrink the font of a single word the font draws wider than the estimate', () => {
+    const big = { ...defaultCaptionStyle(vertical), fontSize: 96 };
+    // Room is 754 px; at 1.5 em per W, 'WWWWWW' is 9 em — 864 px at 96 px, so it shrinks.
+    const wide: GlyphWidths = (cp) => (cp === 0x57 ? 1.5 : undefined);
+    const fitted = fitCaptionStyle('WWWWWW', big, vertical, wide);
+    expect(fitted.fontSize).toBeLessThan(96);
+    expect(textWidthEm('WWWWWW', wide) * fitted.fontSize).toBeLessThanOrEqual(754);
+    // Without the widths the same word fits at 96 px (6 em = 576 px).
+    expect(fitCaptionStyle('WWWWWW', big, vertical)).toBe(big);
+  });
+
   it('are planned with the safe margin and the narrow budget on a portrait timeline', async () => {
     currentDoc = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
     const plan = await planCaptions(currentDoc, {}, lookup(new Map([[M, RECORDING]])), counter());
@@ -483,5 +522,75 @@ describe('captions on a vertical canvas', () => {
     for (const clip of doc.tracks[1]?.clips ?? []) {
       expect(clip.kind === 'text' && clip.style.margin).toEqual({ x: 163, y: 492 });
     }
+  });
+});
+
+/** A minimal font: A–Z map to glyphs 1–26, W advances 1.5 em at 1000 units per em. */
+function wideFont(): Buffer {
+  const sub = Buffer.alloc(16 + 12);
+  sub.writeUInt16BE(12, 0);
+  sub.writeUInt32BE(sub.length, 4);
+  sub.writeUInt32BE(1, 12);
+  sub.writeUInt32BE(0x41, 16);
+  sub.writeUInt32BE(0x5a, 20);
+  sub.writeUInt32BE(1, 24);
+  const cmap = Buffer.concat([Buffer.alloc(12), sub]);
+  cmap.writeUInt16BE(1, 2);
+  cmap.writeUInt16BE(3, 4);
+  cmap.writeUInt16BE(10, 6);
+  cmap.writeUInt32BE(12, 8);
+  const head = Buffer.alloc(54);
+  head.writeUInt16BE(1000, 18);
+  const hhea = Buffer.alloc(36);
+  hhea.writeUInt16BE(26, 34);
+  const hmtx = Buffer.alloc(26 * 4);
+  for (let g = 0; g < 26; g++) hmtx.writeUInt16BE(g === 23 ? 1500 : 640, g * 4);
+  const tables: [string, Buffer][] = [
+    ['cmap', cmap],
+    ['head', head],
+    ['hhea', hhea],
+    ['hmtx', hmtx],
+  ];
+  const header = Buffer.alloc(12 + tables.length * 16);
+  header.writeUInt32BE(0x00010000, 0);
+  header.writeUInt16BE(tables.length, 4);
+  let offset = header.length;
+  const parts: Buffer[] = [header];
+  tables.forEach(([tag, table], i) => {
+    header.write(tag, 12 + i * 16, 'latin1');
+    header.writeUInt32BE(offset, 12 + i * 16 + 8);
+    header.writeUInt32BE(table.length, 12 + i * 16 + 12);
+    parts.push(table);
+    offset += table.length;
+  });
+  return Buffer.concat(parts);
+}
+
+describe('glyphWidthsFor', () => {
+  let dir: string;
+  let saved: string | undefined;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-caption-widths-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    process.env.MAKEMYCLIP_FALLBACK_FONT = join(dir, 'wide.ttf');
+    await writeFile(process.env.MAKEMYCLIP_FALLBACK_FONT, wideFont());
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('reads the widths of the font the captions are drawn with', () => {
+    const widths = glyphWidthsFor('WOW');
+    expect(widths?.(0x57)).toBeCloseTo(1.5, 6);
+    expect(widths?.(0x4f)).toBeCloseTo(0.64, 6);
+  });
+
+  it('falls back to the estimate when no font has the glyphs', () => {
+    // U+10FFFE is unassigned: no font on any system has a glyph for it.
+    expect(glyphWidthsFor('\u{10FFFE}')).toBeUndefined();
   });
 });

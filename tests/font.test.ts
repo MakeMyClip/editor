@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { fontFileFor, MissingFontError, readCoverage } from '../src/ffmpeg/font.js';
+import { fontFileFor, glyphWidthsOf, MissingFontError, readCoverage } from '../src/ffmpeg/font.js';
 
 // Minimal fonts: just an sfnt header and a `cmap`, which is all the coverage
 // check reads.
@@ -68,6 +68,67 @@ function sfnt(platform: number, encoding: number, subtable: Buffer, base = 0): B
   return Buffer.concat([header, cmap]);
 }
 
+/** A `cmap` table holding one subtable. */
+function cmapTable(subtable: Buffer, platform = 3, encoding = 10): Buffer {
+  const cmap = Buffer.concat([Buffer.alloc(12), subtable]);
+  cmap.writeUInt16BE(1, 2);
+  cmap.writeUInt16BE(platform, 4);
+  cmap.writeUInt16BE(encoding, 6);
+  cmap.writeUInt32BE(12, 8);
+  return cmap;
+}
+
+/** A font with several tables; offsets count from `base` (for collections). */
+function sfntTables(tables: [string, Buffer][], base = 0): Buffer {
+  const n = tables.length;
+  const header = Buffer.alloc(12 + n * 16);
+  header.writeUInt32BE(0x00010000, 0);
+  header.writeUInt16BE(n, 4);
+  let offset = header.length;
+  const parts: Buffer[] = [header];
+  tables.forEach(([tag, table], i) => {
+    header.write(tag, 12 + i * 16, 'latin1');
+    header.writeUInt32BE(offset + base, 12 + i * 16 + 8);
+    header.writeUInt32BE(table.length, 12 + i * 16 + 12);
+    parts.push(table);
+    offset += table.length;
+  });
+  return Buffer.concat(parts);
+}
+
+/** `head`: units per em at offset 18. */
+function headTable(unitsPerEm: number): Buffer {
+  const buf = Buffer.alloc(54);
+  buf.writeUInt16BE(unitsPerEm, 18);
+  return buf;
+}
+
+/** `hhea`: glyph metric count at offset 34. */
+function hheaTable(numMetrics: number): Buffer {
+  const buf = Buffer.alloc(36);
+  buf.writeUInt16BE(numMetrics, 34);
+  return buf;
+}
+
+/** `hmtx`: one advance (and side bearing) per metric. */
+function hmtxTable(advances: number[]): Buffer {
+  const buf = Buffer.alloc(advances.length * 4);
+  advances.forEach((a, i) => {
+    buf.writeUInt16BE(a, i * 4);
+  });
+  return buf;
+}
+
+/** A–C map to glyphs 1–3; advances 400/600/800 at 1000 units per em. */
+function metricsTables(): [string, Buffer][] {
+  return [
+    ['cmap', cmapTable(format12([[0x41, 0x43]]))],
+    ['head', headTable(1000)],
+    ['hhea', hheaTable(3)],
+    ['hmtx', hmtxTable([400, 600, 800])],
+  ];
+}
+
 /** A collection whose first font is `font`; table offsets count from the file start. */
 function ttc(fontAt12: (base: number) => Buffer): Buffer {
   const head = Buffer.alloc(16);
@@ -106,6 +167,9 @@ beforeAll(async () => {
       ),
     ),
     symbolOnly: sfnt(3, 0, format12([[0x4e00, 0x9fff]])),
+    metrics: sfntTables(metricsTables()),
+    metricsTtc: ttc((base) => sfntTables(metricsTables(), base)),
+    noMetrics: sfntTables(metricsTables().slice(0, 3)),
   };
   for (const [name, buf] of Object.entries(fonts)) {
     paths[name] = join(dir, `${name}.ttf`);
@@ -184,5 +248,25 @@ describe('fontFileFor', () => {
       expect((err as MissingFontError).missing).toBe('あ');
       expect((err as Error).message).toMatch(/MAKEMYCLIP_FALLBACK_FONT/);
     }
+  });
+});
+
+describe('glyphWidthsOf', () => {
+  it('reads advances in em from hmtx, reusing the last metric past its count', () => {
+    const widths = glyphWidthsOf(paths.metrics as string);
+    expect(widths?.(0x41)).toBeCloseTo(0.6, 6);
+    expect(widths?.(0x42)).toBeCloseTo(0.8, 6);
+    // Glyph 3 is past the 3 metrics, so it reuses the last advance.
+    expect(widths?.(0x43)).toBeCloseTo(0.8, 6);
+    expect(widths?.(0x44)).toBeUndefined();
+  });
+
+  it('reads the first font of a collection', () => {
+    expect(glyphWidthsOf(paths.metricsTtc as string)?.(0x41)).toBeCloseTo(0.6, 6);
+  });
+
+  it('returns null without metrics tables, and for a missing file', () => {
+    expect(glyphWidthsOf(paths.noMetrics as string)).toBeNull();
+    expect(glyphWidthsOf(join(dir, 'missing.ttf'))).toBeNull();
   });
 });
