@@ -244,7 +244,17 @@ describe('fontFileFor', () => {
     const changed = join(dir, 'changed.ttf');
     await writeFile(changed, sfnt(3, 10, format12([[0x20, 0x7e]])));
     expect(() => fontFileFor('Ж', { candidates: [changed] })).toThrow(MissingFontError);
-    await writeFile(changed, sfnt(3, 10, format12([[0x20, 0x7e], [0x400, 0x4ff]])));
+    await writeFile(
+      changed,
+      sfnt(
+        3,
+        10,
+        format12([
+          [0x20, 0x7e],
+          [0x400, 0x4ff],
+        ]),
+      ),
+    );
     expect(fontFileFor('Ж', { candidates: [changed] })).toBe(changed);
   });
 
@@ -276,10 +286,18 @@ describe('glyphWidthsOf', () => {
     // Same path, a wider advance for A and a second cmap range (so the file
     // size changes too): the cached widths must be replaced, not reused.
     const tables: [string, Buffer][] = [
-      ['cmap', cmapTable(format12([[0x41, 0x43], [0x44, 0x44]]))],
+      [
+        'cmap',
+        cmapTable(
+          format12([
+            [0x41, 0x43],
+            [0x44, 0x44],
+          ]),
+        ),
+      ],
       ['head', headTable(1000)],
       ['hhea', hheaTable(3)],
-      ['hmtx', hmtxTable([1000, 600, 800])],
+      ['hmtx', hmtxTable([400, 1000, 800])],
     ];
     await writeFile(changed, sfntTables(tables));
     expect(glyphWidthsOf(changed)?.(0x41)).toBeCloseTo(1, 6);
