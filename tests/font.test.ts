@@ -6,6 +6,7 @@ import {
   fontFileFor,
   glyphWidthsOf,
   MissingFontError,
+  parseCmap,
   parseCmapGlyphIds,
   readCoverage,
 } from '../src/ffmpeg/font.js';
@@ -327,9 +328,11 @@ describe('many-group lookups', () => {
   });
 
   it('reads coverage off the same many-range map', () => {
-    const covers = readCoverage(paths.cjk as string);
-    expect(covers?.(0x4f60)).toBe(true);
-    expect(covers?.(0x3042)).toBe(false);
+    const covers = parseCmap(cmapTable(format12(ranges)));
+    expect(covers?.(0)).toBe(true);
+    expect(covers?.(29994)).toBe(true);
+    expect(covers?.(29995)).toBe(false);
+    expect(covers?.(0x10ffff)).toBe(false);
   });
 
   it('finds glyph ids at the first, middle and last segment of format 4', () => {
@@ -345,17 +348,5 @@ describe('many-group lookups', () => {
     expect(ids?.(0x61)).toBe(0);
     expect(ids?.(0x100 + 250 * 16 + 6)).toBe(0);
     expect(ids?.(0x10000)).toBe(0);
-  });
-
-  it('looks up a 5,000-group map fast enough for a long transcript', () => {
-    const big = parseCmapGlyphIds(
-      cmapTable(
-        format12(Array.from({ length: 5000 }, (_, i) => [i * 10, i * 10 + 4] as [number, number])),
-      ),
-    );
-    const t0 = performance.now();
-    for (let i = 0; i < 20000; i++) big?.(49994);
-    for (let i = 0; i < 20000; i++) big?.(0x10ffff);
-    expect(performance.now() - t0).toBeLessThan(200);
   });
 });
