@@ -161,8 +161,11 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     ]);
     const output = join(dir, 'transitions.mp4');
     const media = new Map([[M, { path: source, hasAudio: true }]]);
-    await runPlan(compileTimeline(doc, { media, dir, output }));
+    const plan = compileTimeline(doc, { media, dir, output });
+    await runPlan(plan);
 
+    // The last join is a blend, so its picture ends on the timeline's last frame too.
+    expect(await frameCount(output)).toBe(Math.round(plan.durationSec * FPS));
     const planned = 2 * length - 2 * d + 0.6;
     const flash = await flashSec(output, planned - 0.3);
     const beep = await beepSec(output, planned - 0.3);
