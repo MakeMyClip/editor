@@ -455,6 +455,25 @@ describe('resolveInWorkspace says why a path inside it could not be checked', ()
     expectOutside(join(outside, 'missing', 'clip.mp4'));
   });
 
+  it('says only "outside" for a link chain that leaves the workspace and comes back', async () => {
+    // A loop through an outside link: whether it fails here or there would say
+    // something about the outside link.
+    await symlink(join(workspace, 'l'), join(outside, 'back'));
+    await symlink(join(outside, 'back'), join(workspace, 'l'));
+    expectOutside('l');
+  });
+
+  it.runIf(canLock)(
+    'says only "outside" for a locked workspace folder reached through an outside link',
+    async () => {
+      await mkdir(join(workspace, 'locked'));
+      await symlink(join(workspace, 'locked'), join(outside, 'back'));
+      await symlink(join(outside, 'back', 'clip.mp4'), join(workspace, 'l'));
+      await chmod(join(workspace, 'locked'), 0o600);
+      expectOutside('l');
+    },
+  );
+
   it('says only "outside" when a workspace link fails outside it', async () => {
     await writeFile(join(outside, 'f'), 'a file');
     await symlink(join(outside, 'f', 'clip.mp4'), join(workspace, 'l'));

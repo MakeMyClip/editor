@@ -48,9 +48,11 @@ export function DetailPane({ entry }: { entry: SessionEntry | null }) {
           return;
         }
         const body = (await res.json()) as { reason?: unknown; detail?: unknown };
+        // Only a workspace refusal names a reason; another 403 leaves the player as is.
+        if (body.reason !== 'outside' && body.reason !== 'unchecked') return;
         setRefusal({
           url,
-          reason: body.reason === 'unchecked' ? 'unchecked' : 'outside',
+          reason: body.reason,
           detail: typeof body.detail === 'string' ? body.detail : null,
         });
       })

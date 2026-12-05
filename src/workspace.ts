@@ -124,9 +124,9 @@ function componentsOf(path: string): string[] {
  * So does a path the filesystem can't open either: one that goes on past a
  * file, or a `..` after a missing folder.
  */
-function canonicalizeForCheck(p: string): string {
+function canonicalizeForCheck(p: string, workspace?: string): string {
   const absolute = resolve(p);
-  const real = walkReal(absolute);
+  const real = walkReal(absolute, workspace);
   // The walk reads each link itself, so let the filesystem traverse (and
   // follow) the whole path too: an error only that raises (`ELOOP` on a
   // `nosymfollow` mount, say) still fails closed.
@@ -142,15 +142,26 @@ function canonicalizeForCheck(p: string): string {
   return real;
 }
 
-function walkReal(absolute: string): string {
+/**
+ * The walk itself. Given the real `workspace`, a failure keeps its position only
+ * while the walk has stood nowhere but the workspace or the folders above it: a
+ * path that passed through anywhere else can't tell which way it failed without
+ * saying something about the outside.
+ */
+function walkReal(absolute: string, workspace?: string): string {
   let root = rootOf(absolute);
   // The real folders walked so far below `root`; a `..` at the root stays there.
   let walked: string[] = [];
   // The components still to walk, the next one last.
   const pending = componentsOf(absolute).reverse();
   let hops = 0;
+  let hasStrayed = false;
   for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
     const real = join(root, ...walked);
+    if (workspace !== undefined && !isAtOrBelow(real, workspace) && !isAtOrBelow(workspace, real)) {
+      hasStrayed = true;
+    }
+    const at = hasStrayed ? null : real;
     try {
       if (name === '..') {
         // Stepping back out of a folder still needs search permission on it.
@@ -166,7 +177,7 @@ function walkReal(absolute: string): string {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         if (pending.includes('..')) {
           throw new UncheckedPathError(
-            real,
+            at,
             "a link on the way steps back out of a folder that doesn't exist",
           );
         }
@@ -174,17 +185,14 @@ function walkReal(absolute: string): string {
       }
       if (stats.isSymbolicLink()) {
         if (++hops > MAX_SYMLINK_HOPS) {
-          throw new UncheckedPathError(real, TOO_MANY_LINKS);
+          throw new UncheckedPathError(at, TOO_MANY_LINKS);
         }
         const bytes = readlinkSync(next, { encoding: 'buffer' });
         const target = bytes.toString('utf8');
         // A target that isn't UTF-8 would be checked under a lossy name, not the
         // one the filesystem follows.
         if (!Buffer.from(target, 'utf8').equals(bytes)) {
-          throw new UncheckedPathError(
-            real,
-            "a link on the way has a target that isn't valid UTF-8",
-          );
+          throw new UncheckedPathError(at, "a link on the way has a target that isn't valid UTF-8");
         }
         const parts = componentsOf(target);
         // Windows may collapse `sub\..` in a link target before it follows `sub`,
@@ -195,7 +203,7 @@ function walkReal(absolute: string): string {
           parts.some((part, i) => part === '..' && i > 0 && parts[i - 1] !== '..')
         ) {
           throw new UncheckedPathError(
-            real,
+            at,
             'a link on the way has a `..` that Windows may resolve differently',
           );
         }
@@ -211,11 +219,11 @@ function walkReal(absolute: string): string {
       }
       if (!stats.isDirectory() && pending.length > 0) {
         // The filesystem can't go on past a file, `..` included (ENOTDIR).
-        throw new UncheckedPathError(real, PAST_A_FILE);
+        throw new UncheckedPathError(at, PAST_A_FILE);
       }
       walked.push(name);
     } catch (err) {
-      throw err instanceof UncheckedPathError ? err : new UncheckedPathError(real, causeOf(err));
+      throw err instanceof UncheckedPathError ? err : new UncheckedPathError(at, causeOf(err));
     }
   }
   return join(root, ...walked);
@@ -254,7 +262,7 @@ export function resolveInWorkspace(path: string): string {
   }
   let realResolved: string;
   try {
-    realResolved = canonicalizeForCheck(resolved);
+    realResolved = canonicalizeForCheck(resolved, realWorkspace);
   } catch (err) {
     // Couldn't canonicalize (EACCES / symlink loop / …) — don't decide on a
     // partially-resolved path; refuse. Say why only when the walk stood in the
