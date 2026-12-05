@@ -104,7 +104,19 @@ describe('planPreset — punch-in', () => {
       levelsWith([2.98, 3.08], [3.2, 3.5]),
       ids(),
     );
-    expect(plan.fromSec).toBe(3.35);
+    // The middle of 3.2–3.5 s, on the nearest frame at 30 fps (frame 101).
+    expect(plan.fromSec).toBe(3.367);
+  });
+
+  it('puts a new cut on the canvas frame grid, so export adds no frame', async () => {
+    const plan = await planPreset(
+      oneShot(),
+      { preset: 'punch-in', fromSec: 2.95, toSec: 6.01 },
+      async () => null,
+      ids(),
+    );
+    const splits = plan.ops.flatMap((op) => (op.op === 'splitClip' ? [op.atSec] : []));
+    expect(splits.map((sec) => sec * 30)).toEqual([89, 180]);
   });
 
   it('cuts at the time given, with a warning, where no pause is in reach', async () => {

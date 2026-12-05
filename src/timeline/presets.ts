@@ -436,7 +436,8 @@ function sharedFraming(comp: Composition, run: Clip[]): ReturnType<typeof clipFr
 /**
  * Where a cut near `sec` goes: an existing cut within 0.2 s, else the middle of
  * the longest pause within 0.5 s that the source's audio shows, else `sec`
- * itself, with a warning that it may land in a word.
+ * itself, with a warning that it may land in a word; a new cut on the nearest
+ * canvas frame.
  */
 async function placeCut(
   comp: Composition,
@@ -448,8 +449,11 @@ async function placeCut(
   const edges = run.flatMap((c) => [c.startSec, clipEndSec(c)]);
   const nearEdge = edges.find((edge) => Math.abs(edge - sec) <= EDGE_SNAP_SEC);
   if (nearEdge !== undefined) return nearEdge;
+  // A new cut goes on the canvas frame grid: export renders each clip as
+  // whole frames, so a cut between frames lengthens the picture by one.
+  const onFrame = (at: number): number => Math.round(at * comp.fps) / comp.fps;
   const piece = run.find((c) => c.startSec <= sec && sec < clipEndSec(c));
-  if (!piece || !levels) return sec;
+  if (!piece || !levels) return onFrame(sec);
   const sourceSec = piece.sourceInSec + (sec - piece.startSec);
   let measured: Awaited<ReturnType<SpeechLevelsLookup>>;
   try {
@@ -458,9 +462,9 @@ async function placeCut(
     warnings.push(
       `The audio at ${sec.toFixed(2)} s couldn't be measured, so the cut there is at the time given. Look at it or listen.`,
     );
-    return sec;
+    return onFrame(sec);
   }
-  if (!measured) return sec; // no sound: a cut anywhere is clean
+  if (!measured) return onFrame(sec); // no sound: a cut anywhere is clean
   const lo = Math.max(piece.sourceInSec, sourceSec - PAUSE_REACH_SEC);
   const hi = Math.min(piece.sourceOutSec, sourceSec + PAUSE_REACH_SEC);
   const pause = findPauses(measured)
@@ -473,10 +477,10 @@ async function placeCut(
     warnings.push(
       `No pause within ${PAUSE_REACH_SEC} s of ${sec.toFixed(2)} s, so the cut there is at the time given and may land in a word. Look at it or listen (timeline check).`,
     );
-    return sec;
+    return onFrame(sec);
   }
   const middle = (Math.max(pause.startSec, lo) + Math.min(pause.endSec, hi)) / 2;
-  const inPause = round(piece.startSec + (middle - piece.sourceInSec));
+  const inPause = onFrame(piece.startSec + (middle - piece.sourceInSec));
   // The pause can sit right at an existing cut: use it rather than add a sliver.
   return (
     edges.find(
