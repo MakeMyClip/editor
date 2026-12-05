@@ -1,5 +1,5 @@
 import { fontFileFor, type GlyphWidths, glyphWidthsOf, MissingFontError } from '../ffmpeg/font.js';
-import { TEXT_EDGE_PX, videoLayers } from './compile.js';
+import { speedFactor, TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
   type Clip,
@@ -123,6 +123,7 @@ export async function planCaptions(
       maxWords,
       maxWidth,
       glyphWidthsFor,
+      captionFrameMs(comp.fps, speedFactor(clip.effects)),
     ).map(
       (cue): CompositionOp => ({
         op: 'addClip',
@@ -304,8 +305,19 @@ export function fitCaptionStyle(
  * last word, but never into the next one or past `endSec`. `widthsFor` gives
  * the widths of the font a line is drawn with (null when no font has all of
  * its glyphs); it is asked for each candidate line, since export picks the
- * font per caption by its text. A new caption also starts where no font could
- * draw the longer line but one draws the line as it stands.
+ * font per caption by its text.
+ *
+ * A break leaves the captions on both sides of it at least `frameMs` (by
+ * default, a millisecond; `captionFrameMs` gives a frame): a caption whose word
+ * starts within a frame of `endSec` starts that frame early, and a word that
+ * would leave the caption before it less than a frame stays in it, even past
+ * `maxWords`, since a caption shorter than a frame may never be drawn (and an
+ * XML export refuses it). The one break made anyway is where no font could draw the longer line
+ * but one draws the line as it stands, since drawtext draws a caption from one
+ * font: where the words start within a frame, the next caption starts a frame
+ * later, or, when the clip ends too soon for that, at its word (a millisecond
+ * after the caption before, at the earliest). It is made wherever both
+ * captions get some time.
  */
 export function groupCaptions(
   words: ClipWord[],
@@ -313,9 +325,11 @@ export function groupCaptions(
   maxWords: number,
   maxWidthEm: number = Number.POSITIVE_INFINITY,
   widthsFor: CaptionFont = () => undefined,
+  frameMs = 1,
 ): CaptionCue[] {
-  const groups: ClipWord[][] = [];
+  const groups: { words: ClipWord[]; startSec: number }[] = [];
   let current: ClipWord[] = [];
+  let currentStart = 0;
   // The fonts of the lines measured since the last break: the line as it
   // stands was the last candidate, so its font is usually known already.
   const fonts = new Map<string, GlyphWidths | undefined | null>();
@@ -325,37 +339,75 @@ export function groupCaptions(
   };
   for (const word of words) {
     const prev = current[current.length - 1];
+    if (!prev) {
+      current.push(word);
+      currentStart = word.startSec;
+      continue;
+    }
+    const line = joinWords(current.map((w) => w.text));
+    const longer = joinWords([line, word.text]);
+    const at = Math.min(word.startSec, floorMs(endSec) - frameMs / 1000);
+    const roomy = shownMs(currentStart, at) >= frameMs;
+    const later = roundMs(currentStart) + frameMs / 1000;
+    const start = roomy
+      ? at
+      : shownMs(later, endSec) >= frameMs
+        ? later
+        : Math.max(word.startSec, roundMs(currentStart) + 0.001);
     if (
-      prev &&
-      (current.length >= maxWords ||
-        word.startSec - prev.endSec > PAUSE_SEC ||
-        endsSentence(prev.text) ||
-        cannotTake(current, word, maxWidthEm, fontOf))
+      (roomy &&
+        (current.length >= maxWords ||
+          word.startSec - prev.endSec > PAUSE_SEC ||
+          endsSentence(prev.text) ||
+          tooWide(longer, maxWidthEm, fontOf))) ||
+      (fontOf(longer) === null &&
+        fontOf(line) !== null &&
+        shownMs(currentStart, start) >= 1 &&
+        shownMs(start, endSec) >= 1)
     ) {
-      groups.push(current);
+      groups.push({ words: current, startSec: currentStart });
       current = [];
       fonts.clear();
+      currentStart = start;
     }
     current.push(word);
   }
-  if (current.length > 0) groups.push(current);
+  if (current.length > 0) groups.push({ words: current, startSec: currentStart });
 
   const cues: CaptionCue[] = [];
   groups.forEach((group, i) => {
-    const first = group[0];
-    const last = group[group.length - 1];
-    if (!first || !last) return;
-    const limit = Math.min(groups[i + 1]?.[0]?.startSec ?? endSec, endSec);
-    const end = Math.min(Math.max(last.endSec + HOLD_SEC, first.startSec + MIN_CAPTION_SEC), limit);
-    if (end - first.startSec < 0.001) return;
+    const last = group.words[group.words.length - 1];
+    if (!last) return;
+    const start = group.startSec;
+    const limit = Math.min(groups[i + 1]?.startSec ?? endSec, endSec);
+    const end = Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit);
+    if (shownMs(start, end) < 1) return;
     cues.push({
-      text: joinWords(group.map((w) => w.text)),
-      startSec: roundMs(first.startSec),
+      text: joinWords(group.words.map((w) => w.text)),
+      startSec: roundMs(start),
       // Down, so a clip that ends between milliseconds still holds its caption.
       endSec: floorMs(end),
     });
   });
   return cues;
+}
+
+/**
+ * The shortest caption, in whole milliseconds of timeline time, that export
+ * draws on a frame at `fps` wherever the frames fall: a frame, rounded up,
+ * which an XML export counts as one too. Over a clip at `speed`, export plays
+ * the caption `speed` times as fast and rounds its times to the millisecond,
+ * which can take one off.
+ */
+export function captionFrameMs(fps: number, speed = 1): number {
+  const frame = Math.ceil(1000 / fps - 1e-6);
+  return speed === 1 ? frame : Math.ceil((frame + 1) * speed - 1e-6);
+}
+
+/** How many whole milliseconds a caption from `startSec` to `endSec` is up
+ *  once its times are rounded as a cue's are. */
+function shownMs(startSec: number, endSec: number): number {
+  return Math.round((floorMs(endSec) - roundMs(startSec)) * 1000);
 }
 
 // Script_Extensions, not Script: shared marks such as the prolonged sound mark
@@ -400,23 +452,13 @@ function displayWidth(text: string): number {
   return width;
 }
 
-/**
- * Whether a line can't take its next word: the longer line is too wide in the
- * font it would be drawn with, or no font has all of its glyphs while one has
- * all of the line's without the word. drawtext draws a caption from one font,
- * so export would refuse the longer line.
- */
-function cannotTake(
-  line: ClipWord[],
-  word: ClipWord,
-  maxWidthEm: number,
-  fontOf: CaptionFont,
-): boolean {
-  const text = joinWords([...line, word].map((w) => w.text));
-  if (displayWidth(text) > MAX_CAPTION_WIDTH) return true;
-  const widths = fontOf(text);
-  if (widths === null && fontOf(joinWords(line.map((w) => w.text))) !== null) return true;
-  return textWidthEm(text, widths ?? undefined) > maxWidthEm;
+/** Whether a line is too wide: past 32 characters, or past `maxWidthEm` in
+ *  the font it would be drawn with. */
+function tooWide(text: string, maxWidthEm: number, fontOf: CaptionFont): boolean {
+  return (
+    displayWidth(text) > MAX_CAPTION_WIDTH ||
+    textWidthEm(text, fontOf(text) ?? undefined) > maxWidthEm
+  );
 }
 
 const WIDEST = /[WMmw@%#&ÆŒæœ]/u;

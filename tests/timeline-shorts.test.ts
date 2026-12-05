@@ -649,7 +649,9 @@ describe('planShort: edges in the pauses', () => {
     );
     expect(short.pieces.at(-1)?.sourceOutSec).toBe(5.7);
     const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
-    expect(texts).toEqual(['w3', 'w4', 'w5']);
+    // w5 is squeezed against the cut, 10 ms after w4: within one frame, so the
+    // two share a caption instead of leaving w4 a sliver no export shows.
+    expect(texts).toEqual(['w3', 'w4 w5']);
   });
 
   it('keeps a one-word range whose word whisper places past its cut', async () => {
@@ -681,7 +683,7 @@ describe('planShort: edges in the pauses', () => {
     expect(short.pieces).toEqual([{ mediaId: M, sourceInSec: 5.47, sourceOutSec: 5.7 }]);
   });
 
-  it('keeps both captions when the last two words crowd the cut', async () => {
+  it('keeps both words when the last two crowd the cut', async () => {
     // Cut at 6.0; whisper puts the last two words at 5.99 and 6.1.
     const transcript = transcriptOf(M, [
       [0.3, 1.3],
@@ -709,7 +711,9 @@ describe('planShort: edges in the pauses', () => {
     );
     expect(short.pieces.at(-1)?.sourceOutSec).toBe(6);
     const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
-    expect(texts).toEqual(['w3', 'w4', 'w5']);
+    // w4 and w5 are squeezed into the last frame before the cut: their
+    // caption starts a frame before it, and holds both.
+    expect(texts).toEqual(['w3', 'w4 w5']);
   });
 
   it('keeps the caption of a last word whisper places past the cut', async () => {
