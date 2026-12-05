@@ -122,11 +122,12 @@ function componentsOf(path: string): string[] {
  * `ELOOP`, too many hops) throws `UncheckedPathError` so the caller can fail
  * closed rather than decide containment on a path it could not fully resolve.
  * So does a path the filesystem can't open either: one that goes on past a
- * file, or a `..` after a missing folder.
+ * file, or a `..` after a missing folder. `trail`, when given, collects the
+ * folders the walk stands in and the links it follows.
  */
-function canonicalizeForCheck(p: string, workspace?: string): string {
+function canonicalizeForCheck(p: string, workspace?: WalkedWorkspace, trail?: Set<string>): string {
   const absolute = resolve(p);
-  const real = walkReal(absolute, workspace);
+  const real = walkReal(absolute, workspace, trail);
   // The walk reads each link itself, so let the filesystem traverse (and
   // follow) the whole path too: an error only that raises (`ELOOP` on a
   // `nosymfollow` mount, say) still fails closed.
@@ -142,13 +143,21 @@ function canonicalizeForCheck(p: string, workspace?: string): string {
   return real;
 }
 
+/** The workspace for the walk: its real folder, and the trail of folders and
+ *  links its configured path goes through to get there. */
+interface WalkedWorkspace {
+  real: string;
+  trail: ReadonlySet<string>;
+}
+
 /**
- * The walk itself. Given the real `workspace`, a failure keeps its position only
- * while the walk has stood nowhere but the workspace or the folders above it: a
+ * The walk itself. Given the `workspace`, a failure keeps its position only while
+ * the walk has stood nowhere but the workspace, the folders above it and its
+ * trail, and has followed no link but those in the workspace or on its trail: a
  * path that passed through anywhere else can't tell which way it failed without
  * saying something about the outside.
  */
-function walkReal(absolute: string, workspace?: string): string {
+function walkReal(absolute: string, workspace?: WalkedWorkspace, trail?: Set<string>): string {
   let root = rootOf(absolute);
   // The real folders walked so far below `root`; a `..` at the root stays there.
   let walked: string[] = [];
@@ -158,10 +167,16 @@ function walkReal(absolute: string, workspace?: string): string {
   let hasStrayed = false;
   for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
     const real = join(root, ...walked);
-    if (workspace !== undefined && !isAtOrBelow(real, workspace) && !isAtOrBelow(workspace, real)) {
+    trail?.add(real);
+    if (
+      workspace !== undefined &&
+      !isAtOrBelow(real, workspace.real) &&
+      !isAtOrBelow(workspace.real, real) &&
+      !workspace.trail.has(real)
+    ) {
       hasStrayed = true;
     }
-    const at = hasStrayed ? null : real;
+    let at = hasStrayed ? null : real;
     try {
       if (name === '..') {
         // Stepping back out of a folder still needs search permission on it.
@@ -184,6 +199,17 @@ function walkReal(absolute: string, workspace?: string): string {
         return join(next, ...pending.reverse());
       }
       if (stats.isSymbolicLink()) {
+        trail?.add(next);
+        // Reading a link outside the workspace reads the outside, as standing there
+        // does. The links on the workspace's own trail, `/var` on macOS say, lead to it.
+        if (
+          workspace !== undefined &&
+          !isAtOrBelow(workspace.real, next) &&
+          !workspace.trail.has(next)
+        ) {
+          hasStrayed = true;
+          at = null;
+        }
         if (++hops > MAX_SYMLINK_HOPS) {
           throw new UncheckedPathError(at, TOO_MANY_LINKS);
         }
@@ -254,15 +280,18 @@ export function resolveInWorkspace(path: string): string {
   const workspace = getWorkspace();
   const resolved = isAbsolute(path) ? resolve(path) : resolve(workspace, path);
   let realWorkspace: string;
+  // Where the workspace's own path goes, through any links on it. A failure past
+  // those is still on the way to the workspace, not outside it.
+  const trail = new Set<string>();
   try {
-    realWorkspace = canonicalizeForCheck(workspace);
+    realWorkspace = canonicalizeForCheck(workspace, undefined, trail);
   } catch (err) {
     // The workspace itself can't be checked, so nothing in it can be.
     throw new WorkspaceBoundaryError(path, workspace, causeOfUnchecked(err));
   }
   let realResolved: string;
   try {
-    realResolved = canonicalizeForCheck(resolved, realWorkspace);
+    realResolved = canonicalizeForCheck(resolved, { real: realWorkspace, trail });
   } catch (err) {
     // Couldn't canonicalize (EACCES / symlink loop / …) — don't decide on a
     // partially-resolved path; refuse. Say why only when the walk stood in the
