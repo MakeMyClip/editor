@@ -131,9 +131,9 @@ function canonicalizeForCheck(p: string): string {
       }
       if (isAbsolute(target)) {
         const targetRoot = rootOf(target);
-        // A lone separator: on Windows a `\folder` target leaves out the drive,
-        // which `resolve` adds.
-        root = targetRoot.length === 1 ? parse(resolve(targetRoot)).root : targetRoot;
+        // A lone separator: on Windows a `\folder` target stays on the volume the
+        // link is on, the one being walked.
+        if (targetRoot.length > 1) root = targetRoot;
         walked = [];
       }
       pending.push(...parts.reverse());

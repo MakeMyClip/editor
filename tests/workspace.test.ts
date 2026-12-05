@@ -209,13 +209,16 @@ describe('resolveInWorkspace resolves `..` in a link target the way the filesyst
   });
 
   // Targets are raw strings: `join` would collapse the `..` these tests are about.
+  // What the filesystem opens is checked on POSIX only: Windows may collapse an
+  // inner `..` first, and the check refuses those targets there.
+  const IS_POSIX = process.platform !== 'win32';
 
   it('rejects a link whose target climbs out through a linked folder', async () => {
     await mkdir(join(outside, 'a', 'b'), { recursive: true });
     await writeFile(join(outside, 'a', 'x'), 'secret');
     await symlink(join(outside, 'a', 'b'), join(workspace, 'sub'));
     await symlink('sub/../x', join(workspace, 'out.mp4'));
-    expect(await readFile(join(workspace, 'out.mp4'), 'utf8')).toBe('secret');
+    if (IS_POSIX) expect(await readFile(join(workspace, 'out.mp4'), 'utf8')).toBe('secret');
     expect(() => resolveInWorkspace('out.mp4')).toThrow(WorkspaceBoundaryError);
   });
 
@@ -233,8 +236,10 @@ describe('resolveInWorkspace resolves `..` in a link target the way the filesyst
     await symlink(join(outside, 'a', 'b'), join(workspace, 'sub'));
     await symlink('sub/../new.mp4', join(workspace, 'out.mp4'));
     expect(() => resolveInWorkspace('out.mp4')).toThrow(WorkspaceBoundaryError);
-    await writeFile(join(workspace, 'out.mp4'), 'written');
-    expect(await readFile(join(outside, 'a', 'new.mp4'), 'utf8')).toBe('written');
+    if (IS_POSIX) {
+      await writeFile(join(workspace, 'out.mp4'), 'written');
+      expect(await readFile(join(outside, 'a', 'new.mp4'), 'utf8')).toBe('written');
+    }
   });
 
   it('rejects a write target in a linked-out folder whose `..` target looks in-workspace', async () => {
@@ -257,9 +262,11 @@ describe('resolveInWorkspace resolves `..` in a link target the way the filesyst
     await mkdir(join(workspace, 'dir'));
     await writeFile(join(workspace, 'dir', 'clip.mp4'), 'inside');
     await symlink('f/../dir', join(workspace, 'l'));
-    await expect(readFile(join(workspace, 'l', 'clip.mp4'))).rejects.toMatchObject({
-      code: 'ENOTDIR',
-    });
+    if (IS_POSIX) {
+      await expect(readFile(join(workspace, 'l', 'clip.mp4'))).rejects.toMatchObject({
+        code: 'ENOTDIR',
+      });
+    }
     expect(() => resolveInWorkspace('l/clip.mp4')).toThrow(WorkspaceBoundaryError);
   });
 
