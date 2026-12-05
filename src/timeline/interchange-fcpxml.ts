@@ -227,6 +227,11 @@ export function writeFcpxml(layout: Layout, projectName: string): FcpxmlResult {
         "Text background boxes aren't carried: Basic Title has no box, so captions and titles show without theirs. Add one in the editor.",
       );
     }
+    if (title.style.outline || title.style.shadow) {
+      notes.add(
+        "Text outlines and shadows aren't carried, so captions and titles show without theirs. Add them in the editor's text inspector.",
+      );
+    }
     return (
       `<param${attrs({ name: 'Position', key: TITLE_POSITION_KEY, value: position })}/>` +
       `<param${attrs({ name: 'Alignment', key: TITLE_ALIGNMENT_KEY, value: alignment === 'left' ? '0 (Left)' : alignment === 'right' ? '2 (Right)' : '1 (Center)' })}/>` +

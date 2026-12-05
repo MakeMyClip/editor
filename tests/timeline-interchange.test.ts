@@ -577,6 +577,34 @@ describe('interchange — FCPXML', () => {
     );
     expect(out.notes.join(' ')).toMatch(/background boxes/i);
   });
+
+  it('notes outlines and shadows it drops, and writes capitals as drawn', () => {
+    const out = exportAs(
+      'fcpxml',
+      doc([
+        { id: 'v0', clips: [media('a', 0, 0, 5)] },
+        {
+          id: 'captions',
+          clips: [
+            textClip({
+              id: 't',
+              text: 'Hi there',
+              startSec: 0,
+              durationSec: 1,
+              style: {
+                outline: { width: 6, color: 'black' },
+                shadow: { x: 6, y: 6, color: 'black' },
+                uppercase: true,
+              },
+            }),
+          ],
+        },
+      ]),
+    );
+    expect(out.notes.join(' ')).toMatch(/outlines and shadows aren't carried/i);
+    expect(out.notes.join(' ')).not.toMatch(/background boxes/i);
+    expect(out.files[0]?.content).toContain('>HI THERE</text-style>');
+  });
 });
 
 describe('interchange — loudness', () => {

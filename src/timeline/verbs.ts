@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { type FontChoice, fontFamilyNotes } from '../ffmpeg/font.js';
 import {
+  CaptionStyleNameSchema,
   captionSideMargin,
   DEFAULT_CAPTION_TRACK,
   DEFAULT_CAPTION_WORDS,
@@ -12,6 +13,7 @@ import {
   AnchorSchema,
   type Composition,
   clipEndSec,
+  drawnText,
   FitSchema,
   findClip,
   MAX_SPLIT_EDIT_SEC,
@@ -69,6 +71,23 @@ const FontWeightField = z
   .min(100)
   .max(900)
   .describe("100 (thin) to 900 (black); 700 is bold. The family's nearest installed weight.");
+const OutlineField = z
+  .object({ width: TextStyleSchema.shape.outline.unwrap().shape.width, color: ColorSchema })
+  .describe(
+    'A border around each letter, width pixels thick, such as {"width":6,"color":"black"}.',
+  );
+const ShadowField = z
+  .object({
+    x: TextStyleSchema.shape.shadow.unwrap().shape.x,
+    y: TextStyleSchema.shape.shadow.unwrap().shape.y,
+    color: ColorSchema,
+  })
+  .describe(
+    'A copy of the text drawn under it, x and y pixels away (right and down are positive), such as {"x":6,"y":6,"color":"black"}.',
+  );
+const UppercaseField = z
+  .boolean()
+  .describe('Draw the text in capitals; the clip keeps its text as written.');
 
 const EDITABLE_VERB_SCHEMAS = [
   z.object({
@@ -126,6 +145,9 @@ const EDITABLE_VERB_SCHEMAS = [
     anchor: AnchorSchema.optional(),
     fontFamily: FontFamilyField.optional(),
     fontWeight: FontWeightField.optional(),
+    outline: OutlineField.optional(),
+    shadow: ShadowField.optional(),
+    uppercase: UppercaseField.optional(),
   }),
   z.object({
     verb: z.literal('edit_text'),
@@ -143,6 +165,11 @@ const EDITABLE_VERB_SCHEMAS = [
     fontWeight: FontWeightField.nullable()
       .optional()
       .describe(`${FontWeightField.description} null goes back to regular.`),
+    outline: OutlineField.nullable()
+      .optional()
+      .describe(`${OutlineField.description} null for none.`),
+    shadow: ShadowField.nullable().optional().describe(`${ShadowField.description} null for none.`),
+    uppercase: UppercaseField.optional(),
   }),
   z.object({
     verb: z.literal('set_duration'),
@@ -243,12 +270,15 @@ const EDITABLE_VERB_SCHEMAS = [
       .max(12)
       .optional()
       .describe(
-        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}); 1 shows one word at a time. A pause or a sentence end also starts a new caption.`,
+        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}, or the style's); 1 shows one word at a time. A pause or a sentence end also starts a new caption.`,
       ),
     track: z
       .string()
       .optional()
       .describe(`Caption track id (default "${DEFAULT_CAPTION_TRACK}"), kept above the video.`),
+    style: CaptionStyleNameSchema.optional().describe(
+      'A caption look to start from; the fields below override it. bold-yellow: yellow, heavy, black outline and shadow, up to 3 words, no box, for short-form talking videos. clean-box: white on a dark box, up to 5 words, sentence case, for calmer or explainer videos. Both use Montserrat where it is installed (`clip fonts`), else the system bold.',
+    ),
     fontSize: z.number().int().positive().optional(),
     color: z.string().optional().describe('Text color (default white).'),
     background: z
@@ -259,6 +289,9 @@ const EDITABLE_VERB_SCHEMAS = [
     anchor: AnchorSchema.optional().describe('Where captions sit (default bottom-center).'),
     fontFamily: FontFamilyField.optional(),
     fontWeight: FontWeightField.optional(),
+    outline: OutlineField.optional(),
+    shadow: ShadowField.optional(),
+    uppercase: UppercaseField.optional(),
     margin: z
       .number()
       .int()
@@ -588,7 +621,14 @@ export async function lowerVerb(
       if (verb.anchor !== undefined) style.anchor = verb.anchor;
       if (verb.fontFamily !== undefined) style.fontFamily = verb.fontFamily;
       if (verb.fontWeight !== undefined) style.fontWeight = verb.fontWeight;
-      warnFont(ctx, { family: verb.fontFamily, weight: verb.fontWeight }, verb.text);
+      if (verb.outline !== undefined) style.outline = verb.outline;
+      if (verb.shadow !== undefined) style.shadow = verb.shadow;
+      if (verb.uppercase !== undefined) style.uppercase = verb.uppercase;
+      warnFont(
+        ctx,
+        { family: verb.fontFamily, weight: verb.fontWeight },
+        drawnText(verb.text, { uppercase: verb.uppercase }),
+      );
       const clip = textClip({
         id: verb.id ?? makeClipId(),
         text: verb.text,
@@ -607,7 +647,7 @@ export async function lowerVerb(
       const hasStyle = Object.keys(style).length > 0;
       if (text === undefined && !hasStyle) return [];
       const edited = findClip(comp, clipId)?.clip;
-      const isFontTouched = [text, fields.fontFamily, fields.fontWeight].some(
+      const isFontTouched = [text, fields.fontFamily, fields.fontWeight, fields.uppercase].some(
         (v) => v !== undefined,
       );
       if (edited?.kind === 'text' && isFontTouched) {
@@ -622,7 +662,8 @@ export async function lowerVerb(
               ? edited.style.fontWeight
               : (fields.fontWeight ?? undefined),
         };
-        warnFont(ctx, face, text ?? edited.text);
+        const uppercase = fields.uppercase ?? edited.style.uppercase;
+        warnFont(ctx, face, drawnText(text ?? edited.text, { uppercase }));
       }
       return [
         {
@@ -722,6 +763,9 @@ export async function lowerVerb(
       if (verb.margin !== undefined) style.margin = { x: captionSideMargin(comp), y: verb.margin };
       if (verb.fontFamily !== undefined) style.fontFamily = verb.fontFamily;
       if (verb.fontWeight !== undefined) style.fontWeight = verb.fontWeight;
+      if (verb.outline !== undefined) style.outline = verb.outline;
+      if (verb.shadow !== undefined) style.shadow = verb.shadow;
+      if (verb.uppercase !== undefined) style.uppercase = verb.uppercase;
       const plan = await planCaptions(
         comp,
         {
@@ -729,6 +773,7 @@ export async function lowerVerb(
           transcriptId: verb.transcriptId,
           maxWords: verb.maxWords,
           track: verb.track,
+          preset: verb.style,
           style,
         },
         (clipId, transcriptId) => ctx.transcript(comp, clipId, transcriptId),

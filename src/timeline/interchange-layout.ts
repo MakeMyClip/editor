@@ -3,6 +3,7 @@ import {
   type Clip,
   type Composition,
   clipEndSec,
+  drawnText,
   type TextClip,
   type TextStyle,
   type Track,
@@ -357,7 +358,7 @@ function titleSpec(clip: TextClip, trackId: string): TitleSpec {
   return {
     clipId: clip.id,
     trackId,
-    text: clip.text,
+    text: drawnText(clip.text, clip.style),
     style: clip.style,
     color: colorOf(clip.style.color, `Text clip "${clip.id}" color`),
   };

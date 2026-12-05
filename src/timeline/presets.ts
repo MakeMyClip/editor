@@ -30,8 +30,8 @@ export type PresetName = z.infer<typeof PresetNameSchema>;
 
 export interface PresetEntry {
   name: string;
-  /** `ready` entries apply over a range with `timeline preset`; `own-command` entries sit on a
-   *  cut and apply with the command `lowersTo` names. */
+  /** `ready` entries apply over a range with `timeline preset`; `own-command` entries apply
+   *  with the command `lowersTo` names. */
   status: 'ready' | 'own-command';
   /** What it looks like, in one line. */
   summary: string;
@@ -85,6 +85,27 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     defaults: { offsetSec: DEFAULT_SPLIT_EDIT_SEC },
     lowersTo:
       "Not applied with timeline preset, since it sits on a cut rather than over a range: run clip timeline split-edit <clipId> L|J on the clip after the cut (over MCP, the split_edit verb in timeline_edit). It sets that clip's picture offset (setSplitEdit).",
+  },
+  {
+    name: 'bold-yellow',
+    status: 'own-command',
+    summary:
+      'Captions in heavy yellow letters with a black outline and shadow, up to 3 words at a time, no box.',
+    when: 'Short-form talking videos (Shorts, Reels, TikTok), where captions carry the video with the sound off.',
+    rule: 'A few words at a time, timed to the speech, inside the portrait safe area (clear of the bottom quarter and the side buttons). The outline and shadow keep it readable on any background, so it needs no box.',
+    defaults: { fontSize: 74, fontWeight: 700, outline: 6, maxWords: 3 },
+    lowersTo:
+      'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style bold-yellow (over MCP, caption_speech with style "bold-yellow"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
+  {
+    name: 'clean-box',
+    status: 'own-command',
+    summary: 'Captions in white on a dark box, up to 5 words at a time, sentence case.',
+    when: 'Calmer talking videos, explainers and interviews, or a busy picture where outlined letters would get lost.',
+    rule: 'Longer phrases than bold-yellow, at a smaller size, so it reads like subtitles. Inside the portrait safe area, box included.',
+    defaults: { fontSize: 54, fontWeight: 800, padding: 18, maxWords: 5 },
+    lowersTo:
+      'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style clean-box (over MCP, caption_speech with style "clean-box"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
   },
 ];
 

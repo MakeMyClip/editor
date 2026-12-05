@@ -336,8 +336,11 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
           Object.entries(op.style).filter(([, value]) => value !== undefined),
         );
         const style: Record<string, unknown> = op.replaceStyle ? set : { ...clip.style, ...set };
-        // A font set to null goes back to the default, which the stored style leaves out.
-        for (const key of ['fontFamily', 'fontWeight']) if (style[key] === null) delete style[key];
+        // A font, outline or shadow set to null goes back to the default, which
+        // the stored style leaves out.
+        for (const key of ['fontFamily', 'fontWeight', 'outline', 'shadow']) {
+          if (style[key] === null) delete style[key];
+        }
         clip.style = TextStyleSchema.parse(style);
       }
       break;

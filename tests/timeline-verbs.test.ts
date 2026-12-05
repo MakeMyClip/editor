@@ -144,6 +144,35 @@ describe('lowerVerb', () => {
     ).toBe(false);
   });
 
+  it('text verbs take an outline, a shadow and capitals, with colors checked', async () => {
+    const look = {
+      outline: { width: 6, color: 'black' },
+      shadow: { x: 4, y: 4, color: 'black@0.5' },
+      uppercase: true,
+    };
+    expect(
+      await lowerVerb(empty, { verb: 'add_text', text: 'hi', durationSec: 1, ...look }, ctx()),
+    ).toMatchObject([{ op: 'addTrack' }, { op: 'addClip', clip: { text: 'hi', style: look } }]);
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'edit_text', clipId: 't1', outline: null, shadow: null, uppercase: false },
+        ctx(),
+      ),
+    ).toEqual([
+      { op: 'setText', clipId: 't1', style: { outline: null, shadow: null, uppercase: false } },
+    ]);
+    for (const bad of [
+      { outline: { width: 6, color: 'not-a-color' } },
+      { outline: { width: 0, color: 'black' } },
+      { shadow: { x: 500, y: 0, color: 'black' } },
+    ]) {
+      expect(
+        EditableVerbSchema.safeParse({ verb: 'edit_text', clipId: 't1', ...bad }).success,
+      ).toBe(false);
+    }
+  });
+
   it('edit verbs lower 1:1 to ops', async () => {
     expect(
       await lowerVerb(

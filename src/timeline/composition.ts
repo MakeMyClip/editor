@@ -152,8 +152,29 @@ export const TextStyleSchema = z.object({
   /** 100 (thin) to 900 (black): the family's nearest installed weight. From
    *  600 up, a family that isn't installed falls back to the system's bold. */
   fontWeight: z.number().int().min(100).max(900).optional(),
+  /** A border around each letter, `width` pixels thick. */
+  outline: z.object({ width: z.number().int().min(1).max(40), color: z.string() }).optional(),
+  /** A copy of the text drawn under it, `x` and `y` pixels away: right and
+   *  down are positive. */
+  shadow: z
+    .object({
+      x: z.number().int().min(-100).max(100),
+      y: z.number().int().min(-100).max(100),
+      color: z.string(),
+    })
+    .optional(),
+  /** How far, in pixels, the background box reaches past the text. Absent means 12. */
+  padding: z.number().int().nonnegative().max(200).optional(),
+  /** Draw the text in capitals; the clip keeps its text as written. */
+  uppercase: z.boolean().optional(),
 });
 export type TextStyle = z.infer<typeof TextStyleSchema>;
+
+/** A text clip's text as it is drawn: in capitals when its style asks. */
+export function drawnText(text: string, style: Pick<TextStyle, 'uppercase'>): string {
+  // Not the locale variant, so an export doesn't depend on the machine's language.
+  return style.uppercase ? text.toUpperCase() : text;
+}
 
 /** Some of a text style, for an edit. Unlike `TextStyleSchema.partial()`, it
  *  fills in no defaults, so a stored edit replayed by redo only changes the
@@ -168,6 +189,12 @@ export const TextStylePatchSchema = z.object({
   fontFamily: TextStyleSchema.shape.fontFamily.unwrap().nullable().optional(),
   /** A weight, or null to go back to regular. */
   fontWeight: TextStyleSchema.shape.fontWeight.unwrap().nullable().optional(),
+  /** An outline, or null for none. */
+  outline: TextStyleSchema.shape.outline.unwrap().nullable().optional(),
+  /** A shadow, or null for none. */
+  shadow: TextStyleSchema.shape.shadow.unwrap().nullable().optional(),
+  padding: TextStyleSchema.shape.padding,
+  uppercase: TextStyleSchema.shape.uppercase,
 });
 
 // Fields shared by every clip kind. Spread into each discriminated member.

@@ -9,6 +9,7 @@ import {
   type Composition,
   clipDuration,
   clipEndSec,
+  drawnText,
   type Effect,
   type EffectType,
   type Fit,
@@ -556,7 +557,7 @@ function clipChains(
 
   if (clip.kind === 'text') {
     const textfile = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
-    textFiles.push({ path: textfile, content: clip.text });
+    textFiles.push({ path: textfile, content: drawnText(clip.text, clip.style) });
     fx.unshift(drawtextFilter(textfile, clip, fontFor(ctx, clip, false)));
   }
 
@@ -572,7 +573,7 @@ function clipChains(
       ctx.dir,
       `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}-${overlay.id}.txt`,
     );
-    textFiles.push({ path: textfile, content: overlay.text });
+    textFiles.push({ path: textfile, content: drawnText(overlay.text, overlay.style) });
     const window = `gte(t,${seconds((from - clip.startSec) * ratio)})*lt(t,${seconds((to - clip.startSec) * ratio)})`;
     fx.push(drawtextFilter(textfile, overlay, fontFor(ctx, overlay, true), window));
   }
@@ -908,10 +909,9 @@ function floorUs(sec: number): number {
  *  Text over the picture always gets a file: see `ffmpeg/font.ts`. */
 function fontFor(ctx: CompileContext, clip: TextClip, always: boolean): string | undefined {
   const face: FontChoice = { family: clip.style.fontFamily, weight: clip.style.fontWeight };
+  const text = drawnText(clip.text, clip.style);
   try {
-    return ctx.fontFor
-      ? ctx.fontFor(clip.text, always, face)
-      : fontFileFor(clip.text, { always, ...face });
+    return ctx.fontFor ? ctx.fontFor(text, always, face) : fontFileFor(text, { always, ...face });
   } catch (err) {
     if (err instanceof MissingFontError)
       throw new CompileError(`Text clip "${clip.id}": ${err.message}`);
@@ -938,8 +938,25 @@ function drawtextFilter(
     `x=${quoteFilterArg(pos.x)}`,
     `y=${quoteFilterArg(pos.y)}`,
   );
+  if (style.outline) {
+    opts.push(
+      `borderw=${style.outline.width}`,
+      `bordercolor=${quoteFilterArg(style.outline.color)}`,
+    );
+  }
+  if (style.shadow) {
+    opts.push(
+      `shadowx=${style.shadow.x}`,
+      `shadowy=${style.shadow.y}`,
+      `shadowcolor=${quoteFilterArg(style.shadow.color)}`,
+    );
+  }
   if (style.background) {
-    opts.push('box=1', `boxcolor=${quoteFilterArg(style.background)}`, 'boxborderw=12');
+    opts.push(
+      'box=1',
+      `boxcolor=${quoteFilterArg(style.background)}`,
+      `boxborderw=${style.padding ?? BOX_PADDING_PX}`,
+    );
   }
   if (enable) opts.push(`enable=${quoteFilterArg(enable)}`);
   return `drawtext=${opts.join(':')}`;
@@ -947,6 +964,9 @@ function drawtextFilter(
 
 /** Inset of anchored text from the frame edges when its style sets none. */
 export const TEXT_EDGE_PX = 40;
+
+/** How far a text box reaches past its text when its style sets no padding. */
+export const BOX_PADDING_PX = 12;
 
 /** drawtext x/y for an anchor, kept `margin` pixels in from the edges it is
  *  anchored to. */
