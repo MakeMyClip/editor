@@ -1,0 +1,157 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveFfmpeg, runFfmpeg } from '../../src/ffmpeg/run.js';
+import { compileTimeline } from '../../src/timeline/compile.js';
+import { emptyComposition } from '../../src/timeline/composition.js';
+import { applyOps, type CompositionOp, mediaClip, videoTrack } from '../../src/timeline/ops.js';
+import { runPlan } from '../../src/timeline/run-plan.js';
+import type { MediaId } from '../../src/timeline/schema.js';
+
+// Unit tests assert the fold args; these check that joins off the frame and
+// AAC grids land where the timeline puts them instead of adding up round-ups.
+const IS_CI = process.env.CI === 'true';
+const FPS = 30;
+const RATE = 48000;
+const AAC_FRAME = 1024;
+const M = 'm_aaaaaaaaaaaa' as MediaId;
+
+let dir: string;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'mmc-drift-'));
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+/** Raw output of decoding a file's first video or audio stream. */
+function decode(path: string, args: string[]): Buffer {
+  // The FFmpeg the export ran (env, bundled or system), so decoding can't miss it.
+  return execFileSync(
+    resolveFfmpeg().path,
+    ['-hide_banner', '-loglevel', 'error', '-i', path, ...args],
+    { maxBuffer: 1 << 26 },
+  );
+}
+
+/** Mean brightness (0-255) of each video frame. */
+function frameLuma(path: string): number[] {
+  const raw = decode(path, [
+    '-map',
+    '0:v:0',
+    '-vf',
+    'scale=1:1',
+    '-f',
+    'rawvideo',
+    '-pix_fmt',
+    'gray',
+    '-',
+  ]);
+  return [...raw];
+}
+
+/** The first audio stream as mono float samples. */
+function samples(path: string): Float32Array {
+  const raw = decode(path, ['-map', '0:a:0', '-ac', '1', '-f', 'f32le', '-']);
+  return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+}
+
+describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
+  it('exports thirty off-grid clips at the planned length', async () => {
+    const source = join(dir, 'source.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `testsrc=size=160x120:rate=${FPS}:duration=20`],
+      ...['-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=${RATE}:duration=20`],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source],
+    ]);
+    // Lengths between 0.3 and 0.6 s that fall between frames, as cuts at
+    // pauses do. Before the fix each cut kept its frame or AAC round-up
+    // (about 20 ms), so thirty clips ran about 0.4 s long.
+    const ops: CompositionOp[] = [{ op: 'addTrack', track: videoTrack({ id: 'v0' }) }];
+    let start = 0;
+    for (let i = 0; i < 30; i++) {
+      const length = 0.3 + 0.0371 * (i % 9);
+      const sourceInSec = i * 0.6;
+      ops.push({
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: `c${i}`,
+          mediaId: M,
+          sourceInSec,
+          sourceOutSec: Math.round((sourceInSec + length) * 1e6) / 1e6,
+          startSec: start,
+        }),
+      });
+      start = Math.round((start + length) * 1e6) / 1e6;
+    }
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: FPS }), ops);
+    const output = join(dir, 'cuts.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    const plan = compileTimeline(doc, { media, dir, output });
+    await runPlan(plan);
+
+    expect(frameLuma(output)).toHaveLength(Math.round(plan.durationSec * FPS));
+    // The decoder pads the last AAC frame, so allow up to one frame of samples.
+    const planned = Math.round(plan.durationSec * RATE);
+    expect(samples(output).length).toBeGreaterThanOrEqual(planned);
+    expect(samples(output).length - planned).toBeLessThan(AAC_FRAME);
+  }, 120_000);
+
+  it('keeps a flash and its beep together, on time, after two transitions', async () => {
+    // Black picture and silence, with one white frame and a 3 kHz beep
+    // together at 1.5 s into every 2 s.
+    const source = join(dir, 'markers.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `color=c=black:s=160x120:r=${FPS}:d=12`],
+      ...[
+        '-f',
+        'lavfi',
+        '-i',
+        `aevalsrc='0.5*sin(2*PI*3000*t)*between(mod(t,2),1.5,1.6)':s=${RATE}:d=12`,
+      ],
+      ...['-vf', "drawbox=w=iw:h=ih:color=white:t=fill:enable='eq(mod(n,60),45)'"],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source],
+    ]);
+    // 96257 samples: one past a whole AAC block, so each of these segments
+    // decodes with 1023 samples of padding, which pushed the sound after a
+    // transition later (about 50 ms here) before the fix.
+    const length = 96257 / RATE;
+    const d = 0.5;
+    const clip = (id: string, sourceInSec: number, startSec: number, sec = length) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M, sourceInSec, sourceOutSec: sourceInSec + sec, startSec }),
+    });
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: FPS }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      clip('a', 0, 0),
+      clip('b', 6, length),
+      // The marker at 5.5 s in the source is 0.6 s into c, after the blend.
+      clip('c', 4.9, 2 * length, 2),
+      ...['a', 'b'].map((afterClipId) => ({
+        op: 'addTransition' as const,
+        trackId: 'v0',
+        transition: { afterClipId, kind: 'fade' as const, durationSec: d },
+      })),
+    ]);
+    const output = join(dir, 'transitions.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    await runPlan(compileTimeline(doc, { media, dir, output }));
+
+    const planned = 2 * length - 2 * d + 0.6;
+    const after = (t: number): boolean => t >= planned - 0.3;
+    const flash = frameLuma(output).findIndex((y, i) => after(i / FPS) && y > 128) / FPS;
+    const pcm = samples(output);
+    const beep = pcm.findIndex((x, i) => after(i / RATE) && Math.abs(x) > 0.1) / RATE;
+    // The picture lands on the frame nearest the plan, the sound on the sample.
+    expect(Math.abs(flash - planned)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
+    expect(Math.abs(beep - planned)).toBeLessThan(0.005);
+  }, 120_000);
+});
