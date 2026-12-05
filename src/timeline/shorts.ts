@@ -305,7 +305,7 @@ export async function planShort(
             text: cue.text,
             startSec: cue.startSec,
             durationSec: roundMs(cue.endSec - cue.startSec),
-            style: fitCaptionStyle(cue.text, style, built, glyphWidthsFor(cue.text)),
+            style: fitCaptionStyle(cue.text, style, built, glyphWidthsFor(cue.text) ?? undefined),
           }),
         });
       }

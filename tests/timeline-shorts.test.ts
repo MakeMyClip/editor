@@ -954,3 +954,43 @@ describe('planShort: captions in a transcript that mixes scripts', () => {
     expectInsideSafeArea(captions);
   });
 });
+
+describe('planShort: captions no single font can draw', () => {
+  let dir: string;
+  let saved: string | undefined;
+  /** A private-use character only the fallback font has: no system font maps it. */
+  const ONLY_FALLBACK = '\u{100000}';
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-short-coverage-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    process.env.MAKEMYCLIP_FALLBACK_FONT = join(dir, 'private-use.ttf');
+    await writeFile(process.env.MAKEMYCLIP_FALLBACK_FONT, metricFont([[0x100000, 0x100000, 1]]));
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('splits a caption so export finds a font for each part', async () => {
+    const transcript: Transcript = {
+      ...transcriptOf(M, []),
+      words: ['hello', ONLY_FALLBACK, 'there'].map((text, i) => ({
+        text,
+        startSec: 1 + i * 0.4,
+        endSec: 1.35 + i * 0.4,
+      })),
+    };
+    const short = await planShort(
+      emptyComposition(),
+      sourceOf([clipOf('c1', 0, 30, 0)]),
+      { ranges: [{ clipId: 'c1', fromIndex: 0, toIndex: 2 }] },
+      { transcript: lookupFor([transcript]), mintId: counter() },
+    );
+    const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
+    expect(texts).toEqual(['hello', ONLY_FALLBACK, 'there']);
+    for (const text of texts) expect(() => fontFileFor(text, { always: true })).not.toThrow();
+  });
+});

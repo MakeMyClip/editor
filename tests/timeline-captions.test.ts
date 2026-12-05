@@ -649,9 +649,9 @@ describe('glyphWidthsFor', () => {
     expect(widths?.(0x4f)).toBeCloseTo(0.64, 6);
   });
 
-  it('falls back to the estimate when no font has the glyphs', () => {
+  it('says when no font has the glyphs, so planning can break the line first', () => {
     // U+10FFFE is unassigned: no font on any system has a glyph for it.
-    expect(glyphWidthsFor('\u{10FFFE}')).toBeUndefined();
+    expect(glyphWidthsFor('\u{10FFFE}')).toBeNull();
   });
 });
 
@@ -704,5 +704,59 @@ describe('captions in a transcript that mixes scripts', () => {
       const room = 1080 - 2 * (style.margin?.x ?? 0);
       expect(textWidthEm(text, drawnWidths(text)) * style.fontSize).toBeLessThanOrEqual(room);
     }
+  });
+});
+
+describe('captions no single font can draw', () => {
+  let dir: string;
+  let saved: string | undefined;
+  /** A private-use character only the fallback font has: no system font maps it. */
+  const ONLY_FALLBACK = '\u{100000}';
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-caption-coverage-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    process.env.MAKEMYCLIP_FALLBACK_FONT = join(dir, 'private-use.ttf');
+    await writeFile(process.env.MAKEMYCLIP_FALLBACK_FONT, metricFont([[0x100000, 0x100000, 1]]));
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('start a new caption where no font could draw the longer line', () => {
+    // A font for Latin and 😀, another for Cyrillic, none for both.
+    const fontFor = (text: string): null | undefined =>
+      /😀/u.test(text) && /\p{Script=Cyrillic}/u.test(text) ? null : undefined;
+    const words = spoken('hello 😀 Москва дом');
+    expect(
+      groupCaptions(words, 10, 7, Number.POSITIVE_INFINITY, fontFor).map((c) => c.text),
+    ).toEqual(['hello 😀', 'Москва дом']);
+    // A line no font draws even alone isn't split further: export refuses it either way.
+    const none = (text: string): null | undefined => (/😀/u.test(text) ? null : undefined);
+    expect(groupCaptions(words, 10, 7, Number.POSITIVE_INFINITY, none).map((c) => c.text)).toEqual([
+      'hello',
+      '😀 Москва дом',
+    ]);
+  });
+
+  it('are planned so export finds a font for every caption', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 10, startSec: 0 }),
+      },
+    ]);
+    const words = transcriptOf(M, spoken(`hello ${ONLY_FALLBACK} there`));
+    const plan = await planCaptions(currentDoc, {}, lookup(new Map([[M, words]])), counter());
+    const texts = (applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? []).flatMap((c) =>
+      c.kind === 'text' ? [c.text] : [],
+    );
+    expect(texts).toEqual(['hello', ONLY_FALLBACK, 'there']);
+    for (const text of texts) expect(() => fontFileFor(text, { always: true })).not.toThrow();
   });
 });

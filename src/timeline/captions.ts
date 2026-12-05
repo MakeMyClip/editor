@@ -1,4 +1,4 @@
-import { fontFileFor, type GlyphWidths, glyphWidthsOf } from '../ffmpeg/font.js';
+import { fontFileFor, type GlyphWidths, glyphWidthsOf, MissingFontError } from '../ffmpeg/font.js';
 import { TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
@@ -132,7 +132,7 @@ export async function planCaptions(
           text: cue.text,
           startSec: cue.startSec,
           durationSec: roundMs(cue.endSec - cue.startSec),
-          style: fitCaptionStyle(cue.text, style, comp, glyphWidthsFor(cue.text)),
+          style: fitCaptionStyle(cue.text, style, comp, glyphWidthsFor(cue.text) ?? undefined),
         }),
       }),
     ),
@@ -302,18 +302,27 @@ export function fitCaptionStyle(
  * `maxWords` words, past 32 characters or `maxWidthEm` em of estimated width,
  * after a pause, or after a sentence ends. Each stays up a moment after its
  * last word, but never into the next one or past `endSec`. `widthsFor` gives
- * the widths of the font a line is drawn with; it is asked for each candidate
- * line, since export picks the font per caption by its text.
+ * the widths of the font a line is drawn with (null when no font has all of
+ * its glyphs); it is asked for each candidate line, since export picks the
+ * font per caption by its text. A new caption also starts where no font could
+ * draw the longer line but one draws the line as it stands.
  */
 export function groupCaptions(
   words: ClipWord[],
   endSec: number,
   maxWords: number,
   maxWidthEm: number = Number.POSITIVE_INFINITY,
-  widthsFor: (text: string) => GlyphWidths | undefined = () => undefined,
+  widthsFor: CaptionFont = () => undefined,
 ): CaptionCue[] {
   const groups: ClipWord[][] = [];
   let current: ClipWord[] = [];
+  // The fonts of the lines measured since the last break: the line as it
+  // stands was the last candidate, so its font is usually known already.
+  const fonts = new Map<string, GlyphWidths | undefined | null>();
+  const fontOf: CaptionFont = (text) => {
+    if (!fonts.has(text)) fonts.set(text, widthsFor(text));
+    return fonts.get(text);
+  };
   for (const word of words) {
     const prev = current[current.length - 1];
     if (
@@ -321,10 +330,11 @@ export function groupCaptions(
       (current.length >= maxWords ||
         word.startSec - prev.endSec > PAUSE_SEC ||
         endsSentence(prev.text) ||
-        tooWide(joinWords([...current, word].map((w) => w.text)), maxWidthEm, widthsFor))
+        cannotTake(current, word, maxWidthEm, fontOf))
     ) {
       groups.push(current);
       current = [];
+      fonts.clear();
     }
     current.push(word);
   }
@@ -390,12 +400,23 @@ function displayWidth(text: string): number {
   return width;
 }
 
-function tooWide(
-  text: string,
+/**
+ * Whether a line can't take its next word: the longer line is too wide in the
+ * font it would be drawn with, or no font has all of its glyphs while one has
+ * all of the line's without the word. drawtext draws a caption from one font,
+ * so export would refuse the longer line.
+ */
+function cannotTake(
+  line: ClipWord[],
+  word: ClipWord,
   maxWidthEm: number,
-  widthsFor: (text: string) => GlyphWidths | undefined,
+  fontOf: CaptionFont,
 ): boolean {
-  return displayWidth(text) > MAX_CAPTION_WIDTH || textWidthEm(text, widthsFor(text)) > maxWidthEm;
+  const text = joinWords([...line, word].map((w) => w.text));
+  if (displayWidth(text) > MAX_CAPTION_WIDTH) return true;
+  const widths = fontOf(text);
+  if (widths === null && fontOf(joinWords(line.map((w) => w.text))) !== null) return true;
+  return textWidthEm(text, widths ?? undefined) > maxWidthEm;
 }
 
 const WIDEST = /[WMmw@%#&ÆŒæœ]/u;
@@ -433,21 +454,28 @@ export function textWidthEm(text: string, widths?: GlyphWidths): number {
   return width;
 }
 
+/** The widths of the font a caption line is drawn with: undefined when it
+ *  has no readable file (fitting then uses the per-class estimate), null when
+ *  no font has every glyph of the line. */
+export type CaptionFont = (text: string) => GlyphWidths | undefined | null;
+
 /**
- * The advance widths of the font a caption line is drawn with, or undefined
- * when no font file is available: fitting then uses the per-class estimate.
- * Resolved for the line's own text, the way export picks a caption's font
- * (the first font covering every glyph), so in a transcript that mixes
- * scripts each line is fitted by its own font. A missing font is a planning
- * fallback, not an error: the export still reports it.
+ * The advance widths of the font a caption line is drawn with, resolved for
+ * the line's own text the way export picks a caption's font (the first font
+ * covering every glyph), so in a transcript that mixes scripts each line is
+ * fitted by its own font. Null when no font has every glyph of the line,
+ * which planning avoids by breaking the line; undefined when no font file is
+ * available, or one can't be read. A missing font is a planning fallback, not
+ * an error: the export still reports it.
  */
-export function glyphWidthsFor(text: string): GlyphWidths | undefined {
+export function glyphWidthsFor(text: string): GlyphWidths | undefined | null {
+  let file: string | undefined;
   try {
-    const file = fontFileFor(text, { always: true });
-    return file ? (glyphWidthsOf(file) ?? undefined) : undefined;
-  } catch {
-    return undefined;
+    file = fontFileFor(text, { always: true });
+  } catch (err) {
+    return err instanceof MissingFontError ? null : undefined;
   }
+  return file ? (glyphWidthsOf(file) ?? undefined) : undefined;
 }
 
 function roundMs(sec: number): number {
