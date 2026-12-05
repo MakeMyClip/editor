@@ -665,6 +665,11 @@ export async function lowerVerb(
         const uppercase = fields.uppercase ?? edited.style.uppercase;
         warnFont(ctx, face, drawnText(text ?? edited.text, { uppercase }));
       }
+      if (edited?.kind === 'text' && edited.words && text !== undefined && text !== edited.text) {
+        ctx.warn?.(
+          `Text clip "${clipId}" drops its word timings with the new text, so its highlight no longer follows the speech. Run timeline captions again to time it.`,
+        );
+      }
       return [
         {
           op: 'setText',

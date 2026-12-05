@@ -123,7 +123,7 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     status: 'own-command',
     summary:
       'Captions in white capitals, up to 3 words at a time, the word being spoken on a colored box.',
-    when: 'Short-form videos with a brand color, or a busy picture where a color change alone would get lost.',
+    when: 'Short-form videos on a busy picture, where a color change alone would get lost.',
     rule: "The box moves to each word as it is spoken, from the transcript's word timings; the words sit a little apart so the box clears its neighbors.",
     defaults: { fontSize: 74, fontWeight: 900, padding: 10, maxWords: 3 },
     lowersTo:

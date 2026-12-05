@@ -979,7 +979,7 @@ function textDrawing(
     filters.push(
       drawtextFilter(path, clip, fontFile, {
         enable: during(from, to),
-        place: { x: words.boxX, y: words.y, look: 'box' },
+        place: { x: words.lineX, y: words.y, look: 'box' },
       }),
     );
   }
@@ -1020,7 +1020,7 @@ function textDrawing(
 function wordLayout(
   clip: TextClip,
   fontFile: string | undefined,
-): { pieces: { text: string; x: string; startSec: number }[]; boxX: string; y: string } | null {
+): { pieces: { text: string; x: string; startSec: number }[]; lineX: string; y: string } | null {
   const { style, words } = clip;
   if (!words?.length || !style.highlight || !fontFile) return null;
   const widths = glyphWidthsOf(fontFile);
@@ -1036,6 +1036,9 @@ function wordLayout(
     return sum;
   };
   const line = drawnText(clip.text, style);
+  // FFmpeg orders a right-to-left line itself; laid out a word at a time, its
+  // words would read in the wrong order.
+  if (RIGHT_TO_LEFT.test(line)) return null;
   const found: { text: string; at: number; startSec: number }[] = [];
   let cursor = 0;
   for (const word of words) {
@@ -1073,11 +1076,13 @@ function wordLayout(
       : `(h-ascent-${below})/2`;
   return {
     pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })),
-    // The gaps widen the words past the line's own width: its box sits centered under them.
-    boxX: `${lineX}+${px(((found.length - 1) * gap) / 2)}`,
+    lineX,
     y,
   };
 }
+
+/** Hebrew, Arabic and the scripts written like them. */
+const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
 
 /** A pixel length for a filter expression, to a hundredth. */
 function px(value: number): string {
@@ -1155,9 +1160,12 @@ export const TEXT_EDGE_PX = 40;
 export const BOX_PADDING_PX = 12;
 
 /** How much wider than a space the gap between highlighted words is: the
- *  highlight box's padding, so the box clears the words beside it. */
+ *  highlight box's padding, so the box clears the words beside it. None on a
+ *  line with a box of its own, which is drawn the line's own width. */
 export function wordGapPx(style: TextStyle): number {
-  return style.highlight?.background ? (style.highlight.padding ?? BOX_PADDING_PX) : 0;
+  return style.highlight?.background && !style.background
+    ? (style.highlight.padding ?? BOX_PADDING_PX)
+    : 0;
 }
 
 /** drawtext x/y for an anchor, kept `margin` pixels in from the edges it is

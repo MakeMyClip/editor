@@ -825,6 +825,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
         [
           [0x20, 0x20, 0.25],
           [0x41, 0x5a, 0.6],
+          [0x5d0, 0x5ea, 0.5],
         ],
         0.2,
       ),
@@ -897,14 +898,16 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(said).not.toHaveProperty('borderw');
     });
 
-    it("draws the line's own box under the words, centered on them", () => {
+    it("draws the line's own box under the words, which keep their spacing", () => {
       const [step] = drawn(
         timed({ background: 'black@0.6', highlight: { background: '#7C3AED', padding: 10 } }),
       );
       const filters = drawtexts(step?.args);
       expect(filters).toHaveLength(7);
+      expect(filters.map((f) => f.x)).toEqual(
+        ['', 0, 205, 410, 0, 205, 410].map((x) => `(w-710)/2${x === '' ? '' : `+${x}`}`),
+      );
       expect(filters[0]).toMatchObject({
-        x: '(w-730)/2+10',
         y: 'h-200-20-ascent',
         fontcolor: 'black@0',
         box: '1',
@@ -987,6 +990,19 @@ describe('compileTimeline — text over the picture (captions)', () => {
             { text: 'one', startSec: 0 },
             { text: 'trick', startSec: 0.5 },
           ]),
+        ),
+      ).toBe(1);
+      // A right-to-left line, whose words FFmpeg orders itself.
+      expect(
+        count(
+          timed(
+            highlight,
+            [
+              { text: 'שלום', startSec: 0 },
+              { text: 'עולם', startSec: 0.5 },
+            ],
+            { text: 'שלום עולם' },
+          ),
         ),
       ).toBe(1);
     });
