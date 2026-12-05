@@ -25,16 +25,32 @@ import { basename, extname, join } from 'node:path';
 
 /** Thrown when no available font has every glyph the text needs. */
 export class MissingFontError extends Error {
+  /** The characters no font has; empty when each has one but no one font has them all. */
   readonly missing: string;
-  constructor(missing: string) {
+  /** Each font's name, with up to 12 of the characters first found in it and
+   *  how many more there are, when `missing` is empty. */
+  constructor(missing: string, spread: [font: string, chars: string, more: number][] = []) {
     super(
-      `No font on this system has glyphs for "${missing}". Install one that does ` +
-        '(for Chinese, Japanese or Korean, Noto Sans CJK: `sudo apt install fonts-noto-cjk` on ' +
-        'Debian or Ubuntu), or set MAKEMYCLIP_FALLBACK_FONT to a .ttf, .otf or .ttc file that has them.',
+      missing === '' && spread.length > 1
+        ? `The characters need different fonts: ${listSpread(spread)}, but none of the fonts ` +
+            'tried has all of the text, and drawtext draws a text from one font. Set ' +
+            'MAKEMYCLIP_FALLBACK_FONT to a .ttf, .otf or .ttc file that has every character ' +
+            'of the text (or style it with a family that does).'
+        : `No font on this system has glyphs for "${missing}". Install one that does ` +
+            '(for Chinese, Japanese or Korean, Noto Sans CJK: `sudo apt install fonts-noto-cjk` on ' +
+            'Debian or Ubuntu), or set MAKEMYCLIP_FALLBACK_FONT to a .ttf, .otf or .ttc file that has them.',
     );
     this.name = 'MissingFontError';
     this.missing = missing;
   }
+}
+
+/** `Arial has "Привет" and KefaIII has "ሰላም"`. */
+function listSpread(spread: [font: string, chars: string, more: number][]): string {
+  const parts = spread.map(
+    ([font, chars, more]) => `${font} has "${chars}"${more > 0 ? ` (and ${more} more)` : ''}`,
+  );
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts.join('');
 }
 
 /** Latin, Latin-1 and general punctuation: what text rendered without a font
@@ -121,11 +137,8 @@ export interface FontOptions extends FontChoice {
 export function fontFileFor(text: string, opts: FontOptions = {}): string | undefined {
   const file = fontPicker(opts)(text);
   if (file !== null) return file;
-  const candidates = fontCandidates(opts);
-  const missing = [...new Set(text)]
-    .map((ch) => ch.codePointAt(0) ?? 0)
-    .filter((cp) => isDrawn(cp) && !candidates.some((p) => coverageOf(p)?.(cp)));
-  throw new MissingFontError(String.fromCodePoint(...missing.slice(0, 12)));
+  const needed = [...new Set(text)].map((ch) => ch.codePointAt(0) ?? 0).filter(isDrawn);
+  throw missingFontError(needed, fontCandidates(opts));
 }
 
 /**
@@ -193,6 +206,63 @@ function fontCandidates(opts: FontOptions): string[] {
     ...(requested ? [requested] : []),
     ...(opts.candidates ?? [...heavyFallbacks(weight), ...fallbackFontCandidates()]),
   ];
+}
+
+/** Why no one candidate draws the `needed` characters: the ones no font has,
+ *  or, when each has one, the fonts they're shared out between. */
+function missingFontError(needed: number[], candidates: string[]): MissingFontError {
+  const maps = candidates.map((p) => coverageOf(p));
+  const owners = needed.map((cp) => maps.findIndex((covers) => covers?.(cp)));
+  const missing = needed.filter((_, i) => owners[i] === -1);
+  if (missing.length > 0) {
+    return new MissingFontError(String.fromCodePoint(...missing.slice(0, 12)));
+  }
+  // Each character starts with the first font that has it, and the fonts
+  // are narrowed until none drops out: a character every named font has
+  // doesn't split the text, so it isn't named, and a font whose characters
+  // other named fonts all have hands each to one of them, so the text splits
+  // into fewer parts.
+  const named = new Set(owners);
+  for (;;) {
+    const fonts = [...named];
+    const groups = new Map<number, number[]>();
+    needed.forEach((cp, i) => {
+      if (fonts.every((f) => maps[f]?.(cp))) return;
+      const owner = owners[i] as number;
+      const group = groups.get(owner);
+      if (group) group.push(cp);
+      else groups.set(owner, [cp]);
+    });
+    const elsewhere = (f: number, cp: number): number | undefined =>
+      fonts.find((g) => g !== f && maps[g]?.(cp));
+    const giver = fonts.find((f) =>
+      (groups.get(f) ?? []).every((cp) => elsewhere(f, cp) !== undefined),
+    );
+    if (giver !== undefined) {
+      needed.forEach((cp, i) => {
+        if (owners[i] === giver) owners[i] = elsewhere(giver, cp) as number;
+      });
+      named.delete(giver);
+    } else {
+      // Two files with one name are told apart by their paths.
+      const names = fonts.map((f) => fontName(candidates[f] as string));
+      return new MissingFontError(
+        '',
+        [...groups].map(([f, cps]) => {
+          const name = fontName(candidates[f] as string);
+          const label = names.indexOf(name) === names.lastIndexOf(name) ? name : candidates[f];
+          // The characters no other named font has come first: they're why it's named.
+          const own = cps.filter((cp) => elsewhere(f, cp) === undefined);
+          const shared = cps.filter((cp) => elsewhere(f, cp) !== undefined);
+          return [
+            label as string,
+            String.fromCodePoint(...[...own, ...shared].slice(0, 12)),
+            Math.max(cps.length - 12, 0),
+          ];
+        }),
+      );
+    }
+  }
 }
 
 /**
