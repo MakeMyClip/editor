@@ -34,6 +34,10 @@ export function TimelineCard({
   const duration = useDuration(clip.opId);
   // Slider value (seconds). Drives the thumb's atSec query.
   const [atSec, setAtSec] = useState(0);
+  const thumbSrc = `/api/preview/${clip.opId}?atSec=${atSec}`;
+  // The server refuses a thumbnail for a file outside the workspace; show a
+  // plain placeholder instead of the browser's broken-image icon.
+  const [failedThumbSrc, setFailedThumbSrc] = useState<string | null>(null);
 
   function onDragStart(e: DragEvent<HTMLButtonElement>) {
     e.dataTransfer.setData(CLIP_DRAG_TYPE, JSON.stringify({ key, source }));
@@ -49,12 +53,17 @@ export function TimelineCard({
       onClick={onClick}
       aria-label={`${clip.tool}: ${clip.label}`}
     >
-      <img
-        src={`/api/preview/${clip.opId}?atSec=${atSec}`}
-        alt=""
-        className="timeline-card-thumb"
-        draggable={false}
-      />
+      {failedThumbSrc === thumbSrc ? (
+        <div className="timeline-card-thumb timeline-card-thumb-none">No preview</div>
+      ) : (
+        <img
+          src={thumbSrc}
+          alt=""
+          className="timeline-card-thumb"
+          draggable={false}
+          onError={() => setFailedThumbSrc(thumbSrc)}
+        />
+      )}
       <div className="timeline-card-label" title={clip.label}>
         {clip.label}
       </div>
