@@ -12,6 +12,7 @@ import {
   EffectSchema,
   type Fit,
   FitSchema,
+  MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   MediaClipSchema,
   makeClipId,
@@ -79,6 +80,13 @@ export type CompositionOp =
   | { op: 'clearTransform'; clipId: string }
   | { op: 'addTransition'; trackId: string; transition: Transition }
   | { op: 'removeTransition'; trackId: string; afterClipId: string }
+  | {
+      op: 'setSplitEdit';
+      /** The incoming media clip: the split edit is on the cut into it. */
+      clipId: string;
+      /** See `MediaClip.pictureOffsetSec`; null (or 0) makes the cut straight again. */
+      pictureOffsetSec: number | null;
+    }
   | { op: 'setLoudness'; targetLufs: number | null };
 
 export type CompositionOpKind = CompositionOp['op'];
@@ -172,6 +180,11 @@ export const CompositionOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('clearTransform'), clipId: z.string() }),
   z.object({ op: z.literal('addTransition'), trackId: z.string(), transition: TransitionSchema }),
   z.object({ op: z.literal('removeTransition'), trackId: z.string(), afterClipId: z.string() }),
+  z.object({
+    op: z.literal('setSplitEdit'),
+    clipId: z.string(),
+    pictureOffsetSec: z.number().min(-MAX_SPLIT_EDIT_SEC).max(MAX_SPLIT_EDIT_SEC).nullable(),
+  }),
   z.object({ op: z.literal('setLoudness'), targetLufs: TargetLufsSchema.nullable() }),
 ]);
 
@@ -382,6 +395,18 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
     case 'removeTransition': {
       const track = requireTrack(draft, op.trackId);
       track.transitions = track.transitions.filter((t) => t.afterClipId !== op.afterClipId);
+      break;
+    }
+    case 'setSplitEdit': {
+      const { clip } = locateClip(draft, op.clipId);
+      if (clip.kind !== 'media') {
+        throw new CompositionOpError(
+          `A split edit needs a media clip on each side of the cut; "${op.clipId}" is a ${clip.kind} clip.`,
+        );
+      }
+      // Absent, not 0, for a straight cut: undo must give back the same document.
+      if (op.pictureOffsetSec === null || op.pictureOffsetSec === 0) delete clip.pictureOffsetSec;
+      else clip.pictureOffsetSec = op.pictureOffsetSec;
       break;
     }
     case 'setLoudness':
@@ -617,6 +642,13 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
       if (!removed) return []; // removed nothing — no-op.
       return [{ op: 'addTransition', trackId: op.trackId, transition: structuredClone(removed) }];
     }
+    case 'setSplitEdit': {
+      const { clip } = locateClip(comp, op.clipId);
+      if (clip.kind !== 'media') return []; // applyOp will reject.
+      return [
+        { op: 'setSplitEdit', clipId: op.clipId, pictureOffsetSec: clip.pictureOffsetSec ?? null },
+      ];
+    }
     case 'setLoudness':
       return [{ op: 'setLoudness', targetLufs: comp.loudness?.targetLufs ?? null }];
     default: {
@@ -693,6 +725,8 @@ function splitClipInDraft(
   const second: Clip = structuredClone(clip);
   second.id = newClipId;
   second.startSec = atSec;
+  // The cut between the halves is straight; a split edit stays on the first.
+  if (second.kind === 'media') delete second.pictureOffsetSec;
 
   if (clip.kind === 'media' && second.kind === 'media') {
     const splitPoint = clip.sourceInSec + offset;
@@ -729,8 +763,9 @@ function clipsAfter(track: Track, clip: Clip): Clip[] {
  * Replace a media clip with one sub-clip per kept source window, packed back to
  * back from the clip's start, and ripple the rest of the track left by the time
  * removed so it still abuts. The first sub-clip keeps the original id. The clip's
- * transform and effects carry over, except a fadeIn stays on the first sub-clip
- * and a fadeOut on the last, and a transition after the clip moves to the last.
+ * transform and effects carry over, except a fadeIn and a split edit stay on the
+ * first sub-clip and a fadeOut on the last, and a transition after the clip moves
+ * to the last.
  * Other tracks are not shifted.
  */
 function silenceCutInDraft(
@@ -788,6 +823,7 @@ function silenceCutInDraft(
     sub.effects = sub.effects.filter(
       (e) => !(e.type === 'fadeIn' && i > 0) && !(e.type === 'fadeOut' && i < last),
     );
+    if (i > 0) delete sub.pictureOffsetSec;
     cursor += r.sourceOutSec - r.sourceInSec;
     return sub;
   });

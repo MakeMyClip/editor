@@ -58,6 +58,7 @@ const SAMPLES: Record<CompositionOpKind, CompositionOp> = {
     trackId: 'v0',
     transition: { afterClipId: 'c1', kind: 'fade', durationSec: 1 },
   },
+  setSplitEdit: { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 },
   removeTransition: { op: 'removeTransition', trackId: 'v0', afterClipId: 'c1' },
   setLoudness: { op: 'setLoudness', targetLufs: -14 },
 };

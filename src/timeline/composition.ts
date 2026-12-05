@@ -144,6 +144,9 @@ const clipCommon = {
   effects: z.array(EffectSchema).default([]),
 };
 
+/** Longest split edit: how far a picture cut may sit from its sound cut. */
+export const MAX_SPLIT_EDIT_SEC = 10;
+
 /** A trimmed window of a source media file. Duration = sourceOut − sourceIn. */
 export const MediaClipSchema = z.object({
   kind: z.literal('media'),
@@ -151,6 +154,14 @@ export const MediaClipSchema = z.object({
   mediaId: MediaIdSchema,
   sourceInSec: z.number().nonnegative().default(0),
   sourceOutSec: z.number().positive(),
+  /**
+   * A split edit on the cut into this clip. The clip's window is what you hear:
+   * the sound cuts at `startSec`, and the picture cuts this many seconds from
+   * it. Negative: this clip's picture comes in early, over the outgoing clip's
+   * sound (an L-cut). Positive: the outgoing clip's picture holds over this
+   * clip's sound (a J-cut). Absent: a straight cut.
+   */
+  pictureOffsetSec: z.number().min(-MAX_SPLIT_EDIT_SEC).max(MAX_SPLIT_EDIT_SEC).optional(),
 });
 export type MediaClip = z.infer<typeof MediaClipSchema>;
 
