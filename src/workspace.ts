@@ -81,6 +81,14 @@ function componentsOf(path: string): string[] {
  */
 function canonicalizeForCheck(p: string): string {
   const absolute = resolve(p);
+  // The walk reads each link itself, so first let the filesystem traverse the
+  // whole path: an error only that raises (`ELOOP` on a `nosymfollow` mount,
+  // say) still fails closed.
+  try {
+    lstatSync(absolute);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
   let root = rootOf(absolute);
   // The real folders walked so far below `root`; a `..` at the root stays there.
   let walked: string[] = [];
