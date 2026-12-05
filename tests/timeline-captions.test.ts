@@ -671,7 +671,13 @@ describe('caption_speech verb', () => {
       style: 'clean-box',
       shadow: { x: 0, y: 50, color: 'black' },
     });
-    expect(shadowed[0]?.style.margin).toEqual({ x: 201, y: 530 });
+    expect(shadowed[0]?.style.margin).toEqual({ x: 169, y: 530 });
+    // A shadow straight down moves the text up, not in from the sides.
+    const dropped = await captionsOf({
+      style: 'bold-yellow',
+      shadow: { x: 0, y: 50, color: 'black' },
+    });
+    expect(dropped[0]?.style.margin).toEqual({ x: 157, y: 536 });
     expect(() => EditableVerbSchema.parse({ verb: 'caption_speech', style: 'neon' })).toThrow();
   });
 
@@ -730,6 +736,14 @@ describe('caption_speech verb', () => {
         await expect(runTimeline(args)).rejects.toThrow(
           '--style must be one of bold-yellow, clean-box, got "".',
         );
+      }
+      for (const args of [
+        ['captions', '--outline'],
+        ['captions', '--outline', '6,black,red'],
+        ['captions', '--shadow', '4'],
+        ['captions', '--shadow', '4,4,black,red'],
+      ]) {
+        await expect(runTimeline(args)).rejects.toThrow(/^--(outline|shadow) takes /);
       }
       expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
     });
@@ -794,6 +808,20 @@ describe('captions on a vertical canvas', () => {
       shadow: { x: 4, y: 4 },
     });
     expect(captionLook('clean-box', landscape).style.fontSize).toBe(54);
+    // Landscape text keeps 40 px from the edges, more where its drawing reaches further.
+    expect(defaultCaptionStyle(landscape, captionLook('clean-box', landscape).style).margin).toBe(
+      undefined,
+    );
+    const shadow = { x: 0, y: 62, color: 'black' };
+    expect(defaultCaptionStyle(landscape, { background: null, shadow }).margin).toEqual({
+      x: 40,
+      y: 62,
+    });
+    const eightK = emptyComposition({ width: 7680, height: 4320 });
+    expect(defaultCaptionStyle(eightK, captionLook('clean-box', eightK).style).margin).toEqual({
+      x: 72,
+      y: 72,
+    });
     // Scaled up for a big canvas, a look stays inside the style's limits.
     const huge = emptyComposition({ width: 20000, height: 20000 });
     const bold = captionLook('bold-yellow', huge).style;
