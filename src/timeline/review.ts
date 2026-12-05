@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { buildCellStillArgs, buildContactSheetArgs } from '../ffmpeg/args/contact-sheet.js';
 import { buildPeakVolumeArgs } from '../ffmpeg/args/volume-detect.js';
 import { runFfmpeg } from '../ffmpeg/run.js';
-import { type MediaInfo, speedFactor, videoLayers } from './compile.js';
+import { type MediaInfo, pictureClips, speedFactor, videoLayers } from './compile.js';
 import {
   type Clip,
   type Composition,
@@ -48,10 +48,13 @@ export class ReviewError extends Error {
 
 export interface CutPoint {
   trackId: string;
-  /** Timeline time of the cut. */
+  /** Timeline time of the cut: where the sound cuts. */
   atSec: number;
   outClipId: string;
   inClipId: string;
+  /** At a split edit, where the picture cuts from `atSec` (negative: before
+   *  it, an L-cut; positive: after it, a J-cut). Absent at a straight cut. */
+  pictureOffsetSec?: number;
 }
 
 export interface CutCheck extends CutPoint {
@@ -98,7 +101,14 @@ export function hardCuts(comp: Composition): CutPoint[] {
       if (!prev || !cur || blended.has(prev.id)) continue;
       const end = clipEndSec(prev);
       if (Math.abs(cur.startSec - end) > ABUT_EPSILON) continue;
-      cuts.push({ trackId: track.id, atSec: end, outClipId: prev.id, inClipId: cur.id });
+      const split = cur.kind === 'media' ? cur.pictureOffsetSec : undefined;
+      cuts.push({
+        trackId: track.id,
+        atSec: end,
+        outClipId: prev.id,
+        inClipId: cur.id,
+        ...(split ? { pictureOffsetSec: split } : {}),
+      });
     }
   }
   return cuts;
@@ -151,6 +161,18 @@ function roundDb(db: number): number {
 
 function clipsById(comp: Composition): Map<string, Clip> {
   return new Map(comp.tracks.flatMap((t) => t.clips.map((c) => [c.id, c] as const)));
+}
+
+/** Each clip as its picture plays, by id: a split edit moves a cut's picture
+ *  away from its sound (see `pictureClips`). */
+function picturesById(comp: Composition): Map<string, Clip> {
+  return new Map(
+    comp.tracks.flatMap((t) =>
+      pictureClips([...t.clips].sort((a, b) => a.startSec - b.startSec)).map(
+        (c) => [c.id, c] as const,
+      ),
+    ),
+  );
 }
 
 function requireMedia(media: Map<MediaId, MediaInfo>, mediaId: MediaId, clipId: string): MediaInfo {
@@ -216,8 +238,8 @@ export async function checkCuts(
 /**
  * Tile the frames on each side of every hard cut between two video sources into
  * one JPEG: one row per cut, the outgoing clip's last frame then the incoming
- * clip's first. Frames come from the source media, so per-clip effects aren't
- * shown. Returns null when there's no such cut. Stills go in a scratch folder
+ * clip's first, at the picture cut (which a split edit moves off the sound
+ * cut). Frames come from the source media, so per-clip effects aren't shown. Returns null when there's no such cut. Stills go in a scratch folder
  * under `workDir` that is removed afterward.
  */
 export async function renderCutSheet(
@@ -226,7 +248,7 @@ export async function renderCutSheet(
   output: string,
   workDir: string,
 ): Promise<CutSheet | null> {
-  const byId = clipsById(comp);
+  const byId = picturesById(comp);
   const pairs: [MediaClip, MediaClip][] = [];
   for (const cut of hardCuts(comp)) {
     const out = byId.get(cut.outClipId);
