@@ -369,14 +369,23 @@ export function captionSideMargin(comp: Composition): number {
   return comp.height <= comp.width ? TEXT_EDGE_PX : safeArea(comp).side + BOX_PADDING_PX;
 }
 
-/** How far a caption's drawing reaches past its text, sideways and up or
- *  down: its box, or its outline and shadow, whichever reaches further. */
+/** How far a caption's drawing reaches past its text, sideways and toward
+ *  the edge it is anchored to: its box, or its outline and shadow, whichever
+ *  reaches further. */
 function captionReach(style: TextStyle): { x: number; y: number } {
   const box = style.background ? (style.padding ?? BOX_PADDING_PX) : 0;
   const outline = style.outline?.width ?? 0;
+  const down = style.shadow?.y ?? 0;
+  // The y margin is kept from the bottom edge or the top one, so only a
+  // shadow falling toward that edge needs more of it.
+  const toEdge = style.anchor.startsWith('bottom')
+    ? Math.max(0, down)
+    : style.anchor.startsWith('top')
+      ? Math.max(0, -down)
+      : Math.abs(down);
   return {
     x: Math.max(box, outline + Math.abs(style.shadow?.x ?? 0)),
-    y: Math.max(box, outline + Math.abs(style.shadow?.y ?? 0)),
+    y: Math.max(box, outline + toEdge),
   };
 }
 

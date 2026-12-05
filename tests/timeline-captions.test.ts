@@ -817,6 +817,12 @@ describe('captions on a vertical canvas', () => {
       x: 40,
       y: 62,
     });
+    // A shadow falling away from the anchored edge needs no more room there.
+    const up = { x: 0, y: -62, color: 'black' };
+    expect(defaultCaptionStyle(landscape, { background: null, shadow: up }).margin).toBe(undefined);
+    expect(
+      defaultCaptionStyle(landscape, { background: null, shadow: up, anchor: 'top-center' }).margin,
+    ).toEqual({ x: 40, y: 62 });
     const eightK = emptyComposition({ width: 7680, height: 4320 });
     expect(defaultCaptionStyle(eightK, captionLook('clean-box', eightK).style).margin).toEqual({
       x: 72,
