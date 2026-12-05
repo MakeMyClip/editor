@@ -359,6 +359,30 @@ describe('fontPicker', () => {
     expect(pick('あ')).toBeNull();
     expect(fontPicker({ candidates: [later] })('あ')).toBe(later);
   });
+
+  it('skips a font whose format 4 map is damaged, whatever the characters', async () => {
+    // segCountX2 claims 32,767 segments in a 32-byte subtable: a lookup of a
+    // BMP character would read past it, one past the BMP wouldn't.
+    const sub = Buffer.alloc(32);
+    sub.writeUInt16BE(4, 0);
+    sub.writeUInt16BE(sub.length, 2);
+    sub.writeUInt16BE(0xfffe, 6);
+    const damaged = join(dir, 'picker-damaged-format4.ttf');
+    await writeFile(damaged, sfnt(3, 1, sub));
+    const emoji = join(dir, 'picker-ascii-emoji.ttf');
+    await writeFile(
+      emoji,
+      sfnt(
+        3,
+        10,
+        format12([
+          [0x20, 0x7e],
+          [0x1f600, 0x1f64f],
+        ]),
+      ),
+    );
+    expect(fontPicker({ candidates: [damaged, emoji] })('😀 A')).toBe(emoji);
+  });
 });
 
 describe('glyphWidthsOf', () => {
