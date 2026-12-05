@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -193,6 +193,94 @@ describe('resolveInWorkspace follows symlinks (no in-workspace symlink escape)',
       expect(() => resolveInWorkspace('imports/dangling')).toThrow(WorkspaceBoundaryError);
     } finally {
       await rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('resolveInWorkspace resolves `..` in a link target the way the filesystem does', () => {
+  let outside: string;
+
+  beforeEach(async () => {
+    outside = await mkdtemp(join(tmpdir(), 'mmc-outside-'));
+  });
+
+  afterEach(async () => {
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  // Targets are raw strings: `join` would collapse the `..` these tests are about.
+
+  it('rejects a link whose target climbs out through a linked folder', async () => {
+    await mkdir(join(outside, 'a', 'b'), { recursive: true });
+    await writeFile(join(outside, 'a', 'x'), 'secret');
+    await symlink(join(outside, 'a', 'b'), join(workspace, 'sub'));
+    await symlink('sub/../x', join(workspace, 'out.mp4'));
+    expect(await readFile(join(workspace, 'out.mp4'), 'utf8')).toBe('secret');
+    expect(() => resolveInWorkspace('out.mp4')).toThrow(WorkspaceBoundaryError);
+  });
+
+  it('rejects a link in a linked-out folder whose `..` target looks in-workspace', async () => {
+    await mkdir(join(outside, 'd'));
+    await writeFile(join(outside, 'x'), 'secret');
+    await symlink(join(outside, 'd'), join(workspace, 'd'));
+    await symlink('../x', join(outside, 'd', 'l'));
+    expect(await readFile(join(workspace, 'd', 'l'), 'utf8')).toBe('secret');
+    expect(() => resolveInWorkspace('d/l')).toThrow(WorkspaceBoundaryError);
+  });
+
+  it('rejects a write target that would be created outside through a linked folder', async () => {
+    await mkdir(join(outside, 'a', 'b'), { recursive: true });
+    await symlink(join(outside, 'a', 'b'), join(workspace, 'sub'));
+    await symlink('sub/../new.mp4', join(workspace, 'out.mp4'));
+    expect(() => resolveInWorkspace('out.mp4')).toThrow(WorkspaceBoundaryError);
+    await writeFile(join(workspace, 'out.mp4'), 'written');
+    expect(await readFile(join(outside, 'a', 'new.mp4'), 'utf8')).toBe('written');
+  });
+
+  it('rejects a write target in a linked-out folder whose `..` target looks in-workspace', async () => {
+    await mkdir(join(outside, 'd'));
+    await symlink(join(outside, 'd'), join(workspace, 'd'));
+    await symlink('../new.mp4', join(outside, 'd', 'l'));
+    expect(() => resolveInWorkspace('d/l')).toThrow(WorkspaceBoundaryError);
+    await writeFile(join(workspace, 'd', 'l'), 'written');
+    expect(await readFile(join(outside, 'new.mp4'), 'utf8')).toBe('written');
+  });
+
+  it('rejects a link target that steps back out of a folder that does not exist', async () => {
+    // The filesystem can't open it (the folder is missing), so it is refused.
+    await symlink('missing/../clip.mp4', join(workspace, 'l'));
+    expect(() => resolveInWorkspace('l')).toThrow(WorkspaceBoundaryError);
+  });
+
+  it('allows a link whose `..` target stays inside the workspace', async () => {
+    await mkdir(join(workspace, 'a', 'b'), { recursive: true });
+    await symlink('a/b/../clip.mp4', join(workspace, 'l'));
+    expect(resolveInWorkspace('l')).toBe(resolve(workspace, 'l'));
+  });
+
+  it('allows a `..` target that climbs out of an in-workspace linked folder into the workspace', async () => {
+    await mkdir(join(workspace, 'real', 'sub'), { recursive: true });
+    await symlink(join(workspace, 'real', 'sub'), join(workspace, 'rl'));
+    await writeFile(join(workspace, 'real', 'clip.mp4'), 'inside');
+    await symlink('rl/../clip.mp4', join(workspace, 'l'));
+    expect(await readFile(join(workspace, 'l'), 'utf8')).toBe('inside');
+    expect(resolveInWorkspace('l')).toBe(resolve(workspace, 'l'));
+  });
+
+  it('rejects a link loop', async () => {
+    await symlink('b', join(workspace, 'a'));
+    await symlink('a', join(workspace, 'b'));
+    expect(() => resolveInWorkspace('a')).toThrow(WorkspaceBoundaryError);
+  });
+
+  it('accepts a path when the workspace root itself is a link', async () => {
+    const linkedRoot = `${workspace}-link`;
+    await symlink(workspace, linkedRoot);
+    try {
+      process.env.MAKEMYCLIP_WORKSPACE = linkedRoot;
+      expect(resolveInWorkspace('clip.mp4')).toBe(resolve(linkedRoot, 'clip.mp4'));
+    } finally {
+      await rm(linkedRoot, { force: true });
     }
   });
 });
