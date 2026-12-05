@@ -769,6 +769,41 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     );
   });
 
+  it('reads a move on a split-edited clip from where its picture starts', () => {
+    // b's picture starts 0.5 s before its sound (an L-cut from a), at source 4.5.
+    const comp = applyOps(emptyComposition({ fit: 'cover' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 4, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M2, sourceInSec: 5, sourceOutSec: 9, startSec: 4 }),
+      },
+      {
+        op: 'setTransform',
+        clipId: 'b',
+        transform: { motion: { scale: 1.5, fromSec: 5, toSec: 7 } },
+      },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -0.5 },
+    ]);
+    const args = compileTimeline(comp, ctx()).steps[1]?.args ?? [];
+    const fc = args[args.indexOf('-filter_complex') + 1] ?? '';
+    expect(parseFilter(fc.slice(fc.indexOf('perspective='))).options.x0).toMatch(
+      /^st\(0,clip\(\(4\.5\+\(in-1\)\/30-5\)\/2,0,1\)\)/,
+    );
+    const still = (atSec: number): string => {
+      const frame = buildFrameAtPlan(comp, ctx({ output: '/ws/f.jpg' }), atSec).steps[0]?.args;
+      return frame?.[frame.indexOf('-filter_complex') + 1] ?? '';
+    };
+    // Timeline 5 s is source 6 s, halfway through the move: eased zoom 1.25.
+    expect(still(5)).toContain('scale=2400:1350:force_original_aspect_ratio=increase');
+    expect(still(3.6)).toContain('scale=1920:1080:force_original_aspect_ratio=increase');
+  });
+
   it('frames a preview of a moving zoom at the zoom its frame shows', () => {
     const comp = applyOps(emptyComposition({ fit: 'cover' }), [
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
