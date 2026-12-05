@@ -1,11 +1,11 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { basename, join } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   familyFontFile,
   fontFamilyFaces,
-  fontFamilyNote,
+  fontFamilyNotes,
   fontFileFor,
   parseFamilyName,
   readFontFace,
@@ -80,11 +80,13 @@ function cmapTable(ranges: [number, number][]): Buffer {
   return Buffer.concat([head, sub]);
 }
 
-function sfnt(tables: [string, Buffer][]): Buffer {
+/** Table offsets count from the start of the file: `base` is where this
+ *  font starts in it (after a collection's header). */
+function sfnt(tables: [string, Buffer][], base = 0): Buffer {
   const header = Buffer.alloc(12 + tables.length * 16);
   header.writeUInt32BE(0x00010000, 0);
   header.writeUInt16BE(tables.length, 4);
-  let offset = header.length;
+  let offset = base + header.length;
   const parts: Buffer[] = [header];
   tables.forEach(([tag, table], i) => {
     header.write(tag, 12 + i * 16, 'latin1');
@@ -106,31 +108,45 @@ function font(opts: {
   isItalic?: boolean;
   isVariable?: boolean;
   ranges?: [number, number][];
+  /** Write a collection holding just this font, as its first. */
+  isCollection?: boolean;
 }): Buffer {
   const names = [
     win(1, opts.legacy ?? opts.family),
     ...(opts.legacy ? [win(16, opts.family)] : []),
   ];
-  return sfnt([
+  const tables: [string, Buffer][] = [
     ['OS/2', os2Table(opts.weight, opts.isItalic ?? false)],
     ['cmap', cmapTable(opts.ranges ?? LATIN)],
     ...(opts.isVariable ? ([['fvar', Buffer.alloc(16)]] as [string, Buffer][]) : []),
     ['name', nameTable(names)],
-  ]);
+  ];
+  if (!opts.isCollection) return sfnt(tables);
+  const header = Buffer.alloc(16);
+  header.write('ttcf', 0, 'latin1');
+  header.writeUInt32BE(0x00010000, 4);
+  header.writeUInt32BE(1, 8);
+  header.writeUInt32BE(header.length, 12);
+  return Buffer.concat([header, sfnt(tables, header.length)]);
 }
 
 let dir: string;
 let user: string;
 let system: string;
 let variableOnly: string;
+let regularOnly: string;
+let collection: string;
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'mmc-font-family-'));
   user = join(dir, 'user');
   system = join(dir, 'system', 'truetype', 'pkg');
   variableOnly = join(dir, 'variable');
-  const { mkdir } = await import('node:fs/promises');
-  await Promise.all([user, system, variableOnly].map((d) => mkdir(d, { recursive: true })));
+  regularOnly = join(dir, 'regular');
+  collection = join(dir, 'collection');
+  await Promise.all(
+    [user, system, variableOnly, regularOnly, collection].map((d) => mkdir(d, { recursive: true })),
+  );
   const files: [string, Buffer][] = [
     [
       join(user, 'Montserrat-Black.ttf'),
@@ -155,6 +171,19 @@ beforeAll(async () => {
     [
       join(variableOnly, 'Poppins-VariableFont_wght.ttf'),
       font({ family: 'Poppins', weight: 400, isVariable: true }),
+    ],
+    [
+      join(variableOnly, 'NotoSans-VariableFont_wdth,wght.ttf'),
+      font({ family: 'Noto Sans', weight: 400, isVariable: true }),
+    ],
+    [
+      join(regularOnly, 'Poppins-VariableFont_wght.ttf'),
+      font({ family: 'Poppins', weight: 400, isVariable: true }),
+    ],
+    [join(regularOnly, 'Poppins-Regular.ttf'), font({ family: 'Poppins', weight: 400 })],
+    [
+      join(collection, 'Avenir Test.ttc'),
+      font({ family: 'Avenir Test', weight: 700, isCollection: true }),
     ],
     [
       join(user, 'Fallback-Black.ttf'),
@@ -213,7 +242,7 @@ describe('readFontFace', () => {
 describe('fontFamilyFaces and familyFontFile', () => {
   it('finds a family by file name in every folder, nested ones too, and checks the name inside', () => {
     const faces = fontFamilyFaces('montserrat', [user, join(dir, 'system')]);
-    expect(faces.map((f) => [f.path.split('/').pop(), f.weight]).sort()).toEqual([
+    expect(faces.map((f) => [basename(f.path), f.weight]).sort()).toEqual([
       ['Montserrat-Black.ttf', 900],
       ['Montserrat-BlackItalic.ttf', 900],
       ['Montserrat-Bold.ttf', 700],
@@ -262,19 +291,65 @@ describe('fontFileFor with a family', () => {
   });
 });
 
-describe('fontFamilyNote', () => {
-  it('says nothing when the family is installed or none is asked for', () => {
-    expect(fontFamilyNote({ family: 'Montserrat', weight: 900 }, [user])).toBeUndefined();
-    expect(fontFamilyNote({ weight: 900 }, [user])).toBeUndefined();
+describe('fontFamilyNotes', () => {
+  // The folders exist only once beforeAll has run.
+  const opts = (fontDirs = [user]) => ({
+    fontDirs,
+    candidates: [join(user, 'Fallback-Black.ttf')],
+  });
+  const notes = (face: { family?: string; weight?: number }, texts: string[], o = opts()) =>
+    fontFamilyNotes(face, texts, o);
+
+  it('says nothing when the family draws all the text at its weight, or none is asked for', () => {
+    expect(notes({ family: 'Montserrat', weight: 900 }, ['Hello'])).toEqual([]);
+    expect(notes({ weight: 900 }, ['Hello'])).toEqual([]);
   });
 
-  it('names the fallback for a missing family, and the fix for a variable-only one', () => {
-    expect(fontFamilyNote({ family: 'Nope', weight: 900 }, [user])).toMatch(
-      /^Nope isn't installed, so the text uses .+\. `clip fonts` lists/,
-    );
-    expect(fontFamilyNote({ family: 'Poppins', weight: 900 }, [variableOnly])).toMatch(
-      /^Poppins is installed only as a variable font.*Install its static files/,
-    );
+  it('names the font a missing family falls back to for the text drawn', () => {
+    expect(notes({ family: 'Nope', weight: 900 }, ['Hello', 'Привет'])).toEqual([
+      "Nope isn't installed, so the text uses Fallback-Black. `clip fonts` lists recommended fonts and where to get them.",
+    ]);
+    expect(notes({ family: 'Poppins', weight: 900 }, ['Hello'], opts([variableOnly]))).toEqual([
+      expect.stringMatching(
+        /^Poppins is installed only as a variable font.*Install its static files/,
+      ),
+    ]);
+  });
+
+  it('says which text the family has no glyphs for, and which weight it lacks', () => {
+    expect(notes({ family: 'Montserrat', weight: 900 }, ['Hello', 'Привет'])).toEqual([
+      'Montserrat has no glyphs for some of the text, so that text uses Fallback-Black.',
+    ]);
+    expect(notes({ family: 'Poppins', weight: 900 }, ['Hello'], opts([regularOnly]))).toEqual([
+      'No Poppins file at weight 900 was found, so the text uses Poppins-Regular (weight 400).',
+    ]);
+  });
+
+  it('says a collection is drawn at its first font only', () => {
+    const fontDirs = [collection];
+    expect(familyFontFile('Avenir Test', 400, fontDirs)).toBe(join(collection, 'Avenir Test.ttc'));
+    expect(notes({ family: 'Avenir Test', weight: 400 }, ['Hello'], opts(fontDirs))).toEqual([
+      'FFmpeg draws only the first font of a collection (Avenir Test.ttc), so Avenir Test is drawn at weight 700, not 400.',
+    ]);
+  });
+});
+
+describe('fontFamilyFaces cache', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('sees a font installed into a nested folder after the first lookup', async () => {
+    const root = join(dir, 'cache');
+    const nested = join(root, 'truetype', 'pkg');
+    await mkdir(nested, { recursive: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    expect(fontFamilyFaces('Anton', [root])).toEqual([]);
+    await writeFile(join(nested, 'Anton-Regular.ttf'), font({ family: 'Anton', weight: 400 }));
+    vi.setSystemTime(Date.now() + 5000);
+    expect(fontFamilyFaces('Anton', [root]).map((f) => basename(f.path))).toEqual([
+      'Anton-Regular.ttf',
+    ]);
   });
 });
 
@@ -286,8 +361,16 @@ describe('fonts', () => {
     expect(byFamily.Montserrat?.files.map((f) => f.weight)).toEqual([700, 900]);
     expect(byFamily.Anton?.status).toBe('installed');
     expect(byFamily.Poppins?.status).toBe('variable-only');
-    expect(byFamily['Noto Sans']?.status).toBe('missing');
+    expect(byFamily['Noto Sans']?.status).toBe('variable-only');
     expect(result.installDir).toBe(user);
     expect(result.howToInstall).toContain(user);
+    const status = async (dirs: string[]) =>
+      Object.fromEntries((await fonts({}, dirs)).fonts.map((f) => [f.family, f]));
+    expect((await status([user]))['Noto Sans']?.status).toBe('missing');
+    // A regular static file is usable, a variable file beside it or not.
+    expect((await status([regularOnly])).Poppins).toMatchObject({
+      status: 'partial',
+      missingWeights: [700, 800, 900],
+    });
   });
 });

@@ -140,17 +140,60 @@ export function fontFileFor(text: string, opts: FontOptions = {}): string | unde
   throw new MissingFontError(String.fromCodePoint(...missing.slice(0, 12)));
 }
 
-/** Why text asking for `face` won't be drawn in its family, or undefined
- *  when it will (or asks for none). */
-export function fontFamilyNote(face: FontChoice, dirs?: string[]): string | undefined {
-  if (!face.family) return undefined;
-  const faces = fontFamilyFaces(face.family, dirs);
-  if (faces.some((f) => !f.isItalic && !f.isVariable)) return undefined;
-  const fallback = fontFileFor('Aa', { always: true, weight: face.weight });
-  const used = fallback ? basename(fallback, extname(fallback)) : "FFmpeg's default font";
-  return faces.some((f) => f.isVariable)
-    ? `${face.family} is installed only as a variable font, which FFmpeg draws at its default weight, so the text uses ${used}. Install its static files, one per weight; \`clip fonts\` says where to get them.`
-    : `${face.family} isn't installed, so the text uses ${used}. \`clip fonts\` lists recommended fonts and where to get them.`;
+/**
+ * What drawing `texts` in `face` won't give as asked, each naming the font
+ * used instead: a family that isn't installed (or only as a variable font), a
+ * weight it has no file for, or text it has no glyphs for. Empty when the
+ * family draws all of it, or none is asked for.
+ */
+export function fontFamilyNotes(
+  face: FontChoice,
+  texts: string[],
+  opts: Pick<FontOptions, 'candidates' | 'fontDirs'> = {},
+): string[] {
+  const { family } = face;
+  if (!family) return [];
+  const weight = face.weight ?? REGULAR_WEIGHT;
+  const familyFile = familyFontFile(family, weight, opts.fontDirs);
+  const others = new Set<string>();
+  for (const text of new Set(texts)) {
+    let file: string | undefined;
+    try {
+      file = fontFileFor(text, { ...opts, always: true, family, weight });
+    } catch (err) {
+      // Export refuses the text and names the missing glyphs itself.
+      if (err instanceof MissingFontError) continue;
+      throw err;
+    }
+    if (file === undefined || file !== familyFile)
+      others.add(file ? fontName(file) : "FFmpeg's default font");
+  }
+  const used = [...others].join(' or ') || 'a system font';
+  if (!familyFile) {
+    const isVariable = fontFamilyFaces(family, opts.fontDirs).some((f) => f.isVariable);
+    return [
+      isVariable
+        ? `${family} is installed only as a variable font, which FFmpeg draws at its default weight, so the text uses ${used}. Install its static files, one per weight; \`clip fonts\` says where to get them.`
+        : `${family} isn't installed, so the text uses ${used}. \`clip fonts\` lists recommended fonts and where to get them.`,
+    ];
+  }
+  const notes: string[] = [];
+  const drawn = fontFaceOf(familyFile)?.weight ?? weight;
+  if (drawn !== weight) {
+    notes.push(
+      extname(familyFile).toLowerCase() === '.ttc'
+        ? `FFmpeg draws only the first font of a collection (${basename(familyFile)}), so ${family} is drawn at weight ${drawn}, not ${weight}.`
+        : `No ${family} file at weight ${weight} was found, so the text uses ${fontName(familyFile)} (weight ${drawn}).`,
+    );
+  }
+  if (others.size > 0) {
+    notes.push(`${family} has no glyphs for some of the text, so that text uses ${used}.`);
+  }
+  return notes;
+}
+
+function fontName(file: string): string {
+  return basename(file, extname(file));
 }
 
 const REGULAR_WEIGHT = 400;
@@ -229,17 +272,34 @@ export function fontFamilyFaces(family: string, dirs: string[] = systemFontDirs(
   const key = familyKey(family);
   if (!key) return [];
   // Caption planning asks once per candidate line, so the answer is kept
-  // until a font folder changes: installing a font into one updates its mtime.
+  // until a folder the scan walked, or a file it found, changes: installing
+  // or replacing a font updates the mtime of the folder or file. Checked at
+  // most once a second, as a deep folder tree takes a while to stat.
   const cacheKey = `${key}\n${dirs.join('\n')}`;
-  const stamp = dirs.map(mtimeOf).join(',');
   const cached = familyCache.get(cacheKey);
-  if (cached?.stamp === stamp) return cached.faces;
-  const faces = scanFamily(key, dirs);
-  familyCache.set(cacheKey, { stamp, faces });
+  const now = Date.now();
+  if (cached && now - cached.checkedAt < FAMILY_RECHECK_MS) return cached.faces;
+  if (cached && stampOf(cached.watched) === cached.stamp) {
+    cached.checkedAt = now;
+    return cached.faces;
+  }
+  const walked: string[] = [];
+  const faces = scanFamily(key, dirs, walked);
+  const watched = [...walked, ...faces.map((f) => f.path)];
+  familyCache.set(cacheKey, { faces, watched, stamp: stampOf(watched), checkedAt: now });
   return faces;
 }
 
-const familyCache = new Map<string, { stamp: string; faces: FontFace[] }>();
+const FAMILY_RECHECK_MS = 1000;
+
+const familyCache = new Map<
+  string,
+  { faces: FontFace[]; watched: string[]; stamp: string; checkedAt: number }
+>();
+
+function stampOf(paths: string[]): string {
+  return paths.map(mtimeOf).join(',');
+}
 
 function mtimeOf(dir: string): string {
   try {
@@ -249,11 +309,11 @@ function mtimeOf(dir: string): string {
   }
 }
 
-function scanFamily(key: string, dirs: string[]): FontFace[] {
+function scanFamily(key: string, dirs: string[], walked: string[]): FontFace[] {
   const seen = new Set<string>();
   const faces: FontFace[] = [];
   for (const dir of dirs) {
-    for (const path of fontFilesIn(dir, FONT_DIR_DEPTH)) {
+    for (const path of fontFilesIn(dir, FONT_DIR_DEPTH, walked)) {
       if (seen.has(path) || !isNamedFor(basename(path), key)) continue;
       seen.add(path);
       const face = fontFaceOf(path);
@@ -290,7 +350,10 @@ export function familyFontFile(
  *  `/usr/share/fonts/truetype/<package>/`. */
 const FONT_DIR_DEPTH = 3;
 
-function fontFilesIn(dir: string, depth: number): string[] {
+/** The font files under `dir`, adding each folder read to `walked`. */
+function fontFilesIn(dir: string, depth: number, walked: string[]): string[] {
+  // A missing folder is watched too, so creating it shows up.
+  walked.push(dir);
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -299,7 +362,7 @@ function fontFilesIn(dir: string, depth: number): string[] {
   }
   return entries.flatMap((entry) => {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) return depth > 0 ? fontFilesIn(path, depth - 1) : [];
+    if (entry.isDirectory()) return depth > 0 ? fontFilesIn(path, depth - 1, walked) : [];
     return /\.(ttf|otf|ttc)$/i.test(entry.name) ? [path] : [];
   });
 }
@@ -310,9 +373,10 @@ function familyKey(name: string): string {
 }
 
 /** Words a font file name adds after its family: weights, slants and the
- *  axis tags of a variable font (`Montserrat[wght].ttf`). */
+ *  axis tags of a variable font (`Montserrat[wght].ttf`,
+ *  `NotoSans-VariableFont_wdth,wght.ttf`). */
 const STYLE_WORDS =
-  /^(thin|hairline|extralight|ultralight|light|regular|normal|book|medium|semibold|demibold|bold|extrabold|ultrabold|black|heavy|italic|oblique|variablefont|wght|ital)*$/;
+  /^(thin|hairline|extralight|ultralight|light|regular|normal|book|medium|semibold|demibold|bold|extrabold|ultrabold|black|heavy|italic|oblique|variablefont|wght|wdth|opsz|slnt|ital)*$/;
 
 function isNamedFor(file: string, key: string): boolean {
   const stem = familyKey(file.slice(0, file.length - extname(file).length));

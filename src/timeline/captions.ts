@@ -1,6 +1,6 @@
 import {
   type FontChoice,
-  fontFamilyNote,
+  fontFamilyNotes,
   fontFileFor,
   type GlyphWidths,
   glyphWidthsOf,
@@ -171,7 +171,10 @@ export async function planCaptions(
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
-    warnings: added.length > 0 ? [fontFamilyNote(face)].filter((w) => w !== undefined) : [],
+    warnings: fontFamilyNotes(
+      face,
+      added.flatMap((op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip.text] : [])),
+    ),
   };
 }
 

@@ -1,4 +1,4 @@
-import { fontFamilyNote } from './ffmpeg/font.js';
+import { fontFamilyNotes } from './ffmpeg/font.js';
 import { appendOp } from './session/store.js';
 import {
   CaptionError,
@@ -337,13 +337,13 @@ export async function runTimeline(args: string[]): Promise<void> {
       await mutateComposition([...ensureTrack(comp, trackId), { op: 'addClip', trackId, clip }], {
         timeline,
       });
-      const note = fontFamilyNote({ family: face.fontFamily, weight: face.fontWeight });
+      const notes = fontFamilyNotes({ family: face.fontFamily, weight: face.fontWeight }, [text]);
       out({
         added: 'text',
         clipId: clip.id,
         trackId,
         startSec: start,
-        ...(note ? { warnings: [note] } : {}),
+        ...(notes.length > 0 ? { warnings: notes } : {}),
       });
       return;
     }

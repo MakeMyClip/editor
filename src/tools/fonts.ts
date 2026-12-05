@@ -50,9 +50,9 @@ export const RECOMMENDED_FONTS: readonly RecommendedFont[] = [
   },
 ];
 
-/** `installed`: a static file for every weight. `partial`: for some.
- *  `variable-only`: only a variable file, which FFmpeg draws at its default
- *  weight. `missing`: none. */
+/** `installed`: a static file for every weight above. `partial`: static
+ *  files, but not for every weight. `variable-only`: only a variable file,
+ *  which FFmpeg draws at its default weight. `missing`: none. */
 export type FontInstallStatus = 'installed' | 'partial' | 'variable-only' | 'missing';
 
 export interface FontStatus extends RecommendedFont {
@@ -88,7 +88,7 @@ export async function fonts(
     const status: FontInstallStatus =
       missingWeights.length === 0
         ? 'installed'
-        : files.length > 0
+        : faces.some((f) => !f.isVariable)
           ? 'partial'
           : faces.some((f) => f.isVariable)
             ? 'variable-only'

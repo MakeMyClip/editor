@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { fontFamilyNote } from '../ffmpeg/font.js';
+import { type FontChoice, fontFamilyNotes } from '../ffmpeg/font.js';
 import {
   captionSideMargin,
   DEFAULT_CAPTION_TRACK,
@@ -13,11 +13,13 @@ import {
   type Composition,
   clipEndSec,
   FitSchema,
+  findClip,
   MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   makeClipId,
   TargetLufsSchema,
   type TextStyle,
+  TextStyleSchema,
   TransitionKindSchema,
 } from './composition.js';
 import { applyOps, type CompositionOp, colorClip, mediaClip, textClip, videoTrack } from './ops.js';
@@ -56,9 +58,8 @@ import {
  * Per-field `.describe()` text is surfaced to the model by the AI SDK, so the
  * verb schema doubles as the agent's tool documentation.
  */
-const FontFamilyField = z
-  .string()
-  .min(1)
+const FontFamilyField = TextStyleSchema.shape.fontFamily
+  .unwrap()
   .describe(
     'An installed font family, such as Montserrat (`clip fonts` lists recommended ones and whether each is installed). One that is not installed falls back to a system font, and the reply warns.',
   );
@@ -556,9 +557,8 @@ export function ensureTrack(comp: Composition, trackId: string): CompositionOp[]
  * validated, recorded, and undoable.
  */
 /** Tell the caller when a text's family isn't installed and a system font stands in. */
-function warnFont(ctx: VerbContext, family: string | undefined, weight: number | undefined): void {
-  const note = fontFamilyNote({ family, weight });
-  if (note) ctx.warn?.(note);
+function warnFont(ctx: VerbContext, face: FontChoice, text: string): void {
+  for (const note of fontFamilyNotes(face, [text])) ctx.warn?.(note);
 }
 
 export async function lowerVerb(
@@ -588,7 +588,7 @@ export async function lowerVerb(
       if (verb.anchor !== undefined) style.anchor = verb.anchor;
       if (verb.fontFamily !== undefined) style.fontFamily = verb.fontFamily;
       if (verb.fontWeight !== undefined) style.fontWeight = verb.fontWeight;
-      warnFont(ctx, verb.fontFamily, verb.fontWeight);
+      warnFont(ctx, { family: verb.fontFamily, weight: verb.fontWeight }, verb.text);
       const clip = textClip({
         id: verb.id ?? makeClipId(),
         text: verb.text,
@@ -606,7 +606,24 @@ export async function lowerVerb(
       );
       const hasStyle = Object.keys(style).length > 0;
       if (text === undefined && !hasStyle) return [];
-      if (fields.fontFamily) warnFont(ctx, fields.fontFamily, fields.fontWeight ?? undefined);
+      const edited = findClip(comp, clipId)?.clip;
+      const isFontTouched = [text, fields.fontFamily, fields.fontWeight].some(
+        (v) => v !== undefined,
+      );
+      if (edited?.kind === 'text' && isFontTouched) {
+        // null takes the field off; undefined keeps the clip's.
+        const face: FontChoice = {
+          family:
+            fields.fontFamily === undefined
+              ? edited.style.fontFamily
+              : (fields.fontFamily ?? undefined),
+          weight:
+            fields.fontWeight === undefined
+              ? edited.style.fontWeight
+              : (fields.fontWeight ?? undefined),
+        };
+        warnFont(ctx, face, text ?? edited.text);
+      }
       return [
         {
           op: 'setText',
