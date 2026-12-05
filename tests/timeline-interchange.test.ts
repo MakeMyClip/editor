@@ -268,6 +268,31 @@ describe('interchange — FCPXML', () => {
     expect(position?.getAttribute('value')).toBe('0 -473');
     const basic = all(root, 'effect').find((e) => e.getAttribute('name') === 'Basic Title');
     expect(t1?.getAttribute('ref')).toBe(basic?.getAttribute('id'));
+    expect(style?.getAttribute('font')).toBe('Helvetica');
+    expect(style?.hasAttribute('fontFace')).toBe(false);
+  });
+
+  it('names a caption font family and its weight on the title', () => {
+    const root = fcpxml(
+      doc([
+        { id: 'v0', clips: [media('a', 0, 0, 5)] },
+        {
+          id: 'captions',
+          clips: [
+            textClip({
+              id: 't1',
+              text: 'Bold',
+              startSec: 1,
+              durationSec: 2,
+              style: { fontFamily: 'Montserrat', fontWeight: 900 },
+            }),
+          ],
+        },
+      ]),
+    );
+    const style = all(one(root, 'title'), 'text-style')[1];
+    expect(style?.getAttribute('font')).toBe('Montserrat');
+    expect(style?.getAttribute('fontFace')).toBe('Black');
   });
 
   it('places a title by its margin, as the mp4 does', () => {

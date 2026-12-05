@@ -141,6 +141,17 @@ export const TextStyleSchema = z.object({
   margin: z
     .object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() })
     .optional(),
+  /** An installed font family to draw with, such as `Montserrat`. Absent, not
+   *  installed, or missing a glyph of the text, the text is drawn with a
+   *  system font. */
+  fontFamily: z
+    .string()
+    .min(1)
+    .regex(/^\P{Cc}+$/u, 'A font family name has no control characters.')
+    .optional(),
+  /** 100 (thin) to 900 (black): the family's nearest installed weight. From
+   *  600 up, a family that isn't installed falls back to the system's bold. */
+  fontWeight: z.number().int().min(100).max(900).optional(),
 });
 export type TextStyle = z.infer<typeof TextStyleSchema>;
 
@@ -153,6 +164,10 @@ export const TextStylePatchSchema = z.object({
   background: z.string().nullable().optional(),
   anchor: AnchorSchema.optional(),
   margin: TextStyleSchema.shape.margin,
+  /** A family, or null to go back to the system font. */
+  fontFamily: TextStyleSchema.shape.fontFamily.unwrap().nullable().optional(),
+  /** A weight, or null to go back to regular. */
+  fontWeight: TextStyleSchema.shape.fontWeight.unwrap().nullable().optional(),
 });
 
 // Fields shared by every clip kind. Spread into each discriminated member.

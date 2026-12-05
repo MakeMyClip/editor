@@ -65,6 +65,10 @@
     {
       "name": "doctor",
       "description": "Check the setup (FFmpeg and its filters, the media folder, a caption font, the optional whisper.cpp) and say how to fix what's missing."
+    },
+    {
+      "name": "fonts",
+      "description": "List the recommended caption fonts: whether each is installed, where to download it, and where to install it."
     }
   ],
   "keywords": [

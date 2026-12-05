@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { type FontChoice, fontFamilyNotes } from '../ffmpeg/font.js';
 import {
   captionSideMargin,
   DEFAULT_CAPTION_TRACK,
@@ -12,11 +13,13 @@ import {
   type Composition,
   clipEndSec,
   FitSchema,
+  findClip,
   MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   makeClipId,
   TargetLufsSchema,
   type TextStyle,
+  TextStyleSchema,
   TransitionKindSchema,
 } from './composition.js';
 import { applyOps, type CompositionOp, colorClip, mediaClip, textClip, videoTrack } from './ops.js';
@@ -55,6 +58,18 @@ import {
  * Per-field `.describe()` text is surfaced to the model by the AI SDK, so the
  * verb schema doubles as the agent's tool documentation.
  */
+const FontFamilyField = TextStyleSchema.shape.fontFamily
+  .unwrap()
+  .describe(
+    'An installed font family, such as Montserrat (`clip fonts` lists recommended ones and whether each is installed). One that is not installed falls back to a system font, and the reply warns.',
+  );
+const FontWeightField = z
+  .number()
+  .int()
+  .min(100)
+  .max(900)
+  .describe("100 (thin) to 900 (black); 700 is bold. The family's nearest installed weight.");
+
 const EDITABLE_VERB_SCHEMAS = [
   z.object({
     verb: z.literal('add_media'),
@@ -109,6 +124,8 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Box color behind the text, or null for none.'),
     anchor: AnchorSchema.optional(),
+    fontFamily: FontFamilyField.optional(),
+    fontWeight: FontWeightField.optional(),
   }),
   z.object({
     verb: z.literal('edit_text'),
@@ -120,6 +137,12 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Box color behind the text, or null for none.'),
     anchor: AnchorSchema.optional(),
+    fontFamily: FontFamilyField.nullable()
+      .optional()
+      .describe(`${FontFamilyField.description} null goes back to the system font.`),
+    fontWeight: FontWeightField.nullable()
+      .optional()
+      .describe(`${FontWeightField.description} null goes back to regular.`),
   }),
   z.object({
     verb: z.literal('set_duration'),
@@ -234,6 +257,8 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Box color behind the text (default black@0.6), or null for none.'),
     anchor: AnchorSchema.optional().describe('Where captions sit (default bottom-center).'),
+    fontFamily: FontFamilyField.optional(),
+    fontWeight: FontWeightField.optional(),
     margin: z
       .number()
       .int()
@@ -531,6 +556,11 @@ export function ensureTrack(comp: Composition, trackId: string): CompositionOp[]
  * caller applies the returned ops through `mutateComposition` so the edit is
  * validated, recorded, and undoable.
  */
+/** Tell the caller when a text's family isn't installed and a system font stands in. */
+function warnFont(ctx: VerbContext, face: FontChoice, text: string): void {
+  for (const note of fontFamilyNotes(face, [text])) ctx.warn?.(note);
+}
+
 export async function lowerVerb(
   comp: Composition,
   verb: CompositionVerb,
@@ -556,6 +586,9 @@ export async function lowerVerb(
       if (verb.color !== undefined) style.color = verb.color;
       if (verb.background !== undefined) style.background = verb.background;
       if (verb.anchor !== undefined) style.anchor = verb.anchor;
+      if (verb.fontFamily !== undefined) style.fontFamily = verb.fontFamily;
+      if (verb.fontWeight !== undefined) style.fontWeight = verb.fontWeight;
+      warnFont(ctx, { family: verb.fontFamily, weight: verb.fontWeight }, verb.text);
       const clip = textClip({
         id: verb.id ?? makeClipId(),
         text: verb.text,
@@ -573,6 +606,24 @@ export async function lowerVerb(
       );
       const hasStyle = Object.keys(style).length > 0;
       if (text === undefined && !hasStyle) return [];
+      const edited = findClip(comp, clipId)?.clip;
+      const isFontTouched = [text, fields.fontFamily, fields.fontWeight].some(
+        (v) => v !== undefined,
+      );
+      if (edited?.kind === 'text' && isFontTouched) {
+        // null takes the field off; undefined keeps the clip's.
+        const face: FontChoice = {
+          family:
+            fields.fontFamily === undefined
+              ? edited.style.fontFamily
+              : (fields.fontFamily ?? undefined),
+          weight:
+            fields.fontWeight === undefined
+              ? edited.style.fontWeight
+              : (fields.fontWeight ?? undefined),
+        };
+        warnFont(ctx, face, text ?? edited.text);
+      }
       return [
         {
           op: 'setText',
@@ -669,6 +720,8 @@ export async function lowerVerb(
       if (verb.background !== undefined) style.background = verb.background;
       if (verb.anchor !== undefined) style.anchor = verb.anchor;
       if (verb.margin !== undefined) style.margin = { x: captionSideMargin(comp), y: verb.margin };
+      if (verb.fontFamily !== undefined) style.fontFamily = verb.fontFamily;
+      if (verb.fontWeight !== undefined) style.fontWeight = verb.fontWeight;
       const plan = await planCaptions(
         comp,
         {
@@ -680,6 +733,7 @@ export async function lowerVerb(
         },
         (clipId, transcriptId) => ctx.transcript(comp, clipId, transcriptId),
       );
+      for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;
     }
     case 'reframe':

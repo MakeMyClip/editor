@@ -79,6 +79,22 @@ function num(value: number): string {
   return String(Math.round(value * 10000) / 10000);
 }
 
+/** The face name of a weight, as most families name their styles: 700 is Bold. */
+function fontFace(weight: number): string {
+  const faces = [
+    'Thin',
+    'ExtraLight',
+    'Light',
+    'Regular',
+    'Medium',
+    'SemiBold',
+    'Bold',
+    'ExtraBold',
+    'Black',
+  ];
+  return faces[Math.min(8, Math.max(0, Math.round(weight / 100) - 1))] ?? 'Regular';
+}
+
 function rgb(c: Rgba): string {
   return `${num(c.r)} ${num(c.g)} ${num(c.b)}`;
 }
@@ -216,7 +232,8 @@ export function writeFcpxml(layout: Layout, projectName: string): FcpxmlResult {
       `<param${attrs({ name: 'Alignment', key: TITLE_ALIGNMENT_KEY, value: alignment === 'left' ? '0 (Left)' : alignment === 'right' ? '2 (Right)' : '1 (Center)' })}/>` +
       `<text><text-style${attrs({ ref: styleId })}>${escapeXml(title.text)}</text-style></text>` +
       `<text-style-def${attrs({ id: styleId })}><text-style${attrs({
-        font: 'Helvetica',
+        font: title.style.fontFamily ?? 'Helvetica',
+        fontFace: title.style.fontWeight ? fontFace(title.style.fontWeight) : undefined,
         fontSize: title.style.fontSize,
         fontColor: `${rgb(title.color)} ${num(title.color.a)}`,
         alignment,
