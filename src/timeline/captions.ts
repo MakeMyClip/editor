@@ -346,13 +346,21 @@ export function defaultCaptionStyle(comp: Composition, look: Partial<TextStyle> 
     anchor: 'bottom-center' satisfies Anchor,
     ...look,
   };
-  if (comp.height <= comp.width) return style;
+  const reach = captionReach(style);
+  if (comp.height <= comp.width) {
+    // Text keeps 40 px from the edges, which holds the usual box; a box,
+    // outline or shadow reaching further moves it in to stay on the canvas.
+    if (look.margin || (reach.x <= TEXT_EDGE_PX && reach.y <= TEXT_EDGE_PX)) return style;
+    return {
+      ...style,
+      margin: { x: Math.max(TEXT_EDGE_PX, reach.x), y: Math.max(TEXT_EDGE_PX, reach.y) },
+    };
+  }
   // A box, outline or shadow reaches past the text, so the text keeps that
   // much further in for all of it to stay inside the safe area too. A margin
   // asked for sets the distance from the bottom (or top) edge only.
-  const reach = captionReach(style);
   const { side, bottom } = safeArea(comp);
-  return { ...style, margin: { x: side + reach, y: look.margin?.y ?? bottom + reach } };
+  return { ...style, margin: { x: side + reach.x, y: look.margin?.y ?? bottom + reach.y } };
 }
 
 /** How far caption text keeps from the side edges: inside the safe area with
@@ -361,12 +369,24 @@ export function captionSideMargin(comp: Composition): number {
   return comp.height <= comp.width ? TEXT_EDGE_PX : safeArea(comp).side + BOX_PADDING_PX;
 }
 
-/** How far a caption's drawing reaches past its text: its box, or its outline
- *  and shadow, whichever reaches further. */
-function captionReach(style: TextStyle): number {
+/** How far a caption's drawing reaches past its text, sideways and toward
+ *  the edge it is anchored to: its box, or its outline and shadow, whichever
+ *  reaches further. */
+function captionReach(style: TextStyle): { x: number; y: number } {
   const box = style.background ? (style.padding ?? BOX_PADDING_PX) : 0;
-  const shadow = Math.max(Math.abs(style.shadow?.x ?? 0), Math.abs(style.shadow?.y ?? 0));
-  return Math.max(box, (style.outline?.width ?? 0) + shadow);
+  const outline = style.outline?.width ?? 0;
+  const down = style.shadow?.y ?? 0;
+  // The y margin is kept from the bottom edge or the top one, so only a
+  // shadow falling toward that edge needs more of it.
+  const toEdge = style.anchor.startsWith('bottom')
+    ? Math.max(0, down)
+    : style.anchor.startsWith('top')
+      ? Math.max(0, -down)
+      : Math.abs(down);
+  return {
+    x: Math.max(box, outline + Math.abs(style.shadow?.x ?? 0)),
+    y: Math.max(box, outline + toEdge),
+  };
 }
 
 /** Pixels a caption line's text may take between the style's side margins. */
