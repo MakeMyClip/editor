@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -263,10 +263,31 @@ describe('resolveInWorkspace resolves `..` in a link target the way the filesyst
     expect(() => resolveInWorkspace('l/clip.mp4')).toThrow(WorkspaceBoundaryError);
   });
 
-  it('rejects a link target that is not valid UTF-8, which would be checked under another name', async () => {
-    await symlink(Buffer.from([0x61, 0xff]), join(workspace, 'l'));
-    expect(() => resolveInWorkspace('l')).toThrow(WorkspaceBoundaryError);
-  });
+  // Windows' symlink() turns the bytes into a string before it makes the link.
+  it.skipIf(process.platform === 'win32')(
+    'rejects a link target that is not valid UTF-8, which would be checked under another name',
+    async () => {
+      await symlink(Buffer.from([0x61, 0xff]), join(workspace, 'l'));
+      expect(() => resolveInWorkspace('l')).toThrow(WorkspaceBoundaryError);
+    },
+  );
+
+  // Root can search any folder, and Windows has no search bit.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'rejects a `..` out of a folder it may not search, as the filesystem does',
+    async () => {
+      await mkdir(join(workspace, 'locked'));
+      await writeFile(join(workspace, 'clip.mp4'), 'inside');
+      await symlink('locked/../clip.mp4', join(workspace, 'l'));
+      await chmod(join(workspace, 'locked'), 0o600);
+      try {
+        await expect(readFile(join(workspace, 'l'))).rejects.toMatchObject({ code: 'EACCES' });
+        expect(() => resolveInWorkspace('l')).toThrow(WorkspaceBoundaryError);
+      } finally {
+        await chmod(join(workspace, 'locked'), 0o700);
+      }
+    },
+  );
 
   it('allows a link whose `..` target stays inside the workspace', async () => {
     await mkdir(join(workspace, 'a', 'b'), { recursive: true });

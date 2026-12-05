@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { lstatSync, readlinkSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readlinkSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { envSetting } from './system-binary.js';
 
 const WORKSPACE_ENV = 'MAKEMYCLIP_WORKSPACE';
@@ -49,11 +49,18 @@ export class WorkspaceBoundaryError extends Error {
 
 const MAX_SYMLINK_HOPS = 40;
 const SEPARATORS = sep === '\\' ? /[\\/]/ : /\//;
+// `\\?\UNC\server\share\` is one root, as `\\server\share\` is, but `parse` stops at
+// `\\?\UNC\`, which the filesystem can't look into.
+const EXTENDED_UNC_ROOT = /^[\\/]{2}[?.][\\/]UNC[\\/][^\\/]+[\\/][^\\/]+(?:[\\/]|$)/i;
+
+function rootOf(path: string): string {
+  return (sep === '\\' && EXTENDED_UNC_ROOT.exec(path)?.[0]) || parse(path).root;
+}
 
 /** `path`'s components after its root, without empty or `.` ones; `..` is kept. */
 function componentsOf(path: string): string[] {
   return path
-    .slice(parse(path).root.length)
+    .slice(rootOf(path).length)
     .split(SEPARATORS)
     .filter((part) => part !== '' && part !== '.');
 }
@@ -74,13 +81,18 @@ function componentsOf(path: string): string[] {
  */
 function canonicalizeForCheck(p: string): string {
   const absolute = resolve(p);
-  let real = parse(absolute).root;
+  let root = rootOf(absolute);
+  // The real folders walked so far below `root`; a `..` at the root stays there.
+  let walked: string[] = [];
   // The components still to walk, the next one last.
   const pending = componentsOf(absolute).reverse();
   let hops = 0;
   for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    const real = join(root, ...walked);
     if (name === '..') {
-      real = dirname(real);
+      // Stepping back out of a folder still needs search permission on it.
+      accessSync(real, constants.X_OK);
+      walked.pop();
       continue;
     }
     const next = join(real, name);
@@ -105,7 +117,13 @@ function canonicalizeForCheck(p: string): string {
       if (!Buffer.from(target, 'utf8').equals(bytes)) {
         throw new Error(`"${next}" links to a target that isn't valid UTF-8.`);
       }
-      if (isAbsolute(target)) real = parse(resolve(target)).root;
+      if (isAbsolute(target)) {
+        const targetRoot = rootOf(target);
+        // A lone separator: on Windows a `\folder` target leaves out the drive,
+        // which `resolve` adds.
+        root = targetRoot.length === 1 ? parse(resolve(targetRoot)).root : targetRoot;
+        walked = [];
+      }
       pending.push(...componentsOf(target).reverse());
       continue;
     }
@@ -113,9 +131,9 @@ function canonicalizeForCheck(p: string): string {
       // The filesystem can't go on past a file, `..` included (ENOTDIR).
       throw new Error(`"${p}" goes on past "${next}", which isn't a folder.`);
     }
-    real = next;
+    walked.push(name);
   }
-  return real;
+  return join(root, ...walked);
 }
 
 /**
