@@ -1,4 +1,4 @@
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -301,6 +301,110 @@ describe('fontFileFor', () => {
       expect((err as MissingFontError).missing).toBe('あ');
       expect((err as Error).message).toMatch(/MAKEMYCLIP_FALLBACK_FONT/);
     }
+  });
+
+  it('says which fonts the characters are spread over when no one font has them all', async () => {
+    const kana = join(dir, 'kana.ttf');
+    await writeFile(
+      kana,
+      sfnt(
+        3,
+        10,
+        format12([
+          [0x20, 0x7e],
+          [0x3040, 0x309f],
+        ]),
+      ),
+    );
+    // Both fonts have "Hi", so only the Cyrillic and the kana split the text.
+    const text = 'Hi Жизнь あ';
+    const candidates = [paths.cyrillic as string, kana];
+    expect(() => fontFileFor(text, { candidates })).toThrow(MissingFontError);
+    try {
+      fontFileFor(text, { candidates });
+    } catch (err) {
+      expect((err as MissingFontError).missing).toBe('');
+      expect((err as Error).message).toMatch(
+        /^The characters need different fonts: cyrillic has "Жизнь" and kana has "あ", but none of the fonts tried has all of the text/,
+      );
+      expect((err as Error).message).toMatch(
+        /Set MAKEMYCLIP_FALLBACK_FONT to a \.ttf, \.otf or \.ttc file that has every character of the text \(or style it with a family that does\)\.$/,
+      );
+    }
+  });
+
+  /** A font of format 12 `ranges` written to `name`.ttf under the test folder. */
+  async function font(name: string, ranges: [number, number][]): Promise<string> {
+    const path = join(dir, `${name}.ttf`);
+    await writeFile(path, sfnt(3, 10, format12(ranges)));
+    return path;
+  }
+  const ascii: [number, number] = [0x20, 0x7e];
+
+  it('names the characters that split the text, not ones a font left out of the message lacks', async () => {
+    const marks: [number, number] = [0x300, 0x30f];
+    const candidates = [
+      await font('ascii', [ascii]),
+      await font('cyrillic-marks', [ascii, marks, [0x400, 0x4ff]]),
+      await font('kana-marks', [ascii, marks, [0x3040, 0x309f]]),
+    ];
+    // The ASCII font comes first for "Hi" and lacks the 12 marks, but both
+    // fonts that split the text have them, so Ж is the one named.
+    const text = `Hi ${String.fromCodePoint(...Array.from({ length: 12 }, (_, i) => 0x300 + i))} Ж あ`;
+    expect(() => fontFileFor(text, { candidates })).toThrow(
+      /^The characters need different fonts: cyrillic-marks has "Ж" and kana-marks has "あ", but none of the fonts tried has all of the text/,
+    );
+  });
+
+  it('leaves out a font whose characters another named font has too', async () => {
+    const candidates = [
+      await font('only-cyrillic', [ascii, [0x400, 0x4ff]]),
+      await font('cyrillic-cjk', [ascii, [0x400, 0x4ff], [0x4e00, 0x9fff]]),
+      await font('only-kana', [ascii, [0x3040, 0x309f]]),
+    ];
+    // Ж is first found in the Cyrillic font, but the CJK font has it too, so
+    // the text splits in two, not three.
+    expect(() => fontFileFor('Ж 你 あ', { candidates })).toThrow(
+      /^The characters need different fonts: cyrillic-cjk has "Ж你" and only-kana has "あ",/,
+    );
+  });
+
+  it('shows first the characters that only the named font has', async () => {
+    const latin1: [number, number] = [0xc0, 0xff];
+    const candidates = [
+      await font('latin-ext', [ascii, latin1, [0x1f6, 0x1f6]]),
+      await font('latin-armenian', [ascii, latin1, [0x531, 0x58f]]),
+      await font('arrows', [ascii, [0x21f0, 0x21ff]]),
+    ];
+    // Twelve accented letters the Armenian font has too come before Ƕ.
+    expect(() => fontFileFor('ÀÁÂÃÇÈÉÊÌÍÎÑǶ Ա ⇰', { candidates })).toThrow(
+      /^The characters need different fonts: latin-ext has "ǶÀÁÂÃÇÈÉÊÌÍÎ" \(and 1 more\), latin-armenian has "Ա" and arrows has "⇰",/,
+    );
+  });
+
+  it('leaves out a font whose characters the other named fonts have between them', async () => {
+    const latin1: [number, number] = [0xc0, 0xff];
+    const extB: [number, number] = [0x180, 0x24f];
+    const candidates = [
+      await font('latin-both', [ascii, latin1, extB]),
+      await font('latin1-armenian', [ascii, latin1, [0x531, 0x58f]]),
+      await font('extb-arrows', [ascii, extB, [0x21f0, 0x21ff]]),
+    ];
+    expect(() => fontFileFor('ÀԱ Ǹ⇰', { candidates })).toThrow(
+      /^The characters need different fonts: latin1-armenian has "ÀԱ" and extb-arrows has "Ǹ⇰",/,
+    );
+  });
+
+  it('names two fonts that share a file name by their paths', async () => {
+    await mkdir(join(dir, 'a'), { recursive: true });
+    await mkdir(join(dir, 'b'), { recursive: true });
+    const candidates = [
+      await font(join('a', 'same'), [ascii, [0x400, 0x4ff]]),
+      await font(join('b', 'same'), [ascii, [0x3040, 0x309f]]),
+    ];
+    expect(() => fontFileFor('Ж あ', { candidates })).toThrow(
+      `The characters need different fonts: ${candidates[0]} has "Ж" and ${candidates[1]} has "あ",`,
+    );
   });
 });
 
