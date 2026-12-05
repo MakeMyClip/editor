@@ -80,7 +80,10 @@ export function TimelineCard({
           step={Math.max(0.1, duration / 100)}
           value={atSec}
           aria-label={`Scrub to a moment in ${clip.label}`}
-          onChange={(e) => setAtSec(Number(e.target.value))}
+          onChange={(e) => {
+            setAtSec(Number(e.target.value));
+            setFailedThumbSrc(null);
+          }}
           // Prevent the slider drag from initiating an HTML5 card drag —
           // they fight over the same gesture otherwise.
           onMouseDown={(e) => e.stopPropagation()}
