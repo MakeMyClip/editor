@@ -69,8 +69,11 @@ describe('preset catalog', () => {
     }
   });
 
-  it('holds split edits as a planned entry that the verbs do not accept', () => {
-    expect(PRESET_CATALOG.find((p) => p.name === 'split-edit')?.status).toBe('planned');
+  it('points split edits at their own command, which the preset verbs do not accept', () => {
+    const entry = PRESET_CATALOG.find((p) => p.name === 'split-edit');
+    expect(entry?.status).toBe('own-command');
+    expect(entry?.lowersTo).toMatch(/clip timeline split-edit <clipId> L\|J.*split_edit verb/);
+    expect(entry?.defaults).toEqual({ offsetSec: 0.5 });
     expect(PresetNameSchema.safeParse('split-edit').success).toBe(false);
   });
 });

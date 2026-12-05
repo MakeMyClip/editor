@@ -14,6 +14,7 @@ import { applyOps, type CompositionOp } from './ops.js';
 import { findPauses } from './pauses.js';
 import { MAX_ZOOM } from './reframe.js';
 import type { SpeechLevelsLookup } from './shorts.js';
+import { DEFAULT_SPLIT_EDIT_SEC } from './split-edit.js';
 
 /**
  * The editing-preset catalog: named editing moves with the know-how to use
@@ -29,8 +30,9 @@ export type PresetName = z.infer<typeof PresetNameSchema>;
 
 export interface PresetEntry {
   name: string;
-  /** `planned` entries are listed so the catalog shows what's coming; they can't be applied. */
-  status: 'ready' | 'planned';
+  /** `ready` entries apply over a range with `timeline preset`; `own-command` entries sit on a
+   *  cut and apply with the command `lowersTo` names. */
+  status: 'ready' | 'own-command';
   /** What it looks like, in one line. */
   summary: string;
   when: string;
@@ -75,13 +77,14 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
   },
   {
     name: 'split-edit',
-    status: 'planned',
+    status: 'own-command',
     summary:
       "J-cut or L-cut: the next shot's sound starts under the current picture, or the current sound runs on under the next shot.",
     when: 'To smooth a cut between speakers, scenes or topics.',
-    rule: 'Not built yet.',
-    defaults: {},
-    lowersTo: 'Not available yet.',
+    rule: "Move the picture cut and keep the sound cut. Timed from a transcript, an L-cut's picture comes in just before the outgoing clip's last phrase, and a J-cut's picture cuts at the first pause in the incoming speech; each clip keeps at least 1 s of its own picture. Without a transcript the picture cut sits 0.5 s from the sound cut. Make split edits after the cuts.",
+    defaults: { offsetSec: DEFAULT_SPLIT_EDIT_SEC },
+    lowersTo:
+      "Not applied with timeline preset, since it sits on a cut rather than over a range: run clip timeline split-edit <clipId> L|J on the clip after the cut (over MCP, the split_edit verb in timeline_edit). It sets that clip's picture offset (setSplitEdit).",
   },
 ];
 
