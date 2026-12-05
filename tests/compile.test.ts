@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MissingFontError } from '../src/ffmpeg/font.js';
+import { type FontChoice, MissingFontError } from '../src/ffmpeg/font.js';
 import {
   buildFrameAtPlan,
   type CompileContext,
@@ -585,6 +585,26 @@ describe('compileTimeline — text over the picture (captions)', () => {
       ['Title', false],
     ]);
     expect(drawtexts(plan.steps[0]?.args)[0]?.fontfile).toBe('/fonts/Sans.ttf');
+  });
+
+  it('asks for the font by the family and weight the style names', () => {
+    const styled = textClip({
+      id: 'c1',
+      text: 'Bold',
+      startSec: 0,
+      durationSec: 1,
+      style: { anchor: 'bottom-center', fontFamily: 'Montserrat', fontWeight: 900 },
+    });
+    const asked: FontChoice[] = [];
+    const fontFor = (_text: string, _always: boolean, face: FontChoice) => {
+      asked.push(face);
+      return face.family === 'Montserrat' ? '/fonts/Montserrat-Black.ttf' : undefined;
+    };
+    const comp = captioned([styled, caption('c2', 'plain', 1, 1)]);
+    const [bold, plain] = drawtexts(compileTimeline(comp, ctx({ fontFor })).steps[0]?.args);
+    expect(asked).toEqual([{ family: 'Montserrat', weight: 900 }, {}]);
+    expect(bold?.fontfile).toBe('/fonts/Montserrat-Black.ttf');
+    expect(plain?.fontfile).toBeUndefined();
   });
 
   it('reports a missing font as a blocker on the text clip', () => {

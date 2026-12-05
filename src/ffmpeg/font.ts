@@ -1,5 +1,14 @@
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  closeSync,
+  type Dirent,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, extname, join } from 'node:path';
 
 /**
  * Pick a font file for text FFmpeg's default font may not cover. drawtext
@@ -83,23 +92,42 @@ export function fallbackFontCandidates(): string[] {
   return explicit ? [explicit, ...systemFonts()] : systemFonts();
 }
 
-export interface FontOptions {
+/** The family and weight a text style asks for. */
+export interface FontChoice {
+  /** An installed family to draw with, such as `Montserrat`, when it has the glyphs. */
+  family?: string;
+  /** 100 (thin) to 900 (black): picks the family's nearest weight, and from
+   *  600 up falls back on the system's bold or black before its regular fonts. */
+  weight?: number;
+}
+
+export interface FontOptions extends FontChoice {
   /** Return a file for Latin text too (when one is installed), not just
    *  for the text FFmpeg's default font may lack. */
   always?: boolean;
+  /** The fonts to fall back on, in place of the system's (its heavy ones too). */
   candidates?: string[];
+  /** Where `family` is looked for, in place of the system's font folders. */
+  fontDirs?: string[];
 }
 
 /**
- * The font file to draw `text` with: the first candidate whose character map
- * covers every character. Latin text gets undefined (FFmpeg's default font)
- * unless `always` is set, and falls back to it when no candidate is readable.
- * Throws `MissingFontError` when no font has the glyphs of other text.
+ * The font file to draw `text` with: `family` at the nearest weight when it is
+ * installed and covers every character, else the first fallback that does.
+ * Latin text gets undefined (FFmpeg's default font) unless `always`, a family
+ * or a bold weight asks for a file, and falls back to it when no candidate is
+ * readable. Throws `MissingFontError` when no font has the glyphs of other text.
  */
 export function fontFileFor(text: string, opts: FontOptions = {}): string | undefined {
   const latin = usesDefaultFont(text);
-  if (latin && !opts.always) return undefined;
-  const candidates = opts.candidates ?? fallbackFontCandidates();
+  const weight = opts.weight ?? REGULAR_WEIGHT;
+  const isStyled = opts.family !== undefined || weight >= BOLD_WEIGHT;
+  if (latin && !opts.always && !isStyled) return undefined;
+  const requested = opts.family ? familyFontFile(opts.family, weight, opts.fontDirs) : undefined;
+  const candidates = [
+    ...(requested ? [requested] : []),
+    ...(opts.candidates ?? [...heavyFallbacks(weight), ...fallbackFontCandidates()]),
+  ];
   const needed = [...new Set(text)]
     .map((ch) => ch.codePointAt(0) ?? 0)
     .filter((cp) => cp > 0x20 && !isInvisible(cp));
@@ -110,6 +138,277 @@ export function fontFileFor(text: string, opts: FontOptions = {}): string | unde
   if (latin) return undefined;
   const missing = needed.filter((cp) => !candidates.some((p) => coverageOf(p)?.(cp)));
   throw new MissingFontError(String.fromCodePoint(...missing.slice(0, 12)));
+}
+
+/** Why text asking for `face` won't be drawn in its family, or undefined
+ *  when it will (or asks for none). */
+export function fontFamilyNote(face: FontChoice, dirs?: string[]): string | undefined {
+  if (!face.family) return undefined;
+  const faces = fontFamilyFaces(face.family, dirs);
+  if (faces.some((f) => !f.isItalic && !f.isVariable)) return undefined;
+  const fallback = fontFileFor('Aa', { always: true, weight: face.weight });
+  const used = fallback ? basename(fallback, extname(fallback)) : "FFmpeg's default font";
+  return faces.some((f) => f.isVariable)
+    ? `${face.family} is installed only as a variable font, which FFmpeg draws at its default weight, so the text uses ${used}. Install its static files, one per weight; \`clip fonts\` says where to get them.`
+    : `${face.family} isn't installed, so the text uses ${used}. \`clip fonts\` lists recommended fonts and where to get them.`;
+}
+
+const REGULAR_WEIGHT = 400;
+const BOLD_WEIGHT = 600;
+const BLACK_WEIGHT = 800;
+
+/** System fonts heavy enough to stand in for a bold or black family that
+ *  isn't installed. */
+function heavyFallbacks(weight: number): string[] {
+  if (weight < BOLD_WEIGHT) return [];
+  const isBlack = weight >= BLACK_WEIGHT;
+  switch (process.platform) {
+    case 'darwin': {
+      const dir = '/System/Library/Fonts/Supplemental';
+      return [...(isBlack ? [join(dir, 'Arial Black.ttf')] : []), join(dir, 'Arial Bold.ttf')];
+    }
+    case 'win32': {
+      const dir = join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts');
+      return [...(isBlack ? [join(dir, 'ariblk.ttf')] : []), join(dir, 'arialbd.ttf')];
+    }
+    default:
+      return [
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+        '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+        '/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf',
+      ];
+  }
+}
+
+/** The folders fonts get installed in: the user's own first (no admin rights
+ *  needed), then the system's. */
+export function systemFontDirs(): string[] {
+  const home = homedir();
+  switch (process.platform) {
+    case 'darwin':
+      return [join(home, 'Library', 'Fonts'), '/Library/Fonts', '/System/Library/Fonts'];
+    case 'win32': {
+      const local = process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
+      return [
+        join(local, 'Microsoft', 'Windows', 'Fonts'),
+        join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts'),
+      ];
+    }
+    default:
+      return [
+        join(home, '.local', 'share', 'fonts'),
+        join(home, '.fonts'),
+        '/usr/local/share/fonts',
+        '/usr/share/fonts',
+      ];
+  }
+}
+
+/** One installed font file, as its `name`, `OS/2` and `fvar` tables describe it. */
+export interface FontFace {
+  path: string;
+  /** The typographic family (`Montserrat`), without the weight a static
+   *  file's older family name carries (`Montserrat Black`). */
+  family: string;
+  /** 100 (thin) to 900 (black). */
+  weight: number;
+  isItalic: boolean;
+  /** One file holding a range of weights. drawtext opens its default
+   *  instance and has no way to pick another, so it can't serve a weight. */
+  isVariable: boolean;
+}
+
+/**
+ * The installed files of `family`. Fonts are found by file name (the family
+ * followed by weight and style words, as font downloads and OS packages name
+ * them: `Montserrat-Black.ttf`, `NotoSans-Bold.ttf`, `Arial Black.ttf`) and
+ * then kept only when the family inside the file matches, so a reading of
+ * every font on the system is never needed.
+ */
+export function fontFamilyFaces(family: string, dirs: string[] = systemFontDirs()): FontFace[] {
+  const key = familyKey(family);
+  if (!key) return [];
+  // Caption planning asks once per candidate line, so the answer is kept
+  // until a font folder changes: installing a font into one updates its mtime.
+  const cacheKey = `${key}\n${dirs.join('\n')}`;
+  const stamp = dirs.map(mtimeOf).join(',');
+  const cached = familyCache.get(cacheKey);
+  if (cached?.stamp === stamp) return cached.faces;
+  const faces = scanFamily(key, dirs);
+  familyCache.set(cacheKey, { stamp, faces });
+  return faces;
+}
+
+const familyCache = new Map<string, { stamp: string; faces: FontFace[] }>();
+
+function mtimeOf(dir: string): string {
+  try {
+    return String(statSync(dir).mtimeMs);
+  } catch {
+    return '-';
+  }
+}
+
+function scanFamily(key: string, dirs: string[]): FontFace[] {
+  const seen = new Set<string>();
+  const faces: FontFace[] = [];
+  for (const dir of dirs) {
+    for (const path of fontFilesIn(dir, FONT_DIR_DEPTH)) {
+      if (seen.has(path) || !isNamedFor(basename(path), key)) continue;
+      seen.add(path);
+      const face = fontFaceOf(path);
+      if (face && familyKey(face.family) === key) faces.push(face);
+    }
+  }
+  return faces;
+}
+
+/** The upright static file of `family` nearest `weight`: on a tie the heavier
+ *  one from 500 up and the lighter one below, as CSS matches weights. */
+export function familyFontFile(
+  family: string,
+  weight: number = REGULAR_WEIGHT,
+  dirs?: string[],
+): string | undefined {
+  let best: FontFace | undefined;
+  for (const face of fontFamilyFaces(family, dirs)) {
+    if (face.isItalic || face.isVariable) continue;
+    if (!best) {
+      best = face;
+      continue;
+    }
+    const gap = Math.abs(face.weight - weight);
+    const bestGap = Math.abs(best.weight - weight);
+    const isTieWin =
+      gap === bestGap && (weight >= 500 ? face.weight > best.weight : face.weight < best.weight);
+    if (gap < bestGap || isTieWin) best = face;
+  }
+  return best?.path;
+}
+
+/** Folder levels walked below a font folder: Linux packages nest fonts in
+ *  `/usr/share/fonts/truetype/<package>/`. */
+const FONT_DIR_DEPTH = 3;
+
+function fontFilesIn(dir: string, depth: number): string[] {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return depth > 0 ? fontFilesIn(path, depth - 1) : [];
+    return /\.(ttf|otf|ttc)$/i.test(entry.name) ? [path] : [];
+  });
+}
+
+/** Lowercase letters and digits only, so `Noto Sans`, `NotoSans` and `noto-sans` match. */
+function familyKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** Words a font file name adds after its family: weights, slants and the
+ *  axis tags of a variable font (`Montserrat[wght].ttf`). */
+const STYLE_WORDS =
+  /^(thin|hairline|extralight|ultralight|light|regular|normal|book|medium|semibold|demibold|bold|extrabold|ultrabold|black|heavy|italic|oblique|variablefont|wght|ital)*$/;
+
+function isNamedFor(file: string, key: string): boolean {
+  const stem = familyKey(file.slice(0, file.length - extname(file).length));
+  return stem.startsWith(key) && STYLE_WORDS.test(stem.slice(key.length));
+}
+
+/** A cached face, with the file size and mtime it was read from. */
+interface CachedFace {
+  size: number;
+  mtimeMs: number;
+  face: FontFace | null;
+}
+
+const faceCache = new Map<string, CachedFace>();
+
+function fontFaceOf(path: string): FontFace | null {
+  let size: number;
+  let mtimeMs: number;
+  try {
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
+  } catch {
+    return null;
+  }
+  const cached = faceCache.get(path);
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs) return cached.face;
+  let face: FontFace | null;
+  try {
+    face = readFontFace(path);
+  } catch {
+    face = null;
+  }
+  faceCache.set(path, { size, mtimeMs, face });
+  return face;
+}
+
+/**
+ * Read a font's family, weight and style: the typographic family (name 16)
+ * or else the family (name 1), from the Windows names in US English when
+ * there are some; the weight class and italic bit from `OS/2` (else the
+ * `head` style bits); variable when it has an `fvar` table. Null when the
+ * font has no family name.
+ */
+export function readFontFace(path: string): FontFace | null {
+  return withFontFile(path, (font) => {
+    const name = font.table('name');
+    if (!name) return null;
+    const family = parseFamilyName(font.read(name, 0, name.length));
+    if (!family) return null;
+    const os2 = font.table('OS/2');
+    const head = font.table('head');
+    let weight = REGULAR_WEIGHT;
+    let isItalic = false;
+    if (os2 && os2.length >= 64) {
+      weight = font.read(os2, 4, 2).readUInt16BE(0) || REGULAR_WEIGHT;
+      isItalic = (font.read(os2, 62, 2).readUInt16BE(0) & 1) !== 0;
+    } else if (head && head.length >= 46) {
+      const macStyle = font.read(head, 44, 2).readUInt16BE(0);
+      weight = macStyle & 1 ? 700 : REGULAR_WEIGHT;
+      isItalic = (macStyle & 2) !== 0;
+    }
+    return { path, family, weight, isItalic, isVariable: font.table('fvar') !== undefined };
+  });
+}
+
+/** The family from a `name` table: name 16 before name 1, Windows US English
+ *  before other Windows names, and Windows before Mac Roman. */
+export function parseFamilyName(table: Buffer): string | null {
+  if (table.length < 6) return null;
+  const count = table.readUInt16BE(2);
+  const strings = table.readUInt16BE(4);
+  let best: { rank: number; text: string } | null = null;
+  for (let i = 0; i < count; i++) {
+    const at = 6 + i * 12;
+    if (at + 12 > table.length) break;
+    const platform = table.readUInt16BE(at);
+    const encoding = table.readUInt16BE(at + 2);
+    const language = table.readUInt16BE(at + 4);
+    const nameId = table.readUInt16BE(at + 6);
+    const length = table.readUInt16BE(at + 8);
+    const offset = strings + table.readUInt16BE(at + 10);
+    if ((nameId !== 1 && nameId !== 16) || offset + length > table.length) continue;
+    const bytes = table.subarray(offset, offset + length);
+    let text: string;
+    let rank = nameId === 16 ? 0 : 10;
+    if (platform === 3 && (encoding === 1 || encoding === 10) && length % 2 === 0) {
+      text = Buffer.from(bytes).swap16().toString('utf16le');
+      rank += language === 0x409 ? 0 : 1;
+    } else if (platform === 1 && encoding === 0) {
+      text = bytes.toString('latin1');
+      rank += 2;
+    } else continue;
+    if (text && (!best || rank < best.rank)) best = { rank, text };
+  }
+  return best?.text.trim() || null;
 }
 
 /** Spaces, format characters and variation selectors (the U+FE0F in ♥️) draw

@@ -91,6 +91,33 @@ describe('lowerVerb', () => {
     ]);
   });
 
+  it('text verbs take a font family and weight, and warn when the family is not installed', async () => {
+    const warnings: string[] = [];
+    const warned: VerbContext = { ...ctx(), warn: (w) => warnings.push(w) };
+    const family = 'Not An Installed Family';
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'add_text', text: 'hi', durationSec: 3, fontFamily: family, fontWeight: 900 },
+        warned,
+      ),
+    ).toMatchObject([
+      { op: 'addTrack' },
+      { op: 'addClip', clip: { style: { fontFamily: family, fontWeight: 900 } } },
+    ]);
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'edit_text', clipId: 't1', fontFamily: null, fontWeight: null },
+        warned,
+      ),
+    ).toEqual([{ op: 'setText', clipId: 't1', style: { fontFamily: null, fontWeight: null } }]);
+    expect(warnings).toEqual([expect.stringMatching(/^Not An Installed Family isn't installed/)]);
+    expect(
+      EditableVerbSchema.safeParse({ verb: 'edit_text', clipId: 't1', fontWeight: 950 }).success,
+    ).toBe(false);
+  });
+
   it('edit verbs lower 1:1 to ops', async () => {
     expect(
       await lowerVerb(

@@ -161,6 +161,27 @@ function counter(prefix = 'cap'): () => string {
 }
 
 describe('planCaptions', () => {
+  it('draws captions in the family asked for, and warns when it is not installed', async () => {
+    currentDoc = cutRecording();
+    const family = 'Not An Installed Family';
+    const transcripts = new Map([[M, RECORDING]]);
+    const plan = await planCaptions(
+      currentDoc,
+      { style: { fontFamily: family, fontWeight: 900 } },
+      lookup(transcripts),
+      counter(),
+    );
+    expect(plan.warnings).toEqual([
+      expect.stringMatching(/^Not An Installed Family isn't installed/),
+    ]);
+    expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips[0]).toMatchObject({
+      style: { fontFamily: family, fontWeight: 900 },
+    });
+    expect((await planCaptions(currentDoc, {}, lookup(transcripts), counter())).warnings).toEqual(
+      [],
+    );
+  });
+
   it('captions every clip of a recording on a new track above it, read once per source', async () => {
     currentDoc = cutRecording();
     const calls: string[] = [];

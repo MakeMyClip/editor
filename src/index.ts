@@ -387,6 +387,17 @@ export {
   formatDoctorReport,
 } from './tools/doctor.js';
 export {
+  type FontInstallStatus,
+  type FontStatus,
+  FontsInput,
+  type FontsInputType,
+  type FontsResult,
+  fonts,
+  formatFontsReport,
+  RECOMMENDED_FONTS,
+  type RecommendedFont,
+} from './tools/fonts.js';
+export {
   HighlightReelInput,
   type HighlightReelInputType,
   type HighlightReelResult,

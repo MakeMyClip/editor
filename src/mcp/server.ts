@@ -36,6 +36,7 @@ import { ShortError } from '../timeline/shorts.js';
 import { timelineOutline, transcribeClip } from '../timeline/transcript.js';
 import { EditableVerbSchema } from '../timeline/verbs.js';
 import { doctor } from '../tools/doctor.js';
+import { fonts } from '../tools/fonts.js';
 import { WhisperLanguageSchema } from '../transcribe/whisper.js';
 import {
   type CompositionSummary,
@@ -394,6 +395,16 @@ export function buildMcpServer(): McpServer {
         'Check that this computer has what the editor needs: Node, FFmpeg and its text and stabilization filters, a writable workspace and a caption font, plus the optional local whisper.cpp and model for transcription. Each problem comes with its fix, and howToSet says where the MAKEMYCLIP_* settings it names are changed. Run it when the user asks whether their setup works, or when a tool fails with a setup error.',
     },
     async () => jsonResult(await doctor()),
+  );
+
+  server.registerTool(
+    'fonts',
+    {
+      title: 'List caption fonts',
+      description:
+        'List the free fonts recommended for captions and titles (Montserrat, Noto Sans, Poppins, Anton): whether each is installed, its official download page, and the folder to copy its static files into. The editor never downloads fonts; ask the user before downloading or installing one. Text set in a family that is not installed falls back to a system bold, named in fallback.',
+    },
+    async () => jsonResult(await fonts()),
   );
 
   return server;

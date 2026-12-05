@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { buildPreviewFrameArgs } from '../ffmpeg/args/preview.js';
 import { buildTransitionArgs } from '../ffmpeg/args/transition.js';
 import { quoteFilterArg } from '../ffmpeg/escape.js';
-import { fontFileFor, MissingFontError } from '../ffmpeg/font.js';
+import { type FontChoice, fontFileFor, MissingFontError } from '../ffmpeg/font.js';
 import { invalidColorMessage, isColor } from './color.js';
 import {
   type Clip,
@@ -88,8 +88,9 @@ export interface CompileContext {
   tag?: string;
   /** Font file for a text, or undefined for FFmpeg's default font; throws
    *  `MissingFontError` when none has its glyphs. `always` asks for a file for
-   *  Latin text too (captions). Defaults to `fontFileFor`. */
-  fontFor?: (text: string, always: boolean) => string | undefined;
+   *  Latin text too (captions); `face` is the family and weight the style
+   *  asks for. Defaults to `fontFileFor`. */
+  fontFor?: (text: string, always: boolean, face: FontChoice) => string | undefined;
 }
 
 /** A side file (concat list / drawtext text) the runner must write before
@@ -906,8 +907,11 @@ function floorUs(sec: number): number {
 /** The font file for a text clip, with a missing font reported against the clip.
  *  Text over the picture always gets a file: see `ffmpeg/font.ts`. */
 function fontFor(ctx: CompileContext, clip: TextClip, always: boolean): string | undefined {
+  const face: FontChoice = { family: clip.style.fontFamily, weight: clip.style.fontWeight };
   try {
-    return ctx.fontFor ? ctx.fontFor(clip.text, always) : fontFileFor(clip.text, { always });
+    return ctx.fontFor
+      ? ctx.fontFor(clip.text, always, face)
+      : fontFileFor(clip.text, { always, ...face });
   } catch (err) {
     if (err instanceof MissingFontError)
       throw new CompileError(`Text clip "${clip.id}": ${err.message}`);

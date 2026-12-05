@@ -1,4 +1,10 @@
-import { fontFileFor, type GlyphWidths, glyphWidthsOf } from '../ffmpeg/font.js';
+import {
+  type FontChoice,
+  fontFamilyNote,
+  fontFileFor,
+  type GlyphWidths,
+  glyphWidthsOf,
+} from '../ffmpeg/font.js';
 import { TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
@@ -63,6 +69,8 @@ export interface CaptionPlan {
   /** Media clips captioned. */
   clipIds: string[];
   track: string;
+  /** What the captions won't get as asked, such as a font that isn't installed. */
+  warnings: string[];
 }
 
 /** Thrown when captions can't be made (no transcript, a bad caption track). */
@@ -116,14 +124,10 @@ export async function planCaptions(
 
   const style = { ...defaultCaptionStyle(comp), ...request.style };
   const maxWidth = captionWidthBudget(comp, style);
+  const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
+  const widthsFor = (text: string): GlyphWidths | undefined => glyphWidthsFor(text, face);
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
-    groupCaptions(
-      clipWords(transcript, clip),
-      clipEndSec(clip),
-      maxWords,
-      maxWidth,
-      glyphWidthsFor,
-    ).map(
+    groupCaptions(clipWords(transcript, clip), clipEndSec(clip), maxWords, maxWidth, widthsFor).map(
       (cue): CompositionOp => ({
         op: 'addClip',
         trackId,
@@ -132,7 +136,7 @@ export async function planCaptions(
           text: cue.text,
           startSec: cue.startSec,
           durationSec: roundMs(cue.endSec - cue.startSec),
-          style: fitCaptionStyle(cue.text, style, comp, glyphWidthsFor(cue.text)),
+          style: fitCaptionStyle(cue.text, style, comp, widthsFor(cue.text)),
         }),
       }),
     ),
@@ -161,6 +165,7 @@ export async function planCaptions(
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
+    warnings: added.length > 0 ? [fontFamilyNote(face)].filter((w) => w !== undefined) : [],
   };
 }
 
@@ -413,9 +418,9 @@ export function textWidthEm(text: string, widths?: GlyphWidths): number {
  * scripts each line is fitted by its own font. A missing font is a planning
  * fallback, not an error: the export still reports it.
  */
-export function glyphWidthsFor(text: string): GlyphWidths | undefined {
+export function glyphWidthsFor(text: string, face: FontChoice = {}): GlyphWidths | undefined {
   try {
-    const file = fontFileFor(text, { always: true });
+    const file = fontFileFor(text, { always: true, ...face });
     return file ? (glyphWidthsOf(file) ?? undefined) : undefined;
   } catch {
     return undefined;

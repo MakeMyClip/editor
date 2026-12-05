@@ -145,6 +145,23 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     });
   });
 
+  it('setText sets a font, null takes it off, and undo restores either', () => {
+    const montserrat = { fontFamily: 'Montserrat', fontWeight: 900 };
+    expectRoundtrip(richDoc(), { op: 'setText', clipId: 't1', style: montserrat });
+    const styled = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', style: montserrat }]);
+    const cleared = {
+      op: 'setText' as const,
+      clipId: 't1',
+      style: { fontFamily: null, fontWeight: null },
+    };
+    expectRoundtrip(styled, cleared);
+    const clip = applyOps(styled, [cleared])
+      .tracks.flatMap((t) => t.clips)
+      .find((c) => c.id === 't1');
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('fontFamily');
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('fontWeight');
+  });
+
   it('splitClip (media) WITH a following transition', () => {
     expectRoundtrip(richDoc(), { op: 'splitClip', clipId: 'c1', atSec: 2, newClipId: 'c1b' });
   });

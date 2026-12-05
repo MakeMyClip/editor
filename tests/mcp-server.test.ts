@@ -63,6 +63,7 @@ describe('MCP server', () => {
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
         'doctor',
+        'fonts',
         'timeline_check',
         'timeline_edit',
         'timeline_export',
