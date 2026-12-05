@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { type MediaInfo, speedFactor } from './compile.js';
 import {
+  type Clip,
   type Composition,
   clipEndSec,
   MAX_SPLIT_EDIT_SEC,
@@ -326,6 +327,18 @@ function hasTextAfter(comp: Composition, track: Track, atSec: number): boolean {
   return comp.tracks.some(
     (t) => t !== track && t.clips.some((c) => c.kind === 'text' && clipEndSec(c) > atSec),
   );
+}
+
+/** A J- or L-cut into a clip: where its picture cuts from its start (the sound cut). */
+export interface SplitEditSummary {
+  kind: 'J' | 'L';
+  pictureOffsetSec: number;
+}
+
+/** `{ splitEdit }` for a clip with a split edit on the cut into it, else `{}`. */
+export function splitEditOf(clip: Clip): { splitEdit?: SplitEditSummary } {
+  const offset = clip.kind === 'media' ? clip.pictureOffsetSec : undefined;
+  return offset ? { splitEdit: { kind: offset < 0 ? 'L' : 'J', pictureOffsetSec: offset } } : {};
 }
 
 /** Seconds, for a message: to the millisecond, no trailing zeros. */
