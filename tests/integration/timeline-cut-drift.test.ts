@@ -35,7 +35,16 @@ async function decode(path: string, args: string[]): Promise<Buffer> {
   return readFile(raw);
 }
 
-/** Mean brightness (0-255) of each video frame. */
+/** How many frames the file holds, as decoded (no frames added for gaps). */
+async function frameCount(path: string): Promise<number> {
+  const raw = await decode(path, [
+    ...['-map', '0:v:0', '-fps_mode', 'passthrough', '-vf', 'scale=1:1'],
+    ...['-f', 'rawvideo', '-pix_fmt', 'gray'],
+  ]);
+  return raw.length;
+}
+
+/** Mean brightness (0-255) of each video frame, one per frame time from zero. */
 async function frameLuma(path: string): Promise<number[]> {
   const raw = await decode(path, [
     ...['-map', '0:v:0', '-vf', 'scale=1:1'],
@@ -104,7 +113,7 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     const plan = compileTimeline(doc, { media, dir, output });
     await runPlan(plan);
 
-    expect(await frameLuma(output)).toHaveLength(Math.round(plan.durationSec * FPS));
+    expect(await frameCount(output)).toBe(Math.round(plan.durationSec * FPS));
     // The decoder pads the last AAC frame, so allow up to one frame of samples.
     const planned = Math.round(plan.durationSec * RATE);
     const { length } = await samples(output);
@@ -351,6 +360,6 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     await runPlan(plan);
 
     expect(Math.round(plan.durationSec * rate)).toBe(90);
-    expect(await frameLuma(output)).toHaveLength(90);
+    expect(await frameCount(output)).toBe(90);
   }, 120_000);
 });
