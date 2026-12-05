@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, lstatSync, readlinkSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readlinkSync, statSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
@@ -81,11 +81,11 @@ function componentsOf(path: string): string[] {
  */
 function canonicalizeForCheck(p: string): string {
   const absolute = resolve(p);
-  // The walk reads each link itself, so first let the filesystem traverse the
-  // whole path: an error only that raises (`ELOOP` on a `nosymfollow` mount,
-  // say) still fails closed.
+  // The walk reads each link itself, so first let the filesystem traverse (and
+  // follow) the whole path: an error only that raises (`ELOOP` on a
+  // `nosymfollow` mount, say) still fails closed.
   try {
-    lstatSync(absolute);
+    statSync(absolute);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
