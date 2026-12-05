@@ -28,22 +28,67 @@ export function resolveInput(path: string): string {
 }
 
 /** Thrown when an untrusted surface (agent verb/tool, `clip ui` route) asks to
- *  read a path outside the workspace — the AGENTS.md non-negotiable #3 boundary. */
+ *  read a path outside the workspace — the AGENTS.md non-negotiable #3 boundary —
+ *  or one it couldn't check is inside it (`reason: 'unchecked'`). Both are refused. */
 export class WorkspaceBoundaryError extends Error {
   readonly path: string;
   readonly workspace: string;
-  constructor(path: string, workspace: string) {
+  readonly reason: 'outside' | 'unchecked';
+  /** Why the path couldn't be checked, naming no path; only for `'unchecked'`. */
+  readonly detail: string | undefined;
+  constructor(path: string, workspace: string, detail?: string) {
     // Audience-neutral: served both to the agent (as tool-result data) and to a
     // person via the 403 body, so it states the constraint without advising a
     // surface only one of them has (no "use the CLI" — the agent cannot).
     super(
-      `Refusing to read "${path}": it is outside the workspace (${workspace}). ` +
-        `Only files inside the workspace can be read here — move the file into the ` +
-        `workspace (its imports/ folder) and reference it from there.`,
+      detail === undefined
+        ? `Refusing to read "${path}": it is outside the workspace (${workspace}). ` +
+            `Only files inside the workspace can be read here — move the file into the ` +
+            `workspace (its imports/ folder) and reference it from there.`
+        : `Refusing to read "${path}": it couldn't be checked against the workspace ` +
+            `(${workspace}): ${detail}. A path that can't be checked is refused all the same.`,
     );
     this.name = 'WorkspaceBoundaryError';
     this.path = path;
     this.workspace = workspace;
+    this.reason = detail === undefined ? 'outside' : 'unchecked';
+    this.detail = detail;
+  }
+}
+
+/** A path the check couldn't follow to its end. `at` is the real path the walk
+ *  had reached (null when that isn't known), so the caller can tell a failure
+ *  inside the workspace from one outside it; the message is the cause and names
+ *  no path. */
+class UncheckedPathError extends Error {
+  readonly at: string | null;
+  constructor(at: string | null, cause: string) {
+    super(cause);
+    this.name = 'UncheckedPathError';
+    this.at = at;
+  }
+}
+
+const TOO_MANY_LINKS = 'there are too many links on the way, or they loop';
+const PAST_A_FILE = 'the path goes on past a file';
+
+/** A filesystem error as a cause that names no path, as Node's messages do. */
+function causeOf(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException).code;
+  switch (code) {
+    case 'EACCES':
+    case 'EPERM':
+      return "a folder on the way can't be opened (permission denied)";
+    case 'ELOOP':
+      return TOO_MANY_LINKS;
+    case 'ENOTDIR':
+      return PAST_A_FILE;
+    case 'ENAMETOOLONG':
+      return 'the path is too long';
+    case undefined:
+      return 'an unexpected error';
+    default:
+      return `the filesystem refused it (${code})`;
   }
 }
 
@@ -74,84 +119,112 @@ function componentsOf(path: string): string[] {
  * so an out-of-tree target can't pass as an in-workspace leaf, and a
  * not-yet-created tail is kept as given (a tool may be about to create it).
  * Only a genuine `ENOENT` counts as a missing tail; any other error (`EACCES`,
- * `ELOOP`, too many hops) throws so the caller can fail closed rather than
- * decide containment on a path it could not fully resolve. So does a path the
- * filesystem can't open either: one that goes on past a file, or a `..` after a
- * missing folder.
+ * `ELOOP`, too many hops) throws `UncheckedPathError` so the caller can fail
+ * closed rather than decide containment on a path it could not fully resolve.
+ * So does a path the filesystem can't open either: one that goes on past a
+ * file, or a `..` after a missing folder.
  */
-function canonicalizeForCheck(p: string): string {
+function canonicalizeForCheck(p: string, workspace?: string): string {
   const absolute = resolve(p);
-  // The walk reads each link itself, so first let the filesystem traverse (and
-  // follow) the whole path: an error only that raises (`ELOOP` on a
+  const real = walkReal(absolute, workspace);
+  // The walk reads each link itself, so let the filesystem traverse (and
+  // follow) the whole path too: an error only that raises (`ELOOP` on a
   // `nosymfollow` mount, say) still fails closed.
   try {
     statSync(absolute);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      // The filesystem doesn't say where on the path it stopped, so it can't be
+      // placed inside the workspace.
+      throw new UncheckedPathError(null, causeOf(err));
+    }
   }
+  return real;
+}
+
+/**
+ * The walk itself. Given the real `workspace`, a failure keeps its position only
+ * while the walk has stood nowhere but the workspace or the folders above it: a
+ * path that passed through anywhere else can't tell which way it failed without
+ * saying something about the outside.
+ */
+function walkReal(absolute: string, workspace?: string): string {
   let root = rootOf(absolute);
   // The real folders walked so far below `root`; a `..` at the root stays there.
   let walked: string[] = [];
   // The components still to walk, the next one last.
   const pending = componentsOf(absolute).reverse();
   let hops = 0;
+  let hasStrayed = false;
   for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
     const real = join(root, ...walked);
-    if (name === '..') {
-      // Stepping back out of a folder still needs search permission on it.
-      accessSync(real, constants.X_OK);
-      walked.pop();
-      continue;
+    if (workspace !== undefined && !isAtOrBelow(real, workspace) && !isAtOrBelow(workspace, real)) {
+      hasStrayed = true;
     }
-    const next = join(real, name);
-    let stats: ReturnType<typeof lstatSync>;
+    const at = hasStrayed ? null : real;
     try {
-      stats = lstatSync(next);
+      if (name === '..') {
+        // Stepping back out of a folder still needs search permission on it.
+        accessSync(real, constants.X_OK);
+        walked.pop();
+        continue;
+      }
+      const next = join(real, name);
+      let stats: ReturnType<typeof lstatSync>;
+      try {
+        stats = lstatSync(next);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        if (pending.includes('..')) {
+          throw new UncheckedPathError(
+            at,
+            "a link on the way steps back out of a folder that doesn't exist",
+          );
+        }
+        return join(next, ...pending.reverse());
+      }
+      if (stats.isSymbolicLink()) {
+        if (++hops > MAX_SYMLINK_HOPS) {
+          throw new UncheckedPathError(at, TOO_MANY_LINKS);
+        }
+        const bytes = readlinkSync(next, { encoding: 'buffer' });
+        const target = bytes.toString('utf8');
+        // A target that isn't UTF-8 would be checked under a lossy name, not the
+        // one the filesystem follows.
+        if (!Buffer.from(target, 'utf8').equals(bytes)) {
+          throw new UncheckedPathError(at, "a link on the way has a target that isn't valid UTF-8");
+        }
+        const parts = componentsOf(target);
+        // Windows may collapse `sub\..` in a link target before it follows `sub`,
+        // where POSIX follows `sub` first. Either way a leading `..` steps out of
+        // the link's own folder, so only a `..` after a name is refused there.
+        if (
+          sep === '\\' &&
+          parts.some((part, i) => part === '..' && i > 0 && parts[i - 1] !== '..')
+        ) {
+          throw new UncheckedPathError(
+            at,
+            'a link on the way has a `..` that Windows may resolve differently',
+          );
+        }
+        if (isAbsolute(target)) {
+          const targetRoot = rootOf(target);
+          // A lone separator: on Windows a `\folder` target stays on the volume the
+          // link is on, the one being walked.
+          if (targetRoot.length > 1) root = targetRoot;
+          walked = [];
+        }
+        pending.push(...parts.reverse());
+        continue;
+      }
+      if (!stats.isDirectory() && pending.length > 0) {
+        // The filesystem can't go on past a file, `..` included (ENOTDIR).
+        throw new UncheckedPathError(at, PAST_A_FILE);
+      }
+      walked.push(name);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-      if (pending.includes('..')) {
-        throw new Error(`"${p}" steps back out of a folder that does not exist.`);
-      }
-      return join(next, ...pending.reverse());
+      throw err instanceof UncheckedPathError ? err : new UncheckedPathError(at, causeOf(err));
     }
-    if (stats.isSymbolicLink()) {
-      if (++hops > MAX_SYMLINK_HOPS) {
-        throw new Error(`Too many symlink hops resolving "${p}".`);
-      }
-      const bytes = readlinkSync(next, { encoding: 'buffer' });
-      const target = bytes.toString('utf8');
-      // A target that isn't UTF-8 would be checked under a lossy name, not the
-      // one the filesystem follows.
-      if (!Buffer.from(target, 'utf8').equals(bytes)) {
-        throw new Error(`"${next}" links to a target that isn't valid UTF-8.`);
-      }
-      const parts = componentsOf(target);
-      // Windows may collapse `sub\..` in a link target before it follows `sub`,
-      // where POSIX follows `sub` first. Either way a leading `..` steps out of
-      // the link's own folder, so only a `..` after a name is refused there.
-      if (
-        sep === '\\' &&
-        parts.some((part, i) => part === '..' && i > 0 && parts[i - 1] !== '..')
-      ) {
-        throw new Error(
-          `"${next}" links to "${target}", whose \`..\` Windows may resolve differently.`,
-        );
-      }
-      if (isAbsolute(target)) {
-        const targetRoot = rootOf(target);
-        // A lone separator: on Windows a `\folder` target stays on the volume the
-        // link is on, the one being walked.
-        if (targetRoot.length > 1) root = targetRoot;
-        walked = [];
-      }
-      pending.push(...parts.reverse());
-      continue;
-    }
-    if (!stats.isDirectory() && pending.length > 0) {
-      // The filesystem can't go on past a file, `..` included (ENOTDIR).
-      throw new Error(`"${p}" goes on past "${next}", which isn't a folder.`);
-    }
-    walked.push(name);
   }
   return join(root, ...walked);
 }
@@ -169,7 +242,9 @@ function canonicalizeForCheck(p: string): string {
  * takes a `..` in a link target only after following the folders before it, as
  * the filesystem does (a symlinked workspace root, e.g. macOS `/var` ->
  * `/private/var`, is collapsed too so legit paths aren't falsely rejected). If a path can't be fully canonicalized
- * (permission error, symlink loop) it fails closed. The lexical resolved path is
+ * (permission error, symlink loop) it fails closed, with `reason: 'unchecked'`
+ * and the cause when the walk stood in the workspace, and as `'outside'` (saying
+ * nothing more) when it didn't. The lexical resolved path is
  * returned, so an in-workspace symlink to an in-workspace target still works.
  *
  * Residual: an open-time TOCTOU race (the path is re-followed when FFmpeg opens
@@ -179,14 +254,22 @@ export function resolveInWorkspace(path: string): string {
   const workspace = getWorkspace();
   const resolved = isAbsolute(path) ? resolve(path) : resolve(workspace, path);
   let realWorkspace: string;
-  let realResolved: string;
   try {
     realWorkspace = canonicalizeForCheck(workspace);
-    realResolved = canonicalizeForCheck(resolved);
-  } catch {
+  } catch (err) {
+    // The workspace itself can't be checked, so nothing in it can be.
+    throw new WorkspaceBoundaryError(path, workspace, causeOfUnchecked(err));
+  }
+  let realResolved: string;
+  try {
+    realResolved = canonicalizeForCheck(resolved, realWorkspace);
+  } catch (err) {
     // Couldn't canonicalize (EACCES / symlink loop / …) — don't decide on a
-    // partially-resolved path; refuse.
-    throw new WorkspaceBoundaryError(path, workspace);
+    // partially-resolved path; refuse. Say why only when the walk stood in the
+    // workspace, so a refusal reveals nothing about a path outside it.
+    const isInside =
+      err instanceof UncheckedPathError && err.at !== null && isAtOrBelow(realWorkspace, err.at);
+    throw new WorkspaceBoundaryError(path, workspace, isInside ? causeOfUnchecked(err) : undefined);
   }
   const rel = relative(realWorkspace, realResolved);
   // Outside the tree if the relative path is empty (the workspace dir itself),
@@ -195,6 +278,16 @@ export function resolveInWorkspace(path: string): string {
     throw new WorkspaceBoundaryError(path, workspace);
   }
   return resolved;
+}
+
+function causeOfUnchecked(err: unknown): string {
+  return err instanceof UncheckedPathError ? err.message : 'an unexpected error';
+}
+
+/** Whether `p` is `dir` itself or inside it. */
+function isAtOrBelow(dir: string, p: string): boolean {
+  const rel = relative(dir, p);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 export function newOutputPath(prefix: string, ext: string): string {

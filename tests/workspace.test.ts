@@ -349,3 +349,145 @@ describe('resolveInWorkspace resolves `..` in a link target the way the filesyst
     }
   });
 });
+
+describe('resolveInWorkspace says why a path inside it could not be checked', () => {
+  // Root can search any folder, and Windows has no search bit.
+  const canLock = process.platform !== 'win32' && process.getuid?.() !== 0;
+  let outside: string;
+
+  beforeEach(async () => {
+    outside = await mkdtemp(join(tmpdir(), 'mmc-outside-'));
+  });
+
+  afterEach(async () => {
+    await chmod(join(workspace, 'locked'), 0o700).catch(() => {});
+    await chmod(join(outside, 'locked'), 0o700).catch(() => {});
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  function refusalOf(path: string): WorkspaceBoundaryError {
+    try {
+      resolveInWorkspace(path);
+    } catch (err) {
+      if (err instanceof WorkspaceBoundaryError) return err;
+      throw err;
+    }
+    throw new Error(`"${path}" was not refused.`);
+  }
+
+  function expectUnchecked(path: string, cause: string): void {
+    const err = refusalOf(path);
+    expect(err.reason).toBe('unchecked');
+    expect(err.detail).toContain(cause);
+    expect(err.message).toContain("couldn't be checked");
+    expect(err.message).toContain(cause);
+    expect(err.message).not.toContain('outside the workspace');
+  }
+
+  function expectOutside(path: string): void {
+    const err = refusalOf(path);
+    expect(err.reason).toBe('outside');
+    expect(err.detail).toBeUndefined();
+    expect(err.message).toContain('it is outside the workspace');
+  }
+
+  it.runIf(canLock)('a file under a folder it may not search', async () => {
+    await mkdir(join(workspace, 'locked'));
+    await writeFile(join(workspace, 'locked', 'clip.mp4'), 'inside');
+    await chmod(join(workspace, 'locked'), 0o600);
+    expectUnchecked('locked/clip.mp4', 'permission denied');
+  });
+
+  it.runIf(canLock)('a link whose `..` steps out of a folder it may not search', async () => {
+    await mkdir(join(workspace, 'locked'));
+    await symlink('locked/../clip.mp4', join(workspace, 'l'));
+    await chmod(join(workspace, 'locked'), 0o600);
+    expectUnchecked('l', 'permission denied');
+  });
+
+  it('a link loop', async () => {
+    await symlink('b', join(workspace, 'a'));
+    await symlink('a', join(workspace, 'b'));
+    expectUnchecked('a', 'too many links');
+  });
+
+  it('a chain of more links than the filesystem follows', async () => {
+    await writeFile(join(workspace, 'clip.mp4'), 'inside');
+    await symlink('clip.mp4', join(workspace, 'l0'));
+    for (let i = 1; i <= 41; i++) await symlink(`l${i - 1}`, join(workspace, `l${i}`));
+    expectUnchecked('l41', 'too many links');
+  });
+
+  it('a path that goes on past a file', async () => {
+    await writeFile(join(workspace, 'f'), 'a file');
+    expectUnchecked('f/clip.mp4', 'past a file');
+  });
+
+  it('a link whose `..` steps out of a folder that does not exist', async () => {
+    await symlink('missing/../clip.mp4', join(workspace, 'l'));
+    // Windows refuses a `..` after a name in a link target before looking it up.
+    expectUnchecked('l', process.platform === 'win32' ? 'Windows' : "doesn't exist");
+  });
+
+  it.skipIf(process.platform === 'win32')('a link target that is not valid UTF-8', async () => {
+    await symlink(Buffer.from([0x61, 0xff]), join(workspace, 'l'));
+    expectUnchecked('l', 'UTF-8');
+  });
+
+  it('still says "outside" for both escapes through a linked-out folder', async () => {
+    await mkdir(join(outside, 'a', 'b'), { recursive: true });
+    await symlink(join(outside, 'a', 'b'), join(workspace, 'sub'));
+    await symlink('sub/../x', join(workspace, 'out.mp4'));
+    // Windows refuses this `..` after a name in the workspace, before following it.
+    if (process.platform === 'win32') expectUnchecked('out.mp4', 'Windows');
+    else expectOutside('out.mp4');
+    await mkdir(join(outside, 'd'));
+    await symlink(join(outside, 'd'), join(workspace, 'd'));
+    await symlink('../x', join(outside, 'd', 'l'));
+    expectOutside('d/l');
+  });
+
+  it('says only "outside" for an outside path that could not be checked, so it reveals nothing', async () => {
+    await writeFile(join(outside, 'f'), 'a file');
+    expectOutside(join(outside, 'f', 'clip.mp4'));
+    await symlink('loop', join(outside, 'loop'));
+    expectOutside(join(outside, 'loop'));
+    expectOutside(join(outside, 'missing', 'clip.mp4'));
+  });
+
+  it('says only "outside" for a link chain that leaves the workspace and comes back', async () => {
+    // A loop through an outside link: whether it fails here or there would say
+    // something about the outside link.
+    await symlink(join(workspace, 'l'), join(outside, 'back'));
+    await symlink(join(outside, 'back'), join(workspace, 'l'));
+    expectOutside('l');
+  });
+
+  it.runIf(canLock)(
+    'says only "outside" for a locked workspace folder reached through an outside link',
+    async () => {
+      await mkdir(join(workspace, 'locked'));
+      await symlink(join(workspace, 'locked'), join(outside, 'back'));
+      await symlink(join(outside, 'back', 'clip.mp4'), join(workspace, 'l'));
+      await chmod(join(workspace, 'locked'), 0o600);
+      expectOutside('l');
+    },
+  );
+
+  it('says only "outside" when a workspace link fails outside it', async () => {
+    await writeFile(join(outside, 'f'), 'a file');
+    await symlink(join(outside, 'f', 'clip.mp4'), join(workspace, 'l'));
+    expectOutside('l');
+  });
+
+  it.runIf(canLock)(
+    'says only "outside" for a path under an outside folder it may not search',
+    async () => {
+      await mkdir(join(outside, 'locked'));
+      await chmod(join(outside, 'locked'), 0o600);
+      expectOutside(join(outside, 'locked', 'clip.mp4'));
+      await symlink(join(outside, 'locked', 'clip.mp4'), join(workspace, 'l'));
+      expectOutside('l');
+    },
+  );
+});
