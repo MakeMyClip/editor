@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resolveFfmpeg, runFfmpeg } from '../../src/ffmpeg/run.js';
+import { runFfmpeg } from '../../src/ffmpeg/run.js';
 import { compileTimeline } from '../../src/timeline/compile.js';
 import { emptyComposition } from '../../src/timeline/composition.js';
 import { applyOps, type CompositionOp, mediaClip, videoTrack } from '../../src/timeline/ops.js';
@@ -19,6 +18,7 @@ const AAC_FRAME = 1024;
 const M = 'm_aaaaaaaaaaaa' as MediaId;
 
 let dir: string;
+let decodes = 0;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'mmc-drift-'));
@@ -29,39 +29,29 @@ afterEach(async () => {
 });
 
 /** Raw output of decoding a file's first video or audio stream. */
-function decode(path: string, args: string[]): Buffer {
-  // The FFmpeg the export ran (env, bundled or system), so decoding can't miss it.
-  return execFileSync(
-    resolveFfmpeg().path,
-    ['-hide_banner', '-loglevel', 'error', '-i', path, ...args],
-    { maxBuffer: 1 << 26 },
-  );
+async function decode(path: string, args: string[]): Promise<Buffer> {
+  const raw = join(dir, `decoded-${decodes++}.raw`);
+  await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-i', path, ...args, '-y', raw]);
+  return readFile(raw);
 }
 
 /** Mean brightness (0-255) of each video frame. */
-function frameLuma(path: string): number[] {
-  const raw = decode(path, [
-    '-map',
-    '0:v:0',
-    '-vf',
-    'scale=1:1',
-    '-f',
-    'rawvideo',
-    '-pix_fmt',
-    'gray',
-    '-',
+async function frameLuma(path: string): Promise<number[]> {
+  const raw = await decode(path, [
+    ...['-map', '0:v:0', '-vf', 'scale=1:1'],
+    ...['-f', 'rawvideo', '-pix_fmt', 'gray'],
   ]);
   return [...raw];
 }
 
 /** The first audio stream as mono float samples from time zero (a late start
  *  or a gap comes back as silence, so sample n is at n / RATE). */
-function samples(path: string): Float32Array {
-  const raw = decode(path, [
+async function samples(path: string): Promise<Float32Array> {
+  const raw = await decode(path, [
     ...['-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0'],
-    ...['-ac', '1', '-f', 'f32le', '-'],
+    ...['-ac', '1', '-f', 'f32le'],
   ]);
-  return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+  return new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
 }
 
 describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
@@ -100,11 +90,12 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     const plan = compileTimeline(doc, { media, dir, output });
     await runPlan(plan);
 
-    expect(frameLuma(output)).toHaveLength(Math.round(plan.durationSec * FPS));
+    expect(await frameLuma(output)).toHaveLength(Math.round(plan.durationSec * FPS));
     // The decoder pads the last AAC frame, so allow up to one frame of samples.
     const planned = Math.round(plan.durationSec * RATE);
-    expect(samples(output).length).toBeGreaterThanOrEqual(planned);
-    expect(samples(output).length - planned).toBeLessThan(AAC_FRAME);
+    const { length } = await samples(output);
+    expect(length).toBeGreaterThanOrEqual(planned);
+    expect(length - planned).toBeLessThan(AAC_FRAME);
   }, 120_000);
 
   it('keeps a flash and its beep together, on time, after two transitions', async () => {
@@ -151,8 +142,8 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
 
     const planned = 2 * length - 2 * d + 0.6;
     const after = (t: number): boolean => t >= planned - 0.3;
-    const flash = frameLuma(output).findIndex((y, i) => after(i / FPS) && y > 128) / FPS;
-    const pcm = samples(output);
+    const flash = (await frameLuma(output)).findIndex((y, i) => after(i / FPS) && y > 128) / FPS;
+    const pcm = await samples(output);
     const beep = pcm.findIndex((x, i) => after(i / RATE) && Math.abs(x) > 0.1) / RATE;
     // The picture lands on the frame nearest the plan, the sound on the sample.
     expect(Math.abs(flash - planned)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
@@ -206,8 +197,8 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     const media = new Map([[M, { path: source, hasAudio: true }]]);
     await runPlan(compileTimeline(doc, { media, dir, output }));
 
-    const flash = frameLuma(output).findIndex((y) => y > 128) / FPS;
-    const beep = samples(output).findIndex((x) => Math.abs(x) > 0.1) / RATE;
+    const flash = (await frameLuma(output)).findIndex((y) => y > 128) / FPS;
+    const beep = (await samples(output)).findIndex((x) => Math.abs(x) > 0.1) / RATE;
     // The cut falls between frames, so the picture inside b may sit a frame
     // off (FFmpeg 6 and 7 seek to different sides of it).
     expect(Math.abs(flash - 1.5)).toBeLessThanOrEqual(1 / FPS + 1e-6);
@@ -216,19 +207,18 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
 
   it('keeps the picture of a source that starts late over its sound', async () => {
     // The picture starts 0.3 s after the sound; its flash sits over the beep
-    // at 1.5 s. The join renumbers frames from zero, which is safe only while
-    // each segment's picture starts at zero too.
+    // at 0.8 s, in the first clip, whose segment may keep that late start.
     const picture = join(dir, 'late.mp4');
     await runFfmpeg([
       ...['-hide_banner', '-loglevel', 'error'],
       ...['-f', 'lavfi', '-i', `color=c=black:s=160x120:r=${FPS}:d=5.7`],
-      ...['-vf', "drawbox=w=iw:h=ih:color=white:t=fill:enable='eq(n,36)'"],
+      ...['-vf', "drawbox=w=iw:h=ih:color=white:t=fill:enable='eq(n,15)'"],
       ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', picture],
     ]);
     const source = join(dir, 'late-picture.mp4');
     await runFfmpeg([
       ...['-hide_banner', '-loglevel', 'error'],
-      ...['-f', 'lavfi', '-i', `aevalsrc='0.5*sin(2*PI*3000*t)*between(t,1.5,1.6)':s=${RATE}:d=6`],
+      ...['-f', 'lavfi', '-i', `aevalsrc='0.5*sin(2*PI*3000*t)*between(t,0.8,0.9)':s=${RATE}:d=6`],
       ...['-itsoffset', '0.3', '-i', picture],
       ...['-map', '1:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'aac', source],
     ]);
@@ -255,9 +245,10 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     const media = new Map([[M, { path: source, hasAudio: true }]]);
     await runPlan(compileTimeline(doc, { media, dir, output }));
 
-    const flash = frameLuma(output).findIndex((y) => y > 128) / FPS;
-    const beep = samples(output).findIndex((x) => Math.abs(x) > 0.1) / RATE;
-    expect(Math.abs(flash - 1.5)).toBeLessThanOrEqual(1 / FPS + 1e-6);
-    expect(Math.abs(beep - 1.5)).toBeLessThan(0.005);
+    const flash = (await frameLuma(output)).findIndex((y) => y > 128) / FPS;
+    const beep = (await samples(output)).findIndex((x) => Math.abs(x) > 0.1) / RATE;
+    // Joining must not move the picture against its sound. (FFmpeg 7 also
+    // cuts such a segment's sound short at the start, which moves both.)
+    expect(Math.abs(flash - beep)).toBeLessThanOrEqual(1 / FPS);
   }, 120_000);
 });

@@ -1005,10 +1005,11 @@ function buildFoldArgs(
 ): string[] {
   const frame = (sec: number): number => Math.round(sec * fps);
   const sample = (sec: number): number => Math.round(sec * SAMPLE_RATE);
+  // A picture that starts late (FFmpeg 7 keeps a source's late video start in
+  // the segment) holds its first frame from zero first, so that frames count
+  // time; the same goes for the sound, whose late start or gap becomes silence.
   const picture = (input: number, frames: number): string =>
-    `[${input}:v]tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
-  // A late start or a gap in the sound becomes silence first, so that samples
-  // count time.
+    `[${input}:v]fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
   const sound = (input: number, samples: number): string =>
     `[${input}:a]aresample=async=1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
   const { aEnd, bStart, bEnd } = span;
@@ -1035,7 +1036,7 @@ function buildFoldArgs(
       sound(0, aSamples),
       picture(1, bFrames),
       sound(1, bSamples),
-      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps},trim=end_frame=${end}[v]`,
+      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps},trim=end_frame=${Math.max(1, end)}[v]`,
       overlap > 0 ? `[a0][a1]acrossfade=ns=${overlap}[a]` : soundCut,
     ];
   } else {

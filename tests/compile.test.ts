@@ -236,7 +236,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
       .filter((s) => s.label.startsWith('fold:'))
       .map((s) => s.args[s.args.indexOf('-filter_complex') + 1]);
     const side = (input: number, frames: number, samples: number): string =>
-      `[${input}:v]tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}];` +
+      `[${input}:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}];` +
       `[${input}:a]aresample=async=1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
     const join =
       '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]';
@@ -291,7 +291,9 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const fold = plan.steps.at(-1)?.args ?? [];
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
     expect(fc).not.toContain('[0:v]');
-    expect(fc).toContain('[1:v]tpad=stop_mode=clone:stop=30,trim=end_frame=30[v1]');
+    expect(fc).toContain(
+      '[1:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[v1]',
+    );
     expect(fc).toContain('[v1]setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
   });
 
@@ -354,6 +356,28 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
     expect(fc).toContain('trim=end_frame=16[v1]');
     expect(fc).toContain('xfade=transition=fade:duration=0.51:offset=0.5,trim=end_frame=30[v]');
+  });
+
+  it('keeps a frame of a blend whose timeline ends before the first frame', () => {
+    // At 1 fps two 0.2 s clips with a 0.1 s fade end at 0.3 s, frame 0.
+    const clip = (id: string, startSec: number) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M1, sourceOutSec: 0.2, startSec }),
+    });
+    const comp = applyOps(emptyComposition({ fps: 1 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      clip('a', 0),
+      clip('b', 0.2),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 0.1 },
+      },
+    ]);
+    const fold = compileTimeline(comp, ctx()).steps.at(-1)?.args ?? [];
+    const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain(',trim=end_frame=1[v]');
   });
 
   it('cuts the sound where a blend is too short to share a sample', () => {
