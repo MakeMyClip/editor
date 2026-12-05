@@ -366,7 +366,8 @@ export function App() {
                 onClose={() => setSelectedClipId(null)}
               />
             ) : (
-              <DetailPane entry={selectedEntry} />
+              // Keyed by op, so a refused file is asked about again on reselect.
+              <DetailPane key={selectedEntry?.id} entry={selectedEntry} />
             )}
           </div>
         </div>

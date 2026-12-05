@@ -275,6 +275,21 @@ body,
   text-align: center;
 }
 
+.detail .outside-workspace strong {
+  display: block;
+  color: var(--text);
+  margin-bottom: 0.4rem;
+}
+
+.detail .outside-workspace p {
+  margin: 0;
+}
+
+.detail .outside-workspace code {
+  font-family: var(--mono);
+  word-break: break-all;
+}
+
 .detail pre.args {
   margin-top: 1rem;
   padding: 0.75rem;
@@ -771,6 +786,14 @@ body,
   object-fit: cover;
   display: block;
   pointer-events: none;
+}
+
+.timeline-card-thumb-none {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.62rem;
+  color: var(--text-3);
 }
 
 .timeline-card-label {
