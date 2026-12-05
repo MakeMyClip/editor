@@ -593,6 +593,23 @@ describe('interchange — refusals', () => {
     );
   });
 
+  it('refuses a split edit, for both editors', () => {
+    const split = doc([
+      {
+        id: 'v0',
+        clips: [
+          media('a', 0, 0, 3),
+          {
+            ...mediaClip({ id: 'b', mediaId: B, startSec: 3, sourceInSec: 2, sourceOutSec: 5 }),
+            pictureOffsetSec: -1,
+          },
+        ],
+      },
+    ]);
+    refuse(split, /"b" is a split edit .*Export an mp4/);
+    expect(() => exportAs('xmeml', split, MEDIA)).toThrow(/split edit/);
+  });
+
   it('refuses a fade in and out that overlap', () => {
     refuse(
       doc([
