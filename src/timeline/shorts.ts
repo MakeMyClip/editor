@@ -1,11 +1,11 @@
 import {
+  captionFonts,
   captionFrameMs,
   captionWidthBudget,
   DEFAULT_CAPTION_TRACK,
   DEFAULT_CAPTION_WORDS,
   defaultCaptionStyle,
   fitCaptionStyle,
-  glyphWidthsFor,
   groupCaptions,
   midSentence,
 } from './captions.js';
@@ -283,6 +283,7 @@ export async function planShort(
     const built = applyOps(target, ops);
     const style = defaultCaptionStyle(built);
     const maxWidth = captionWidthBudget(built, style);
+    const widthsFor = captionFonts();
     const cues = placed.flatMap(({ piece, clip }) => {
       const words = piece.asked.flatMap((r) =>
         wordsInside(piece.transcript.words.slice(r.fromIndex, r.toIndex + 1), r.start, r.end),
@@ -292,7 +293,7 @@ export async function planShort(
         clipEndSec(clip),
         request.maxWords ?? DEFAULT_CAPTION_WORDS,
         maxWidth,
-        glyphWidthsFor,
+        widthsFor,
         captionFrameMs(built.fps),
       );
     });
@@ -307,7 +308,7 @@ export async function planShort(
             text: cue.text,
             startSec: cue.startSec,
             durationSec: roundMs(cue.endSec - cue.startSec),
-            style: fitCaptionStyle(cue.text, style, built, glyphWidthsFor(cue.text) ?? undefined),
+            style: fitCaptionStyle(cue.text, style, built, widthsFor(cue.text) ?? undefined),
           }),
         });
       }
