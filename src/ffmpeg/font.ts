@@ -119,25 +119,80 @@ export interface FontOptions extends FontChoice {
  * readable. Throws `MissingFontError` when no font has the glyphs of other text.
  */
 export function fontFileFor(text: string, opts: FontOptions = {}): string | undefined {
-  const latin = usesDefaultFont(text);
+  const file = fontPicker(opts)(text);
+  if (file !== null) return file;
+  const candidates = fontCandidates(opts);
+  const missing = [...new Set(text)]
+    .map((ch) => ch.codePointAt(0) ?? 0)
+    .filter((cp) => isDrawn(cp) && !candidates.some((p) => coverageOf(p)?.(cp)));
+  throw new MissingFontError(String.fromCodePoint(...missing.slice(0, 12)));
+}
+
+/**
+ * `fontFileFor` for many texts in one style, such as every line a caption
+ * plan measures: the fonts to try are found once, each one's character map
+ * is read at most once, on first need, and the first font with each
+ * character is remembered. Null where `fontFileFor` throws `MissingFontError`.
+ * A font installed or changed while the picker is in use isn't seen, so make
+ * one per plan.
+ */
+export function fontPicker(opts: FontOptions = {}): (text: string) => string | undefined | null {
   const weight = opts.weight ?? REGULAR_WEIGHT;
   const isStyled = opts.family !== undefined || weight >= BOLD_WEIGHT;
-  if (latin && !opts.always && !isStyled) return undefined;
+  let candidates: string[] | undefined;
+  const maps: (Coverage | null)[] = [];
+  const mapOf = (paths: string[], i: number): Coverage | null => {
+    while (maps.length <= i) maps.push(coverageOf(paths[maps.length] as string));
+    return maps[i] ?? null;
+  };
+  // The index of the first font with each character (the count of fonts
+  // when none has it), or -1 for a character no font needs.
+  const firstFonts = new Map<number, number>();
+  const firstFontOf = (paths: string[], cp: number): number => {
+    let i = firstFonts.get(cp);
+    if (i === undefined) {
+      i = 0;
+      if (!isDrawn(cp)) i = -1;
+      else while (i < paths.length && !mapOf(paths, i)?.(cp)) i++;
+      firstFonts.set(cp, i);
+    }
+    return i;
+  };
+  return (text) => {
+    const latin = usesDefaultFont(text);
+    if (latin && !opts.always && !isStyled) return undefined;
+    candidates ??= fontCandidates(opts);
+    const paths = candidates;
+    // No font before the latest first font of any character has them all;
+    // when every character first appears in that one, it is the answer.
+    let from = -1;
+    let isSplit = false;
+    for (const ch of text) {
+      const first = firstFontOf(paths, ch.codePointAt(0) ?? 0);
+      if (first < 0 || first === from) continue;
+      if (from >= 0) isSplit = true;
+      from = Math.max(from, first);
+    }
+    let found = Math.max(from, 0);
+    if (isSplit) {
+      const needed = [...text].map((ch) => ch.codePointAt(0) ?? 0).filter(isDrawn);
+      while (found < paths.length && !needed.every((cp) => mapOf(paths, found)?.(cp))) found++;
+    } else if (from < 0) {
+      while (found < paths.length && !mapOf(paths, found)) found++;
+    }
+    if (found < paths.length) return paths[found];
+    return latin ? undefined : null;
+  };
+}
+
+/** The fonts tried in order: the family's file, then the fallbacks. */
+function fontCandidates(opts: FontOptions): string[] {
+  const weight = opts.weight ?? REGULAR_WEIGHT;
   const requested = opts.family ? familyFontFile(opts.family, weight, opts.fontDirs) : undefined;
-  const candidates = [
+  return [
     ...(requested ? [requested] : []),
     ...(opts.candidates ?? [...heavyFallbacks(weight), ...fallbackFontCandidates()]),
   ];
-  const needed = [...new Set(text)]
-    .map((ch) => ch.codePointAt(0) ?? 0)
-    .filter((cp) => cp > 0x20 && !isInvisible(cp));
-  for (const path of candidates) {
-    const covers = coverageOf(path);
-    if (covers && needed.every(covers)) return path;
-  }
-  if (latin) return undefined;
-  const missing = needed.filter((cp) => !candidates.some((p) => coverageOf(p)?.(cp)));
-  throw new MissingFontError(String.fromCodePoint(...missing.slice(0, 12)));
 }
 
 /**
@@ -155,16 +210,12 @@ export function fontFamilyNotes(
   if (!family) return [];
   const weight = face.weight ?? REGULAR_WEIGHT;
   const familyFile = familyFontFile(family, weight, opts.fontDirs);
+  const pick = fontPicker({ ...opts, always: true, family, weight });
   const others = new Set<string>();
   for (const text of new Set(texts)) {
-    let file: string | undefined;
-    try {
-      file = fontFileFor(text, { ...opts, always: true, family, weight });
-    } catch (err) {
-      // Export refuses the text and names the missing glyphs itself.
-      if (err instanceof MissingFontError) continue;
-      throw err;
-    }
+    const file = pick(text);
+    // Export refuses the text and names the missing glyphs itself.
+    if (file === null) continue;
     if (file === undefined || file !== familyFile)
       others.add(file ? fontName(file) : "FFmpeg's default font");
   }
@@ -479,6 +530,11 @@ export function parseFamilyName(table: Buffer): string | null {
  *  nothing of their own, so no font needs them. */
 function isInvisible(cp: number): boolean {
   return /[\p{White_Space}\p{Cf}\p{Variation_Selector}]/u.test(String.fromCodePoint(cp));
+}
+
+/** Whether a font must have a glyph for the character. */
+function isDrawn(cp: number): boolean {
+  return cp > 0x20 && !isInvisible(cp);
 }
 
 type Coverage = (codePoint: number) => boolean;

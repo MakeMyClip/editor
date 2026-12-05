@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   fontFileFor,
+  fontPicker,
   glyphWidthsOf,
   MissingFontError,
   parseCmap,
@@ -300,6 +301,63 @@ describe('fontFileFor', () => {
       expect((err as MissingFontError).missing).toBe('あ');
       expect((err as Error).message).toMatch(/MAKEMYCLIP_FALLBACK_FONT/);
     }
+  });
+});
+
+describe('fontPicker', () => {
+  const candidates = () => [
+    join(dir, 'missing.ttf'),
+    paths.latin as string,
+    paths.cyrillic as string,
+    paths.cjk as string,
+  ];
+
+  it('picks what fontFileFor picks, with null where it throws', () => {
+    const texts = [
+      'PLAIN CAPTION',
+      'Café, “quoted” — fine',
+      'Жизнь',
+      'Жизнь A',
+      'A Жизнь',
+      'Жизнь 你好',
+      '你好 A Ж',
+      'Жизнь️',
+      'Жизнь あ',
+      'あ',
+      '   ',
+      '',
+    ];
+    const options = [{}, { always: true }, { weight: 700 }];
+    for (const opts of options) {
+      const pick = fontPicker({ ...opts, candidates: candidates() });
+      for (const text of [...texts, ...texts]) {
+        let expected: string | undefined | null;
+        try {
+          expected = fontFileFor(text, { ...opts, candidates: candidates() });
+        } catch (err) {
+          if (!(err instanceof MissingFontError)) throw err;
+          expected = null;
+        }
+        expect([opts, text, pick(text)]).toEqual([opts, text, expected]);
+      }
+    }
+  });
+
+  it('gives a line whose characters first appear in different fonts the first font with them all', () => {
+    const pick = fontPicker({ candidates: candidates() });
+    // A is in the Latin font, Ж only from the Cyrillic one, 你 only in the CJK one.
+    expect(pick('A Ж')).toBe(paths.cyrillic);
+    expect(pick('Ж 你')).toBe(paths.cjk);
+    expect(pick('A Ж あ')).toBeNull();
+  });
+
+  it('keeps its fonts for its lifetime, so a new picker sees a font installed since', async () => {
+    const later = join(dir, 'installed-for-picker.ttf');
+    const pick = fontPicker({ candidates: [later] });
+    expect(pick('あ')).toBeNull();
+    await writeFile(later, sfnt(3, 10, format12([[0x3040, 0x309f]])));
+    expect(pick('あ')).toBeNull();
+    expect(fontPicker({ candidates: [later] })('あ')).toBe(later);
   });
 });
 
