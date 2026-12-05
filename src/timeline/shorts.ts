@@ -3,11 +3,10 @@ import {
   DEFAULT_CAPTION_TRACK,
   DEFAULT_CAPTION_WORDS,
   defaultCaptionStyle,
-  endsSentence,
   fitCaptionStyle,
   glyphWidthsFor,
   groupCaptions,
-  PAUSE_SEC,
+  midSentence,
 } from './captions.js';
 import { speedFactor, videoLayers } from './compile.js';
 import {
@@ -457,12 +456,6 @@ function wordsInside<W extends { startSec: number; endSec: number }>(
           : Math.max(w.endSec, startSec + WORD_ORDER_SEC);
     return startSec === w.startSec && endSec === w.endSec ? w : { ...w, startSec, endSec };
   });
-}
-
-/** Whether two neighboring words belong to one sentence: no sentence end and
- *  no real pause between them. */
-function midSentence(a: { text: string; endSec: number }, b: { startSec: number }): boolean {
-  return !endsSentence(a.text) && b.startSec - a.endSec < PAUSE_SEC;
 }
 
 /**

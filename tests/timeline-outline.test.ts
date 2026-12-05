@@ -109,10 +109,11 @@ describe('timelineOutline', () => {
   );
 
   it('keeps word indices across silence-cut sub-clips, listing a split word once', async () => {
-    // Cuts at 1.0–1.1 (through "here.", 0.8–1.2) and 2.7–3.0 (before "long.", 2.8–3.2).
+    // Cuts at 0.9–1.0 (through "here.", 0.8–1.2, half of it on c2) and 2.7–3.0
+    // (before "long.", 2.8–3.2).
     const comp = timelineOf([
-      mediaClip({ id: 'c1', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
-      mediaClip({ id: 'c2', mediaId: M, sourceInSec: 1.1, sourceOutSec: 2.7, startSec: 1 }),
+      mediaClip({ id: 'c1', mediaId: M, sourceInSec: 0, sourceOutSec: 0.9, startSec: 0 }),
+      mediaClip({ id: 'c2', mediaId: M, sourceInSec: 1, sourceOutSec: 2.7, startSec: 0.9 }),
       mediaClip({ id: 'c3', mediaId: M, sourceInSec: 3, sourceOutSec: 4, startSec: 2.6 }),
     ]);
     const outline = await timelineOutline(comp, MEDIA, { transcribe: transcribeFrom(talk) });

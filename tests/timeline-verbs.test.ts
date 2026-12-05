@@ -195,6 +195,34 @@ describe('cut_words / remove_retakes', () => {
     expect(seenIds.at(-1)).toBe('t1');
   });
 
+  it("cut_words measures the clip's audio at an edge it moves, and passes warnings on", async () => {
+    const calls: [string, number][] = [];
+    const warnings: string[] = [];
+    const ops = await lowerVerb(
+      emptyComposition(),
+      { verb: 'cut_words', clipId: 'c1', fromIndex: 1, toIndex: 2, transcriptId: 't1' },
+      {
+        ...words(),
+        speechLevels: async (_comp, clipId, atSec) => {
+          calls.push([clipId, atSec]);
+          throw new Error('ffmpeg failed');
+        },
+        warn: (message) => warnings.push(message),
+      },
+    );
+    // "now go" is retaken right after, so only its end looks for a pause.
+    expect(calls).toEqual([['c1', 1.5]]);
+    expect(warnings).toEqual([
+      expect.stringMatching(/^Words 1\.\.2: its audio couldn't be measured/),
+    ]);
+    expect(ops[0]).toMatchObject({
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 0.5 },
+        { sourceInSec: 1.5, sourceOutSec: 3 },
+      ],
+    });
+  });
+
   it('cut_words refuses words outside the clip', async () => {
     const short: VerbContext = {
       ...ctx(),

@@ -353,6 +353,12 @@ export function endsSentence(text: string): boolean {
   return /[.!?。！？…]["')\]」』]?$/u.test(text);
 }
 
+/** Whether two neighboring words belong to one sentence: no sentence end and
+ *  no real pause between them. */
+export function midSentence(a: { text: string; endSec: number }, b: { startSec: number }): boolean {
+  return !endsSentence(a.text) && b.startSec - a.endSec < PAUSE_SEC;
+}
+
 const WIDE = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦\u{20000}-\u{3fffd}]/u;
 
 /** Width in Latin characters: East Asian characters are drawn about twice as wide. */

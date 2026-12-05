@@ -758,18 +758,25 @@ export async function runTimeline(args: string[]): Promise<void> {
       const ranges = isCutWords
         ? [{ fromIndex: num(from, 0), toIndex: num(to, 0) }]
         : findRetakes(clipWords(transcript, clip));
-      const op = planWordCut(comp, clip, transcript, ranges, { media });
+      const info = media.get(clip.mediaId);
+      const warnings: string[] = [];
+      const op = await planWordCut(comp, clip, transcript, ranges, {
+        media,
+        levels: async (atSec) => (info?.hasAudio ? measureSpeechLevels(info.path, atSec) : null),
+        warn: (message) => warnings.push(message),
+      });
+      const warned = warnings.length > 0 ? { warnings } : {};
       if (!op) {
         out({ clipId, applied: false, ranges, message: 'Nothing to cut in this clip.' });
         return;
       }
       if (flags['dry-run']) {
-        out({ clipId, applied: false, dryRun: true, ranges });
+        out({ clipId, applied: false, dryRun: true, ranges, ...warned });
         return;
       }
       // The transcript was read outside the write lock; reject if the doc moved since.
       const doc = await mutateComposition([op], { expectedBaseRev: comp.rev, timeline });
-      out({ clipId, applied: true, ranges, rev: doc.rev });
+      out({ clipId, applied: true, ranges, rev: doc.rev, ...warned });
       return;
     }
 
