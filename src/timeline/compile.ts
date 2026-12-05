@@ -271,11 +271,13 @@ export function pictureClips(clips: Clip[]): Clip[] {
     const tail = next?.kind === 'media' && abuts(clip, next) ? (next.pictureOffsetSec ?? 0) : 0;
     if (head === 0 && tail === 0) return clip;
     const { pictureOffsetSec: _own, ...rest } = clip;
+    // To the microsecond: a seek like 0.3 - 0.3 is 5.55e-17, which FFmpeg won't parse.
+    const time = (value: number): number => Math.round(value * 1e6) / 1e6;
     return {
       ...rest,
-      startSec: clip.startSec + head,
-      sourceInSec: clip.sourceInSec + head,
-      sourceOutSec: clip.sourceOutSec + tail,
+      startSec: time(clip.startSec + head),
+      sourceInSec: time(clip.sourceInSec + head),
+      sourceOutSec: time(clip.sourceOutSec + tail),
     };
   });
 }
@@ -896,7 +898,8 @@ function buildHardCutArgs(a: string, b: string, output: string): string[] {
  *  timeline with split edits): picture joined to picture, sound to sound.
  *  Joined separately, the streams no longer line up again at each cut, and every
  *  segment's AAC frame padding (up to 21 ms) would push the sound later at each
- *  join; so the part folded so far is first cut to its timeline lengths. */
+ *  join; so the part folded so far is first brought to its timeline lengths,
+ *  holding the last frame or adding silence where a source ran out early. */
 function buildSplitCutArgs(
   a: string,
   b: string,
@@ -911,7 +914,8 @@ function buildSplitCutArgs(
     '-i',
     b,
     '-filter_complex',
-    `[0:v]trim=end=${pictureSec}[v0];[0:a]apad=whole_dur=${soundSec},atrim=end=${soundSec}[a0];` +
+    `[0:v]tpad=stop_mode=clone:stop_duration=${pictureSec},trim=end=${pictureSec}[v0];` +
+      `[0:a]apad=whole_dur=${soundSec},atrim=end=${soundSec}[a0];` +
       '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
     '-map',
     '[v]',

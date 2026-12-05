@@ -1,14 +1,16 @@
 import { z } from 'zod';
-import { type MediaInfo, speedFactor } from './compile.js';
+import { type MediaInfo, pictureClips, speedFactor } from './compile.js';
 import {
   type Clip,
   type Composition,
+  clipDuration,
   clipEndSec,
+  findClip,
   MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   type Track,
 } from './composition.js';
-import type { CompositionOp } from './ops.js';
+import { applyOps, type CompositionOp } from './ops.js';
 import type { MediaId } from './schema.js';
 import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './transcript.js';
 
@@ -87,15 +89,30 @@ export async function planSplitEdit(
   request: SplitEditRequest,
   sources: SplitEditSources,
 ): Promise<SplitEditPlan> {
-  const { track, outgoing, incoming } = locateCut(comp, request.clipId);
   if (request.kind === 'none') {
-    return incoming.pictureOffsetSec === undefined
+    // No cut needed: this also clears a split edit left behind by a removed clip.
+    const clip = findClip(comp, request.clipId)?.clip;
+    if (!clip)
+      throw new SplitEditError(
+        `No clip "${request.clipId}" in the timeline. Run timeline_show to list clip ids.`,
+      );
+    return clip.kind !== 'media' || clip.pictureOffsetSec === undefined
       ? { ops: [], notes: [] }
       : {
-          ops: [{ op: 'setSplitEdit', clipId: incoming.id, pictureOffsetSec: null }],
-          notes: [`The cut into "${incoming.id}" is straight again.`],
+          ops: [{ op: 'setSplitEdit', clipId: clip.id, pictureOffsetSec: null }],
+          notes: [`The cut into "${clip.id}" is straight again.`],
         };
   }
+  const { offsetSec: asked } = request;
+  if (
+    asked !== undefined &&
+    !(Number.isFinite(asked) && asked > 0 && asked <= MAX_SPLIT_EDIT_SEC)
+  ) {
+    throw new SplitEditError(
+      `offsetSec must be more than 0 and at most ${sec(MAX_SPLIT_EDIT_SEC)}; got ${asked}.`,
+    );
+  }
+  const { track, outgoing, incoming } = locateCut(comp, request.clipId);
   const isL = request.kind === 'L';
   const soundCut = incoming.startSec;
   const frame = 1 / comp.fps;
@@ -133,7 +150,7 @@ export async function planSplitEdit(
   const ops: CompositionOp[] = [];
   let soundCutAt = soundCut;
   if (ripple > EPSILON) {
-    await refuseDroppedWords(comp, lender, isL, ripple, offset, handle, sources);
+    const isChecked = await refuseDroppedWords(comp, lender, isL, ripple, offset, handle, sources);
     if (isL) {
       ops.push({ op: 'setTrim', clipId: incoming.id, sourceInSec: incoming.sourceInSec + ripple });
     } else {
@@ -159,7 +176,10 @@ export async function planSplitEdit(
         `${sec(ripple)} of its own sound at the cut and the clips after it on track "${track.id}" moved up ${sec(ripple)}.` +
         (hasTextAfter(comp, track, soundCutAt)
           ? ' Text on other tracks did not move: make the captions again (caption_speech).'
-          : ''),
+          : '') +
+        (isChecked
+          ? ''
+          : ` "${lender.id}" has no transcript, so that sound wasn't checked for words: listen at ${sec(soundCutAt)}.`),
     );
   }
   ops.push({
@@ -167,6 +187,7 @@ export async function planSplitEdit(
     clipId: incoming.id,
     pictureOffsetSec: isL ? -offset : offset,
   });
+  refuseEmptyPicture(comp, track, ops, [outgoing.id, incoming.id], offset, request.kind);
   notes.unshift(
     isL
       ? `L-cut into "${incoming.id}": its picture comes in at ${sec(soundCutAt - offset)}, ${why}; ` +
@@ -293,7 +314,8 @@ function isPhraseBreak(prev: ClipWord, next: ClipWord): boolean {
   return PHRASE_END.test(prev.text.trim()) || next.startSec - prev.endSec >= PHRASE_GAP_SEC;
 }
 
-/** Refuse a ripple that would cut words out of the lending clip's sound. */
+/** Refuse a ripple that would cut words out of the lending clip's sound. False
+ *  when the clip has no transcript to check. */
 async function refuseDroppedWords(
   comp: Composition,
   lender: MediaClip,
@@ -302,23 +324,43 @@ async function refuseDroppedWords(
   offset: number,
   handle: number,
   sources: SplitEditSources,
-): Promise<void> {
+): Promise<boolean> {
   let words: ClipWord[];
   try {
     words = clipWords((await sources.transcript(comp, lender.id)).transcript, lender);
   } catch (err) {
-    if (err instanceof NoTranscriptError) return;
+    if (err instanceof NoTranscriptError) return false;
     throw err;
   }
   const from = isL ? lender.startSec : clipEndSec(lender) - ripple;
   const to = isL ? lender.startSec + ripple : clipEndSec(lender);
   const dropped = words.filter((w) => w.endSec > from + EPSILON && w.startSec < to - EPSILON);
-  if (dropped.length === 0) return;
+  if (dropped.length === 0) return true;
   throw new SplitEditError(
     `The ${isL ? 'L' : 'J'}-cut needs ${sec(offset)} of "${lender.id}"'s picture past its ${isL ? 'start' : 'end'}, ` +
       `but its source has only ${sec(handle)}, and taking the rest from its own sound would cut ` +
       `"${dropped.map((w) => w.text).join(' ')}". Pass a shorter offsetSec (at most ${sec(handle)}), ` +
       `or trim "${lender.id}" so its source has the picture.`,
+  );
+}
+
+/** Refuse a split edit that leaves either clip at the cut no picture of its own
+ *  (a short clip, or one whose other cut is a split edit too). */
+function refuseEmptyPicture(
+  comp: Composition,
+  track: Track,
+  ops: CompositionOp[],
+  clipIds: string[],
+  offset: number,
+  kind: SplitEditKind,
+): void {
+  const after = applyOps(comp, ops).tracks.find((t) => t.id === track.id) as Track;
+  const pictures = pictureClips([...after.clips].sort((a, b) => a.startSec - b.startSec));
+  const empty = pictures.find((p) => clipIds.includes(p.id) && clipDuration(p) <= EPSILON);
+  if (!empty) return;
+  throw new SplitEditError(
+    `The ${kind}-cut would leave "${empty.id}" no picture of its own. ` +
+      `Pass an offsetSec under ${sec(offset + clipDuration(empty))}.`,
   );
 }
 

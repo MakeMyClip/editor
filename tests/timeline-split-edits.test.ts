@@ -118,9 +118,11 @@ describe('compileTimeline — split edits', () => {
     // where it ends on the timeline first so encoder padding can't add up.
     const folds = plan.steps.filter((s) => s.label.startsWith('fold:'));
     expect(folds.map((fold) => filterOf(fold.args))).toEqual([
-      '[0:v]trim=end=8.5[v0];[0:a]apad=whole_dur=10,atrim=end=10[a0];' +
+      '[0:v]tpad=stop_mode=clone:stop_duration=8.5,trim=end=8.5[v0];' +
+        '[0:a]apad=whole_dur=10,atrim=end=10[a0];' +
         '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
-      '[0:v]trim=end=20[v0];[0:a]apad=whole_dur=20,atrim=end=20[a0];' +
+      '[0:v]tpad=stop_mode=clone:stop_duration=20,trim=end=20[v0];' +
+        '[0:a]apad=whole_dur=20,atrim=end=20[a0];' +
         '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
     ]);
     expect(plan.durationSec).toBe(25);
@@ -146,9 +148,7 @@ describe('compileTimeline — split edits', () => {
     expect(filterOf(c?.args ?? [])).toContain('atrim=duration=5[a]');
     // b's held picture runs 0.5 s past its sound when c is joined on.
     const lastFold = plan.steps.at(-1);
-    expect(filterOf(lastFold?.args ?? [])).toMatch(
-      /^\[0:v\]trim=end=20\.5\[v0\];.*atrim=end=20\[a0\]/,
-    );
+    expect(filterOf(lastFold?.args ?? [])).toMatch(/,trim=end=20\.5\[v0\];.*atrim=end=20\[a0\]/);
   });
 
   it('generates silence for a split clip whose source has no sound', () => {
@@ -189,6 +189,31 @@ describe('compileTimeline — split edits', () => {
     ]);
     const before = buildFrameAtPlan(doc, ctx({ output: '/ws/f.jpg' }), 8).steps[0];
     expect(before?.label).toBe('frame:a@8');
+  });
+
+  it('seeks to a whole microsecond when the L-cut reaches the source start', () => {
+    const doc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: A, sourceInSec: 10, sourceOutSec: 20, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'b',
+          mediaId: B,
+          sourceInSec: 0.1 + 0.2,
+          sourceOutSec: 5,
+          startSec: 10,
+        }),
+      },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -0.3 },
+    ]);
+    const [, b] = compileTimeline(doc, ctx()).steps;
+    expect(b?.args.slice(1, 4)).toEqual(['-ss', '0', '-i']);
   });
 
   it('refuses a split edit with no clip before it', () => {

@@ -158,6 +158,8 @@ describe('planSplitEdit — L-cut', () => {
     expect(result.notes[1]).toMatch(
       /"b" has only 0.5s of picture past its start, so it gives up 1.5s/,
     );
+    // B has no transcript: say the sound it gave up went unchecked.
+    expect(result.notes[1]).toContain(`"b" has no transcript, so that sound wasn't checked`);
   });
 
   it('refuses to take that picture when it would cut words from the clip', async () => {
@@ -230,6 +232,43 @@ describe('planSplitEdit — refusals and none', () => {
       },
     ]);
     await expect(plan({ clipId: 'b', kind: 'L' }, comp)).rejects.toThrow(/has a transition/);
+  });
+
+  it('refuses an offset that is not positive and finite', async () => {
+    for (const offsetSec of [-1, 0, Number.POSITIVE_INFINITY, 11]) {
+      await expect(plan({ clipId: 'b', kind: 'L', offsetSec })).rejects.toThrow(
+        /offsetSec must be more than 0 and at most 10s/,
+      );
+    }
+  });
+
+  it('refuses a split edit that leaves a clip no picture', async () => {
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'x', mediaId: A, sourceInSec: 0, sourceOutSec: 0.3, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'y', mediaId: A, sourceInSec: 20, sourceOutSec: 25, startSec: 0.3 }),
+      },
+    ]);
+    await expect(plan({ clipId: 'y', kind: 'L', offsetSec: 0.5 }, comp)).rejects.toThrow(
+      /would leave "x" no picture of its own\. Pass an offsetSec under 0\.3s/,
+    );
+  });
+
+  it('clears a split edit whose clip before it was removed', async () => {
+    const comp = applyOps(doc(), [
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -1 },
+      { op: 'removeClip', clipId: 'a' },
+    ]);
+    expect((await plan({ clipId: 'b', kind: 'none' }, comp)).ops).toEqual([
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: null },
+    ]);
   });
 
   it('makes a split cut straight again, and does nothing to a straight one', async () => {
