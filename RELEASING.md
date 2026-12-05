@@ -82,3 +82,15 @@ This bypasses the changelog and GitHub Release steps. Use only when automation i
 | `main` | `latest` | Stable releases |
 
 To add an alpha prerelease channel later, append `{ "name": "next", "prerelease": "alpha", "channel": "alpha" }` to the `branches` array in `.releaserc.json`. Commits merged to `next` will publish under the `alpha` dist-tag.
+
+### Issues fixed on `next`
+
+GitHub acts on `Closes #N` only once it reaches `main`, so a fix merged into `next` leaves its issue open until the release. After each push to `next`, the `Fixed on next` workflow (`scripts/fixed-on-next.ts`) labels each open issue `fixed on next` that the pushed commits or the PRs they merged close. Closing an issue removes the label, and each run on `next` also removes it from any closed issue that still has it. (The close-event job runs only from `main`, so until this workflow is on `main`, only the next push to `next` removes it.)
+
+In the release PR's description, list `Closes #N` for each labeled issue whose fix is still on `next` (drop any whose fix was reverted), so GitHub closes them when the release merges:
+
+```bash
+gh issue list --label "fixed on next" --limit 200 --json number --jq '.[] | "Closes #\(.number)"'
+```
+
+GitHub links at most 10 issues to one PR, so with more than 10 a description can't close them all. After the release merges, run the same list again and close what is still open by hand (`gh issue close <N> --comment "Released in v<version>."`).
