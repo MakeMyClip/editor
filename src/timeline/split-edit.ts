@@ -379,8 +379,8 @@ function ownPictureSec(track: Track, clipId: string, incomingId: string): number
   return picture ? clipDuration(picture) : 0;
 }
 
-/** Refuse a split edit that leaves either clip at the cut no picture of its own
- *  (a short clip, or one whose other cut is a split edit too). */
+/** Refuse a split edit that leaves either clip at the cut less than a frame of
+ *  its own picture, or too little for a transition into it. */
 function refuseEmptyPicture(
   comp: Composition,
   track: Track,
@@ -390,13 +390,27 @@ function refuseEmptyPicture(
   kind: SplitEditKind,
 ): void {
   const after = applyOps(comp, ops).tracks.find((t) => t.id === track.id) as Track;
-  const pictures = pictureClips([...after.clips].sort((a, b) => a.startSec - b.startSec));
-  const empty = pictures.find((p) => clipIds.includes(p.id) && clipDuration(p) <= EPSILON);
-  if (!empty) return;
-  throw new SplitEditError(
-    `The ${kind}-cut would leave "${empty.id}" no picture of its own. ` +
-      `Pass an offsetSec under ${sec(offset + clipDuration(empty))}.`,
-  );
+  const sorted = [...after.clips].sort((a, b) => a.startSec - b.startSec);
+  const pictures = pictureClips(sorted);
+  for (const id of clipIds) {
+    const i = sorted.findIndex((c) => c.id === id);
+    const length = clipDuration(pictures[i] as Clip);
+    if (length < 1 / comp.fps - EPSILON) {
+      throw new SplitEditError(
+        `The ${kind}-cut would leave "${id}" less than a frame of its own picture. ` +
+          `Pass an offsetSec under ${sec(offset + length)}.`,
+      );
+    }
+    // The export blends a transition inside the picture of the clip it leads into.
+    const into = after.transitions.find((t) => t.afterClipId === sorted[i - 1]?.id);
+    if (into && length <= into.durationSec + EPSILON) {
+      throw new SplitEditError(
+        `The ${kind}-cut would leave "${id}" ${sec(length)} of its own picture, no longer than the ` +
+          `${sec(into.durationSec)} transition into it. Pass an offsetSec under ${sec(offset + length - into.durationSec)}, ` +
+          'or shorten the transition.',
+      );
+    }
+  }
 }
 
 /** Whether text on a track other than `track` is still on screen after `atSec`. */

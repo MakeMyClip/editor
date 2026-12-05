@@ -301,6 +301,7 @@ function assertSplitEdits(
   clips: Clip[],
   transitionAfter: Map<string, unknown>,
   media: Map<MediaId, MediaInfo>,
+  fps: number,
 ): void {
   const pictures = pictureClips(clips);
   clips.forEach((clip, i) => {
@@ -333,10 +334,10 @@ function assertSplitEdits(
     }
     const prevPicture = pictures[i - 1] as Clip;
     const picture = pictures[i] as Clip;
-    const empty = [prevPicture, picture].find((p) => clipDuration(p) <= ABUT_EPSILON);
+    const empty = [prevPicture, picture].find((p) => clipDuration(p) < 1 / fps - ABUT_EPSILON);
     if (empty) {
       throw new CompileError(
-        `The split edits at "${empty.id}" leave it no picture: its picture would end before it starts. Shorten them.`,
+        `The split edits at "${empty.id}" leave it less than a frame of picture. Shorten them.`,
       );
     }
     if (picture.kind === 'media' && picture.sourceInSec < -ABUT_EPSILON) {
@@ -982,7 +983,12 @@ export function buildFrameAtPlan(
   // Fail the way export does on an unexportable doc, so the preview tells the
   // truth instead of silently picking one of several overlapping clips.
   assertAbutting(sorted);
-  assertSplitEdits(sorted, new Map(track.transitions.map((t) => [t.afterClipId, t])), ctx.media);
+  assertSplitEdits(
+    sorted,
+    new Map(track.transitions.map((t) => [t.afterClipId, t])),
+    ctx.media,
+    comp.fps,
+  );
   // Frames come from where each clip's picture plays, which a split edit moves.
   const clips = pictureClips(sorted);
   const index = clips.findIndex((c) => atSec >= c.startSec && atSec < clipEndSec(c));
@@ -1094,7 +1100,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
   const transitionAfter = new Map(track.transitions.map((t) => [t.afterClipId, t]));
 
   assertAbutting(clips);
-  assertSplitEdits(clips, transitionAfter, ctx.media);
+  assertSplitEdits(clips, transitionAfter, ctx.media, comp.fps);
   const pictures = pictureClips(clips);
   const hasSplitEdits = clips.some((c, i) => isMoved(c, pictures[i] as Clip));
 

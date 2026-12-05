@@ -259,7 +259,7 @@ describe('compileTimeline — split edits', () => {
       { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: 2 },
       { op: 'setSplitEdit', clipId: 'c', pictureOffsetSec: -9 },
     );
-    expect(() => compileTimeline(doc, ctx())).toThrow(/leave it no picture/);
+    expect(() => compileTimeline(doc, ctx())).toThrow(/leave it less than a frame of picture/);
   });
 });
 

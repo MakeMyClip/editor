@@ -225,6 +225,7 @@ export async function planShort(
     );
   }
   const joined = joinContinuous(pieces);
+  warnings.push(...splitEditWarnings(picture.clips, pieces));
 
   const ops: CompositionOp[] = target.tracks.map(
     (t): CompositionOp => ({ op: 'removeTrack', trackId: t.id }),
@@ -515,6 +516,20 @@ function withoutReplay(window: WordWindow, before: WordWindow | undefined): Word
     return window;
   }
   return { ...window, start: Math.min(before.end, window.speechStart) };
+}
+
+/** The source's split edits the short keeps both sides of: it plays them straight. */
+function splitEditWarnings(clips: readonly Clip[], pieces: Piece[]): string[] {
+  const used = new Set(pieces.map((p) => p.sourceClipId));
+  return clips.flatMap((clip) => {
+    if (clip.kind !== 'media' || !clip.pictureOffsetSec || !used.has(clip.id)) return [];
+    const before = clips.find((c) => Math.abs(clipEndSec(c) - clip.startSec) < 1e-4);
+    if (!before || !used.has(before.id)) return [];
+    const kind = clip.pictureOffsetSec < 0 ? 'L' : 'J';
+    return [
+      `The ${kind}-cut into "${clip.id}" on the source timeline plays as a straight cut in the short; make it again on the short (split_edit) to keep it.`,
+    ];
+  });
 }
 
 /**

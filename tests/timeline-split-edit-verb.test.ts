@@ -289,7 +289,28 @@ describe('planSplitEdit — refusals and none', () => {
       },
     ]);
     await expect(plan({ clipId: 'y', kind: 'L', offsetSec: 0.5 }, comp)).rejects.toThrow(
-      /would leave "x" no picture of its own\. Pass an offsetSec under 0\.3s/,
+      /would leave "x" less than a frame of its own picture\. Pass an offsetSec under 0\.3s/,
+    );
+  });
+
+  it('refuses a split edit that leaves a sliver under a frame', async () => {
+    // a keeps 0.01 s of its 1.01 s picture: preview would show it, export couldn't.
+    await expect(
+      plan({ clipId: 'b', kind: 'L', offsetSec: 1 }, shortA(doc(), 9, 10.01)),
+    ).rejects.toThrow(/would leave "a" less than a frame of its own picture/);
+  });
+
+  it('refuses a split edit that leaves too little picture for the transition into it', async () => {
+    // A 2 s transition into b (10 s), then a 9 s L-cut out of b into c.
+    const comp = applyOps(doc(), [
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 2 },
+      },
+    ]);
+    await expect(plan({ clipId: 'c', kind: 'L', offsetSec: 9 }, comp)).rejects.toThrow(
+      /would leave "b" 1s of its own picture, no longer than the 2s transition into it\. Pass an offsetSec under 8s/,
     );
   });
 
