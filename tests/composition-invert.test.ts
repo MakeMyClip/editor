@@ -273,6 +273,37 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     expectRoundtrip(richDoc(), { op: 'removeTransition', trackId: 'v0', afterClipId: 'c1' });
   });
 
+  it('setSplitEdit on a straight cut (undo leaves no field behind)', () => {
+    const pre = richDoc();
+    expectRoundtrip(pre, { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 });
+    expect(JSON.stringify(pre)).not.toContain('pictureOffsetSec');
+  });
+
+  it('setSplitEdit changing an existing one restores it', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: 0.5 });
+    expectRoundtrip(pre, { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -1.2 });
+  });
+
+  it('setSplitEdit null (back to straight) restores the split edit', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: 0.5 });
+    expectRoundtrip(pre, { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: null });
+  });
+
+  it('removeClip, splitClip and silenceCut of a clip with a split edit', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 });
+    expectRoundtrip(pre, { op: 'removeClip', clipId: 'c2' });
+    expectRoundtrip(pre, { op: 'splitClip', clipId: 'c2', atSec: 7, newClipId: 'c2b' });
+    expectRoundtrip(pre, {
+      op: 'silenceCut',
+      clipId: 'c2',
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 1 },
+        { sourceInSec: 2, sourceOutSec: 4 },
+      ],
+      newClipIds: ['c2b'],
+    });
+  });
+
   it('removeTransition (nonexistent — no-op round-trip)', () => {
     expectRoundtrip(richDoc(), { op: 'removeTransition', trackId: 'v0', afterClipId: 'c2' });
   });
@@ -332,6 +363,39 @@ describe('new op-vocabulary arms', () => {
 
   it('clearTransform throws on a missing clip', () => {
     expect(() => applyOp(richDoc(), { op: 'clearTransform', clipId: 'nope' })).toThrow();
+  });
+
+  it('a split edit stays on the first part when its clip is split or silence-cut', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 });
+    const offsets = (doc: Composition): Record<string, number | undefined> =>
+      Object.fromEntries(
+        (doc.tracks[0]?.clips ?? []).map((c) => [
+          c.id,
+          c.kind === 'media' ? c.pictureOffsetSec : undefined,
+        ]),
+      );
+    expect(
+      offsets(applyOp(pre, { op: 'splitClip', clipId: 'c2', atSec: 7, newClipId: 'c2b' })),
+    ).toEqual({ c1: undefined, c2: -0.8, c2b: undefined });
+    const cut = applyOp(pre, {
+      op: 'silenceCut',
+      clipId: 'c2',
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 1 },
+        { sourceInSec: 2, sourceOutSec: 4 },
+      ],
+      newClipIds: ['c2b'],
+    });
+    expect(offsets(cut)).toEqual({ c1: undefined, c2: -0.8, c2b: undefined });
+  });
+
+  it('setSplitEdit refuses a text clip and an offset past the limit', () => {
+    expect(() =>
+      applyOp(richDoc(), { op: 'setSplitEdit', clipId: 't1', pictureOffsetSec: 0.5 }),
+    ).toThrow(/media clip/);
+    expect(() =>
+      applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -11 }),
+    ).toThrow();
   });
 });
 

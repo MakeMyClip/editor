@@ -12,6 +12,7 @@ import {
   type Effect,
   type EffectType,
   type Fit,
+  type MediaClip,
   type TextClip,
   type Track,
 } from './composition.js';
@@ -52,6 +53,11 @@ import type { MediaId } from './schema.js';
  * A hard cut between two clips also gets a few milliseconds of audio fade on
  * each side (see `Joins`), so the waveform meets the cut at zero instead of
  * jumping, which is what makes a cut click.
+ *
+ * A split edit (J- or L-cut) moves a cut's picture away from its sound. A
+ * clip's segment then holds its sound window and its picture window (see
+ * `pictureClips`), which differ in length, and the fold joins the picture and
+ * the sound of the segments separately, so each cut lands where it belongs.
  */
 
 export interface MediaInfo {
@@ -59,6 +65,8 @@ export interface MediaInfo {
   hasAudio: boolean;
   /** Whether the source has a video stream; unknown (undefined) counts as yes. */
   hasVideo?: boolean;
+  /** Source length in seconds; unknown (undefined) skips the checks that need it. */
+  durationSec?: number;
 }
 
 export interface CompileContext {
@@ -244,6 +252,114 @@ function selectLayers(comp: Composition): { track: Track; overlays: TextClip[] }
     );
   }
   return { track, overlays: clips };
+}
+
+/**
+ * The picture each clip shows, as a clip of its own: the clip moved to where its
+ * picture plays. A clip's window is what you hear. A split edit on the cut into
+ * it moves where its picture starts, and one on the cut into the next clip
+ * moves where its picture ends (see `MediaClip.pictureOffsetSec`). A clip with
+ * neither comes back as it is. `clips` are one track's, sorted by start.
+ */
+export function pictureClips(clips: Clip[]): Clip[] {
+  const abuts = (a: Clip | undefined, b: Clip | undefined): boolean =>
+    a !== undefined && b !== undefined && Math.abs(b.startSec - clipEndSec(a)) <= ABUT_EPSILON;
+  return clips.map((clip, i) => {
+    if (clip.kind !== 'media') return clip;
+    const next = clips[i + 1];
+    const head = abuts(clips[i - 1], clip) ? (clip.pictureOffsetSec ?? 0) : 0;
+    const tail = next?.kind === 'media' && abuts(clip, next) ? (next.pictureOffsetSec ?? 0) : 0;
+    if (head === 0 && tail === 0) return clip;
+    const { pictureOffsetSec: _own, ...rest } = clip;
+    // To the microsecond: a seek like 0.3 - 0.3 is 5.55e-17, which FFmpeg won't parse.
+    const time = (value: number): number => Math.round(value * 1e6) / 1e6;
+    return {
+      ...rest,
+      startSec: time(clip.startSec + head),
+      sourceInSec: time(clip.sourceInSec + head),
+      sourceOutSec: time(clip.sourceOutSec + tail),
+    };
+  });
+}
+
+/** Whether a clip's picture plays somewhere other than its sound. */
+function isMoved(clip: Clip, picture: Clip): boolean {
+  return clip.startSec !== picture.startSec || clipEndSec(clip) !== clipEndSec(picture);
+}
+
+/** Seconds, for a message: to the millisecond, no trailing zeros. */
+function sec(value: number): string {
+  return `${Math.round(value * 1000) / 1000}s`;
+}
+
+/**
+ * Refuse a split edit export can't render: one with no clip right before it,
+ * one next to a transition or a speed change, or one that needs picture its
+ * source doesn't have. `clips` are the picture track's, sorted and abutting.
+ */
+function assertSplitEdits(
+  clips: Clip[],
+  transitionAfter: Map<string, unknown>,
+  media: Map<MediaId, MediaInfo>,
+  fps: number,
+): void {
+  const pictures = pictureClips(clips);
+  clips.forEach((clip, i) => {
+    if (clip.kind !== 'media' || !clip.pictureOffsetSec) return;
+    const offset = clip.pictureOffsetSec;
+    const prev = clips[i - 1];
+    if (!prev) {
+      throw new CompileError(
+        `Clip "${clip.id}" has a split edit, but no clip comes before it. ` +
+          `Remove it (split_edit on "${clip.id}" with kind none).`,
+      );
+    }
+    if (prev.kind !== 'media') {
+      throw new CompileError(
+        `The split edit into "${clip.id}" needs a media clip before it, but "${prev.id}" is a ${prev.kind} clip. ` +
+          `Remove the split edit (split_edit on "${clip.id}" with kind none).`,
+      );
+    }
+    if (transitionAfter.has(prev.id)) {
+      throw new CompileError(
+        `The cut into "${clip.id}" has both a transition and a split edit. Remove one of them.`,
+      );
+    }
+    const sped = [prev, clip].find((c) => speedFactor(c.effects) !== 1);
+    if (sped) {
+      throw new CompileError(
+        `Clip "${sped.id}" has a speed effect, which export can't combine with the split edit into "${clip.id}" yet. ` +
+          'Remove the speed effect or the split edit.',
+      );
+    }
+    const prevPicture = pictures[i - 1] as Clip;
+    const picture = pictures[i] as Clip;
+    const empty = [prevPicture, picture].find((p) => clipDuration(p) < 1 / fps - ABUT_EPSILON);
+    if (empty) {
+      throw new CompileError(
+        `The split edits at "${empty.id}" leave it less than a frame of picture. Shorten them.`,
+      );
+    }
+    if (picture.kind === 'media' && picture.sourceInSec < -ABUT_EPSILON) {
+      throw new CompileError(
+        `The L-cut into "${clip.id}" shows its picture ${sec(-offset)} early, but "${clip.id}" starts ` +
+          `${sec(clip.sourceInSec)} into its source, so there is no picture that early. ` +
+          `Shorten the L-cut to ${sec(clip.sourceInSec)}, or trim the start of "${clip.id}" later.`,
+      );
+    }
+    const source = media.get(prev.mediaId)?.durationSec;
+    if (
+      prevPicture.kind === 'media' &&
+      source !== undefined &&
+      prevPicture.sourceOutSec > source + ABUT_EPSILON
+    ) {
+      const room = Math.max(0, source - prev.sourceOutSec);
+      throw new CompileError(
+        `The J-cut into "${clip.id}" holds "${prev.id}"'s picture ${sec(offset)} past its end, but its source ` +
+          `ends ${sec(room)} later. Shorten the J-cut to ${sec(room)}, or trim the end of "${prev.id}" earlier.`,
+      );
+    }
+  });
 }
 
 function assertCompilable(clip: Clip): void {
@@ -472,8 +588,12 @@ function buildSegmentStep(
   overlays: TextClip[],
   fadeSuppress: FadeSuppression = { in: false, out: false },
   joins: Joins = { head: false, tail: false },
+  picture: Clip = clip,
 ): FfmpegStep {
   assertCompilable(clip);
+  if (clip.kind === 'media' && picture.kind === 'media' && isMoved(clip, picture)) {
+    return buildSplitSegmentStep(comp, clip, picture, index, ctx, overlays, fadeSuppress, joins);
+  }
   const outDur = outputDuration(clip);
   const { width, height, fps, background } = comp;
   const out = segPath(ctx.dir, index, clip.id, ctx.tag);
@@ -570,6 +690,70 @@ function buildSegmentStep(
     out,
   ];
 
+  return { label: `segment:${clip.id}`, args, output: out, textFiles };
+}
+
+/**
+ * A segment whose picture and sound cover different stretches of the timeline
+ * (a clip at a split edit): its sound window, and the picture `picture` covers,
+ * each read from its own seek into the source and each cut to its own length.
+ * Speed is refused at split edits, so both run at the source rate.
+ */
+function buildSplitSegmentStep(
+  comp: Composition,
+  clip: MediaClip,
+  picture: MediaClip,
+  index: number,
+  ctx: CompileContext,
+  overlays: TextClip[],
+  fadeSuppress: FadeSuppression,
+  joins: Joins,
+): FfmpegStep {
+  const info = ctx.media.get(clip.mediaId);
+  if (!info)
+    throw new CompileError(`No media registered for "${clip.mediaId}" (clip "${clip.id}").`);
+  const soundSec = clipDuration(clip);
+  const pictureSec = clipDuration(picture);
+  const out = segPath(ctx.dir, index, clip.id, ctx.tag);
+  const { chain, textFiles } = clipChains(comp, picture, index, ctx, overlays, fadeSuppress);
+  const { audio: afx } = effectFilters(clip, soundSec, comp.fps, fadeSuppress);
+
+  const inputArgs = ['-ss', String(picture.sourceInSec), '-i', info.path];
+  let audioSource = '0:a';
+  if (!info.hasAudio) {
+    inputArgs.push(
+      '-f',
+      'lavfi',
+      '-i',
+      `anullsrc=channel_layout=stereo:sample_rate=${SAMPLE_RATE}`,
+    );
+    audioSource = '1:a';
+  } else if (picture.sourceInSec !== clip.sourceInSec) {
+    inputArgs.push('-ss', String(clip.sourceInSec), '-i', info.path);
+    audioSource = '1:a';
+  }
+  const audioChain = [
+    'aformat=sample_rates=48000:channel_layouts=stereo',
+    ...afx,
+    ...(info.hasAudio ? joinFades(clip, soundSec, joins) : []),
+    `atrim=duration=${soundSec}`,
+  ].join(',');
+
+  const args = [
+    '-y',
+    ...inputArgs,
+    '-filter_complex',
+    `[0:v]${chain},trim=duration=${pictureSec}[v];[${audioSource}]${audioChain}[a]`,
+    '-map',
+    '[v]',
+    '-map',
+    '[a]',
+    '-t',
+    String(Math.max(soundSec, pictureSec)),
+    ...VIDEO_ENCODE,
+    ...AUDIO_ENCODE,
+    out,
+  ];
   return { label: `segment:${clip.id}`, args, output: out, textFiles };
 }
 
@@ -711,6 +895,39 @@ function buildHardCutArgs(a: string, b: string, output: string): string[] {
   ];
 }
 
+/** Hard cut of two segments whose picture and sound cuts may differ (a
+ *  timeline with split edits): picture joined to picture, sound to sound.
+ *  Joined separately, the streams no longer line up again at each cut, and every
+ *  segment's AAC frame padding (up to 21 ms) would push the sound later at each
+ *  join; so the part folded so far is first brought to its timeline lengths,
+ *  holding the last frame or adding silence where a source ran out early. */
+function buildSplitCutArgs(
+  a: string,
+  b: string,
+  output: string,
+  folded: { pictureSec: number; soundSec: number },
+): string[] {
+  const { pictureSec, soundSec } = folded;
+  return [
+    '-y',
+    '-i',
+    a,
+    '-i',
+    b,
+    '-filter_complex',
+    `[0:v]tpad=stop_mode=clone:stop_duration=${pictureSec},trim=end=${pictureSec}[v0];` +
+      `[0:a]apad=whole_dur=${soundSec},atrim=end=${soundSec}[a0];` +
+      '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
+    '-map',
+    '[v]',
+    '-map',
+    '[a]',
+    ...VIDEO_ENCODE,
+    ...AUDIO_ENCODE,
+    output,
+  ];
+}
+
 /** Tolerance (seconds) for the abutting-sequence check — clip starts are float
  *  sums of durations, so allow a hair of accumulated rounding. */
 const ABUT_EPSILON = 1e-4;
@@ -762,10 +979,18 @@ export function buildFrameAtPlan(
 ): FfmpegPlan {
   if (atSec < 0) throw new CompileError(`Frame time ${atSec}s is before the timeline start.`);
   const { track, overlays } = selectLayers(comp);
-  const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
+  const sorted = [...track.clips].sort((a, b) => a.startSec - b.startSec);
   // Fail the way export does on an unexportable doc, so the preview tells the
   // truth instead of silently picking one of several overlapping clips.
-  assertAbutting(clips);
+  assertAbutting(sorted);
+  assertSplitEdits(
+    sorted,
+    new Map(track.transitions.map((t) => [t.afterClipId, t])),
+    ctx.media,
+    comp.fps,
+  );
+  // Frames come from where each clip's picture plays, which a split edit moves.
+  const clips = pictureClips(sorted);
   const index = clips.findIndex((c) => atSec >= c.startSec && atSec < clipEndSec(c));
   const clip = clips[index];
   if (!clip) {
@@ -875,6 +1100,9 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
   const transitionAfter = new Map(track.transitions.map((t) => [t.afterClipId, t]));
 
   assertAbutting(clips);
+  assertSplitEdits(clips, transitionAfter, ctx.media, comp.fps);
+  const pictures = pictureClips(clips);
+  const hasSplitEdits = clips.some((c, i) => isMoved(c, pictures[i] as Clip));
 
   const steps: FfmpegStep[] = [];
 
@@ -895,9 +1123,19 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
       head: prevClip !== undefined && !transitionAfter.has(prevClip.id),
       tail: i < clips.length - 1 && !transitionAfter.has(clip.id),
     };
-    const step = buildSegmentStep(comp, clip, i, ctx, overlays, fadeSuppress, joins);
+    const picture = pictures[i] as Clip;
+    const step = buildSegmentStep(comp, clip, i, ctx, overlays, fadeSuppress, joins, picture);
     steps.push(step);
-    return { clip, output: step.output, durationSec: outputDuration(clip) };
+    // Picture and sound differ in length only at split edits (no speed there).
+    const durationSec = outputDuration(clip);
+    const shortestSec = Math.min(
+      durationSec,
+      isMoved(clip, picture) ? clipDuration(picture) : durationSec,
+    );
+    // How far this clip's picture runs past its sound (negative: stops short).
+    const pictureTailSec =
+      picture.startSec + clipDuration(picture) - (clip.startSec + clipDuration(clip));
+    return { clip, output: step.output, durationSec, shortestSec, pictureTailSec };
   });
 
   // Single clip: the segment IS the result — re-target it to the final output.
@@ -934,7 +1172,9 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
       // a degenerate blend or an intermediate with no audio stream that fails the
       // next fold — so reject it explicitly (the standalone transition tool does
       // the same).
-      if (transition.durationSec >= accDur || transition.durationSec >= seg.durationSec) {
+      // Split edits never share a cut with a transition, so the picture and
+      // sound folded so far end together here; the next segment's may not.
+      if (transition.durationSec >= accDur || transition.durationSec >= seg.shortestSec) {
         throw new CompileError(
           `Transition after "${prevClip?.id}" is ${transition.durationSec}s but must be shorter than ` +
             `both adjacent clips (${accDur.toFixed(3)}s before it, ${seg.durationSec}s after). ` +
@@ -960,7 +1200,12 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
     } else {
       steps.push({
         label: `fold:cut:${i}`,
-        args: buildHardCutArgs(accPath, seg.output, out),
+        args: hasSplitEdits
+          ? buildSplitCutArgs(accPath, seg.output, out, {
+              pictureSec: accDur + (segments[i - 1]?.pictureTailSec ?? 0),
+              soundSec: accDur,
+            })
+          : buildHardCutArgs(accPath, seg.output, out),
         output: out,
         textFiles: [],
       });

@@ -371,6 +371,13 @@ function selectTracks(comp: Composition): { picture: Track; overlays: Track[] } 
       'Interchange export holds one picture track with text above it; this timeline has media or color on more than one track. Move them onto one track.',
     );
   }
+  const split = picture.clips.find((c) => c.kind === 'media' && c.pictureOffsetSec);
+  if (split) {
+    throw new InterchangeError(
+      `The cut into "${split.id}" is a split edit (J- or L-cut), which Final Cut, Resolve and Premiere export doesn't carry yet. ` +
+        `Export an mp4, or make the cut straight (split_edit on "${split.id}" with kind none).`,
+    );
+  }
   const pictureIndex = comp.tracks.indexOf(picture);
   for (const overlay of overlays) {
     if (comp.tracks.indexOf(overlay) < pictureIndex) {

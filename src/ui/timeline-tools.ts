@@ -13,6 +13,7 @@ import { measureSpeechLevels } from '../timeline/pauses.js';
 import { ownFraming } from '../timeline/reframe.js';
 import type { MediaId, MediaRef } from '../timeline/schema.js';
 import { analyzeSilence } from '../timeline/silence.js';
+import { type SplitEditSummary, splitEditOf } from '../timeline/split-edit.js';
 import { storedTranscriptForClip } from '../timeline/transcript.js';
 import { DEFAULT_VERB_TRACK, type VerbContext } from '../timeline/verbs.js';
 import { ingest } from '../tools/ingest.js';
@@ -36,6 +37,7 @@ export function makeVerbContext(): VerbContext {
       return { mediaId: result.mediaId, durationSec: result.ref.durationSec };
     },
     readTimeline: (timeline) => readComposition(timeline),
+    media: (comp) => confinedMediaMap(comp),
     speechLevels: async (comp, clipId, aroundSec) => {
       const clip = findClip(comp, clipId)?.clip;
       if (clip?.kind !== 'media') return null;
@@ -106,7 +108,14 @@ export interface CompositionSummary {
   tracks: {
     id: string;
     kind: string;
-    clips: { id: string; kind: string; startSec: number; endSec: number; framing?: Framing }[];
+    clips: {
+      id: string;
+      kind: string;
+      startSec: number;
+      endSec: number;
+      framing?: Framing;
+      splitEdit?: SplitEditSummary;
+    }[];
   }[];
 }
 
@@ -128,6 +137,7 @@ export function summarizeComposition(comp: Composition): CompositionSummary {
           startSec: c.startSec,
           endSec: clipEndSec(c),
           ...(framing ? { framing } : {}),
+          ...splitEditOf(c),
         };
       }),
     })),

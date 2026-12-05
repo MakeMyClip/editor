@@ -65,6 +65,7 @@ import { exportTimelines, runPlan } from './timeline/run-plan.js';
 import { MAIN_TIMELINE, TimelineIdSchema } from './timeline/schema.js';
 import { checkShortTimelines, planShort, type ShortRange } from './timeline/shorts.js';
 import { analyzeSilence, DEFAULT_SENSITIVITY, SensitivitySchema } from './timeline/silence.js';
+import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/split-edit.js';
 import {
   clipWords,
   findRetakes,
@@ -87,6 +88,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C]
   clip timeline add-color <durationSec> [--color C] [--start S] [--track T]
   clip timeline transition <afterClipId> [<kind>] [<durationSec>] [--track T]
+  clip timeline split-edit <clipId> <L|J|none> [--word N] [--transcript <id>] [--offset S] [--dry-run]
   clip timeline trim <clipId> <inSec> <outSec>
   clip timeline move <clipId> <startSec> [--track T]
   clip timeline split <clipId> <atSec>
@@ -714,6 +716,46 @@ export async function runTimeline(args: string[]): Promise<void> {
       return;
     }
 
+    case 'split-edit': {
+      const [clipId, kindArg] = positional;
+      const kind = SplitEditKindSchema.safeParse(kindArg);
+      if (!clipId || !kind.success) {
+        throw new Error(
+          'Usage: clip timeline split-edit <clipId> <L|J|none> [--word N] [--transcript <id>] [--offset S] [--dry-run]',
+        );
+      }
+      const comp = await readComposition(timeline);
+      const media = await buildMediaMap();
+      const plan = await planSplitEdit(
+        comp,
+        {
+          clipId,
+          kind: kind.data,
+          wordIndex: optionalNum('word', flags.word),
+          transcriptId: flags.transcript || undefined,
+          offsetSec: optionalNum('offset', flags.offset),
+        },
+        {
+          transcript: (doc, id, transcriptId) =>
+            storedTranscriptForClip(doc, id, media, transcriptId),
+          media: async () => media,
+        },
+      );
+      if (flags['dry-run'] || plan.ops.length === 0) {
+        out({
+          clipId,
+          applied: false,
+          ...(flags['dry-run'] ? { dryRun: true } : {}),
+          notes: plan.notes,
+        });
+        return;
+      }
+      // The transcript was read outside the write lock; reject if the doc moved since.
+      const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
+      out({ clipId, applied: true, notes: plan.notes, rev: doc.rev });
+      return;
+    }
+
     case 'captions': {
       const [clipId] = positional;
       const maxWords = num(flags.words, DEFAULT_CAPTION_WORDS);
@@ -786,6 +828,7 @@ export async function runTimeline(args: string[]): Promise<void> {
               durationSec: clipDuration(c),
               label: clipLabel(c),
               ...(framing ? { framing } : {}),
+              ...splitEditOf(c),
             };
           }),
           transitions: t.transitions.map((tr) => ({

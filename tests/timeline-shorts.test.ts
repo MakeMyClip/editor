@@ -172,6 +172,20 @@ describe('planShort: cut from the source timeline', () => {
     expect(short.durationSec).toBe(4.35);
   });
 
+  it('warns that a split edit on the source plays straight in the short', async () => {
+    const cut = applyOps(
+      sourceOf([clipOf('c1', 0, 3.7, 0), clipOf('c2', 3.9, 5.7, 3.7), clipOf('c3', 5.9, 12, 5.5)]),
+      [{ op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.5 }],
+    );
+    const short = await plan(cut, { ranges: [{ clipId: 'c2', fromIndex: 2, toIndex: 6 }] });
+    expect(short.warnings).toContain(
+      'The L-cut into "c2" on the source timeline plays as a straight cut in the short; make it again on the short (split_edit) to keep it.',
+    );
+    expect(addedClips(short.ops).every((c) => c.kind === 'media' && !c.pictureOffsetSec)).toBe(
+      true,
+    );
+  });
+
   it('refuses words that were cut out of the source timeline', async () => {
     const retakeCut = sourceOf([clipOf('c1', 0, 3.7, 0), clipOf('c3', 5.9, 12, 3.7)]);
     await expect(
