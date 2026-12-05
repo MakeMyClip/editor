@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
 import { type FontChoice, MissingFontError } from '../src/ffmpeg/font.js';
 import {
   buildFrameAtPlan,
@@ -7,10 +10,16 @@ import {
   clipFraming,
   compileTimeline,
 } from '../src/timeline/compile.js';
-import { type Composition, emptyComposition } from '../src/timeline/composition.js';
+import {
+  type Composition,
+  emptyComposition,
+  type TextStyle,
+  type TextWord,
+} from '../src/timeline/composition.js';
 import { applyOps, colorClip, mediaClip, textClip, videoTrack } from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
 import { parseFilter } from './ffmpeg-parse.js';
+import { metricFont } from './font-fixtures.js';
 
 const M1 = 'm_aaaaaaaaaaaa' as MediaId;
 const M2 = 'm_bbbbbbbbbbbb' as MediaId;
@@ -803,6 +812,206 @@ describe('compileTimeline — text over the picture (captions)', () => {
     // The clip keeps its text as written; the drawn text and its font are in capitals.
     expect(plan.steps[0]?.textFiles.map((f) => f.content)).toEqual(['BIG NEWS', 'plain']);
     expect(asked).toEqual(['BIG NEWS', 'plain']);
+  });
+
+  describe('a caption timed word by word', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'word-font-'));
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+    const font = join(dir, 'words.ttf');
+    // A space 0.25 em wide, capitals 0.6 em, and a descender 0.2 em below the baseline.
+    writeFileSync(
+      font,
+      metricFont(
+        [
+          [0x20, 0x20, 0.25],
+          [0x41, 0x5a, 0.6],
+        ],
+        0.2,
+      ),
+    );
+    const fontFor = () => font;
+    const spoken: TextWord[] = [
+      { text: 'one', startSec: 0 },
+      { text: 'big', startSec: 0.3 },
+      { text: 'trick', startSec: 0.5 },
+    ];
+    const timed = (
+      style: Partial<TextStyle>,
+      words = spoken,
+      over: { text?: string; startSec?: number } = {},
+    ) =>
+      textClip({
+        id: 'c1',
+        text: over.text ?? 'one big trick',
+        startSec: over.startSec ?? 1,
+        durationSec: 1,
+        words,
+        style: {
+          anchor: 'bottom-center',
+          fontSize: 100,
+          margin: { x: 100, y: 200 },
+          uppercase: true,
+          outline: { width: 6, color: 'black' },
+          ...style,
+        },
+      });
+    const drawn = (clip: ReturnType<typeof timed>, font = fontFor) =>
+      compileTimeline(captioned([clip]), ctx({ fontFor: font })).steps;
+
+    it('draws each word in its place, and the spoken one in the highlight color', () => {
+      const [step] = drawn(timed({ highlight: { color: '#FFE600' } }));
+      expect(step?.textFiles.map((f) => f.content)).toEqual(['ONE', 'BIG', 'TRICK']);
+      // "ONE BIG TRICK" is 7.1 em, 710 px, centered; each word starts after
+      // the ones before it, and all sit on one baseline above the descender.
+      const line = '(w-710)/2';
+      const y = 'h-200-20-ascent';
+      const filters = drawtexts(step?.args);
+      expect(filters.map((f) => [f.x, f.y, f.fontcolor, f.enable])).toEqual([
+        [`${line}+0`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1)*lt(t,1.3))'],
+        [`${line}+205`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.3)*lt(t,1.5))'],
+        [`${line}+410`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.5)*lt(t,2))'],
+        [`${line}+0`, y, '#FFE600', 'gte(t,1)*lt(t,1.3)'],
+        [`${line}+205`, y, '#FFE600', 'gte(t,1.3)*lt(t,1.5)'],
+        [`${line}+410`, y, '#FFE600', 'gte(t,1.5)*lt(t,2)'],
+      ]);
+      expect(filters.every((f) => f.borderw === '6' && f.fontsize === '100')).toBe(true);
+    });
+
+    it('puts the spoken word on the highlight box, without its outline, and spreads the words to clear it', () => {
+      const filters = drawtexts(
+        drawn(timed({ highlight: { background: '#7C3AED', padding: 10 } }))[0]?.args,
+      );
+      const line = '(w-730)/2';
+      expect(filters.map((f) => f.x)).toEqual(
+        [0, 215, 430, 0, 215, 430].map((x) => `${line}+${x}`),
+      );
+      const [word, , , said] = filters;
+      expect(word).not.toHaveProperty('box');
+      expect(word?.borderw).toBe('6');
+      expect(said).toMatchObject({
+        box: '1',
+        boxcolor: '#7C3AED',
+        boxborderw: '10',
+        fontcolor: 'white',
+      });
+      expect(said).not.toHaveProperty('borderw');
+    });
+
+    it("draws the line's own box under the words, centered on them", () => {
+      const [step] = drawn(
+        timed({ background: 'black@0.6', highlight: { background: '#7C3AED', padding: 10 } }),
+      );
+      const filters = drawtexts(step?.args);
+      expect(filters).toHaveLength(7);
+      expect(filters[0]).toMatchObject({
+        x: '(w-730)/2+10',
+        y: 'h-200-20-ascent',
+        fontcolor: 'black@0',
+        box: '1',
+        boxcolor: 'black@0.6',
+        enable: 'gte(t,1)*lt(t,2)',
+      });
+      expect(filters[0]).not.toHaveProperty('borderw');
+      expect(step?.textFiles[0]?.content).toBe('ONE BIG TRICK');
+      expect(filters[1]).not.toHaveProperty('box');
+    });
+
+    it('lines the words up from the anchor', () => {
+      const at = (anchor: TextStyle['anchor']) =>
+        drawtexts(drawn(timed({ anchor, highlight: { color: 'yellow' } }))[0]?.args)
+          .slice(0, 2)
+          .map((f) => [f.x, f.y]);
+      expect(at('top-left')).toEqual([
+        ['100+0', '200'],
+        ['100+205', '200'],
+      ]);
+      expect(at('center-right')).toEqual([
+        ['w-100-710+0', '(h-ascent-20)/2'],
+        ['w-100-710+205', '(h-ascent-20)/2'],
+      ]);
+    });
+
+    it('keeps each word inside the part of the caption a segment shows', () => {
+      // Over the cut at 4 s: "big" is spoken across it, "trick" only after it.
+      const steps = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: 'one', startSec: 0 },
+            { text: 'big', startSec: 0.3 },
+            { text: 'trick', startSec: 0.6 },
+          ],
+          { startSec: 3.5 },
+        ),
+      );
+      expect(drawtexts(steps[0]?.args).map((f) => f.enable)).toEqual([
+        'gte(t,3.5)*lt(t,4)*not(gte(t,3.5)*lt(t,3.8))',
+        'gte(t,3.5)*lt(t,4)*not(gte(t,3.8)*lt(t,4))',
+        'gte(t,3.5)*lt(t,4)',
+        'gte(t,3.5)*lt(t,3.8)',
+        'gte(t,3.8)*lt(t,4)',
+      ]);
+      expect(drawtexts(steps[1]?.args).map((f) => f.enable)).toEqual([
+        'gte(t,0)*lt(t,0.5)',
+        'gte(t,0)*lt(t,0.5)*not(gte(t,0)*lt(t,0.1))',
+        'gte(t,0)*lt(t,0.5)*not(gte(t,0.1)*lt(t,0.5))',
+        'gte(t,0)*lt(t,0.1)',
+        'gte(t,0.1)*lt(t,0.5)',
+      ]);
+    });
+
+    it('draws the line whole when it cannot lay it out word by word', () => {
+      const highlight = { highlight: { color: 'yellow' } };
+      const count = (clip: ReturnType<typeof timed>, font = fontFor) =>
+        drawtexts(drawn(clip, font)[0]?.args).length;
+      expect(count(timed(highlight))).toBe(6);
+      // No highlight, no font file to measure, a glyph the font lacks, or
+      // words that don't spell the text.
+      expect(count(timed({}))).toBe(1);
+      expect(count(timed(highlight), () => undefined)).toBe(1);
+      expect(
+        count(
+          timed(
+            highlight,
+            [
+              { text: 'one', startSec: 0 },
+              { text: 'b1g', startSec: 0.3 },
+            ],
+            { text: 'one b1g' },
+          ),
+        ),
+      ).toBe(1);
+      expect(
+        count(
+          timed(highlight, [
+            { text: 'one', startSec: 0 },
+            { text: 'trick', startSec: 0.5 },
+          ]),
+        ),
+      ).toBe(1);
+    });
+  });
+
+  it('pops text in from its own start, scaled with speed, and not again after a cut', () => {
+    const popped = (startSec: number) =>
+      textClip({
+        id: 'c1',
+        text: 'wow',
+        startSec,
+        durationSec: 1,
+        style: { anchor: 'center', fontSize: 100, pop: true },
+      });
+    const steps = compileTimeline(
+      captioned([popped(3.5)]),
+      ctx({ fontFor: () => undefined }),
+    ).steps;
+    expect(drawtexts(steps[0]?.args)[0]?.fontsize).toBe('100*(1+0.14*max(0,1-(t-(3.5))/0.1))');
+    // The second segment starts after the pop is over.
+    expect(drawtexts(steps[1]?.args)[0]?.fontsize).toBe('100*(1+0.14*max(0,1-(t-(-0.5))/0.1))');
+    const fast = compileTimeline(captioned([popped(1)], 2), ctx({ fontFor: () => undefined }));
+    expect(drawtexts(fast.steps[0]?.args)[0]?.fontsize).toBe(
+      '100*(1+0.14*max(0,1-(t-(0.5))/0.05))',
+    );
   });
 
   it('reports a missing font as a blocker on the text clip', () => {

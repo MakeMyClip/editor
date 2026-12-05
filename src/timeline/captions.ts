@@ -7,7 +7,7 @@ import {
   glyphWidthsOf,
   MissingFontError,
 } from '../ffmpeg/font.js';
-import { BOX_PADDING_PX, speedFactor, TEXT_EDGE_PX, videoLayers } from './compile.js';
+import { BOX_PADDING_PX, speedFactor, TEXT_EDGE_PX, videoLayers, wordGapPx } from './compile.js';
 import {
   type Anchor,
   type Clip,
@@ -61,14 +61,20 @@ export interface CaptionRequest {
 }
 
 /** The caption looks `--style` picks. */
-export const CaptionStyleNameSchema = z.enum(['bold-yellow', 'clean-box']);
+export const CaptionStyleNameSchema = z.enum([
+  'bold-yellow',
+  'clean-box',
+  'word-highlight',
+  'word-box',
+  'one-word',
+]);
 export type CaptionStyleName = z.infer<typeof CaptionStyleNameSchema>;
 
 interface CaptionLook {
   maxWords: number;
   /** The style in pixels of a canvas 1080 px on its short side; `px` scales
    *  a size to the canvas, up to `max`. */
-  style: (px: (size: number, max?: number) => number) => Partial<TextStyle>;
+  style: (px: (size: number, max?: number) => number, comp: Composition) => Partial<TextStyle>;
 }
 
 // The style's limits, which a look scaled up for a big canvas would pass.
@@ -102,6 +108,52 @@ const CAPTION_LOOKS: Record<CaptionStyleName, CaptionLook> = {
       padding: px(18, PADDING_MAX),
     }),
   },
+  'word-highlight': {
+    maxWords: 3,
+    style: (px) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: px(78),
+      color: 'white',
+      background: null,
+      uppercase: true,
+      outline: { width: px(7, OUTLINE_MAX), color: 'black' },
+      shadow: { x: 0, y: px(6, SHADOW_MAX), color: 'black@0.55' },
+      highlight: { color: '#FFE600' },
+    }),
+  },
+  'word-box': {
+    maxWords: 3,
+    style: (px) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: px(74),
+      color: 'white',
+      background: null,
+      uppercase: true,
+      outline: { width: px(4, OUTLINE_MAX), color: 'black@0.85' },
+      highlight: { background: '#7C3AED', padding: px(10, PADDING_MAX) },
+    }),
+  },
+  'one-word': {
+    maxWords: 1,
+    style: (px, comp) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: px(132),
+      color: 'white',
+      background: null,
+      uppercase: true,
+      outline: { width: px(9, OUTLINE_MAX), color: 'black' },
+      shadow: { x: 0, y: px(8, SHADOW_MAX), color: 'black@0.5' },
+      pop: true,
+      // One big word sits higher than a caption line: 40% of the way up a
+      // portrait frame, and in the middle of a landscape one.
+      ...(comp.height > comp.width
+        ? { margin: { x: safeArea(comp).side, y: Math.round(comp.height * 0.4) } }
+        : { anchor: 'center' as const }),
+    }),
+  },
 };
 
 /** A caption look sized to the canvas: its style and words per caption. */
@@ -113,8 +165,10 @@ export function captionLook(
   const look = CAPTION_LOOKS[name];
   return {
     maxWords: look.maxWords,
-    style: look.style((size, max = Number.POSITIVE_INFINITY) =>
-      Math.min(max, Math.max(1, Math.round(size * scale))),
+    style: look.style(
+      (size, max = Number.POSITIVE_INFINITY) =>
+        Math.min(max, Math.max(1, Math.round(size * scale))),
+      comp,
     ),
   };
 }
@@ -148,6 +202,8 @@ export interface CaptionCue {
   text: string;
   startSec: number;
   endSec: number;
+  /** Its words and when each is spoken, in timeline seconds. */
+  words: { text: string; startSec: number }[];
 }
 
 /**
@@ -188,7 +244,9 @@ export async function planCaptions(
   const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
   // The margins are made for what is drawn, the options included.
   const style = defaultCaptionStyle(comp, { ...look?.style, ...request.style });
-  const maxWidth = captionWidthBudget(comp, style);
+  // A highlight box widens the gaps between words, which the line must fit too.
+  const maxWidth =
+    captionWidthBudget(comp, style) - ((maxWords - 1) * wordGapPx(style)) / style.fontSize;
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor: CaptionFont = (text) => glyphWidthsFor(text, face);
   const drawn = (text: string): string => drawnText(text, style);
@@ -210,11 +268,20 @@ export async function planCaptions(
           text: cue.text,
           startSec: cue.startSec,
           durationSec: roundMs(cue.endSec - cue.startSec),
+          // A highlight draws the word being spoken, so it keeps when each is.
+          ...(style.highlight && {
+            words: cue.words.map((w) => ({
+              text: w.text,
+              // A caption can start a frame after its first word.
+              startSec: roundMs(Math.max(0, w.startSec - cue.startSec)),
+            })),
+          }),
           style: fitCaptionStyle(
             drawn(cue.text),
             style,
             comp,
             widthsFor(drawn(cue.text)) ?? undefined,
+            (cue.words.length - 1) * wordGapPx(style),
           ),
         }),
       }),
@@ -373,7 +440,10 @@ export function captionSideMargin(comp: Composition): number {
  *  the edge it is anchored to: its box, or its outline and shadow, whichever
  *  reaches further. */
 function captionReach(style: TextStyle): { x: number; y: number } {
-  const box = style.background ? (style.padding ?? BOX_PADDING_PX) : 0;
+  const box = Math.max(
+    style.background ? (style.padding ?? BOX_PADDING_PX) : 0,
+    style.highlight?.background ? (style.highlight.padding ?? BOX_PADDING_PX) : 0,
+  );
   const outline = style.outline?.width ?? 0;
   const down = style.shadow?.y ?? 0;
   // The y margin is kept from the bottom edge or the top one, so only a
@@ -410,9 +480,10 @@ export function fitCaptionStyle(
   style: TextStyle,
   comp: Composition,
   widths?: GlyphWidths,
+  gapsPx = 0,
 ): TextStyle {
   const width = textWidthEm(text, widths);
-  const room = captionRoomPx(comp, style);
+  const room = Math.max(1, captionRoomPx(comp, style) - gapsPx);
   if (width * style.fontSize <= room) return style;
   return { ...style, fontSize: Math.max(1, Math.floor(room / width)) };
 }
@@ -508,6 +579,7 @@ export function groupCaptions(
       startSec: roundMs(start),
       // Down, so a clip that ends between milliseconds still holds its caption.
       endSec: floorMs(end),
+      words: group.words.map((w) => ({ text: w.text, startSec: w.startSec })),
     });
   });
   return cues;

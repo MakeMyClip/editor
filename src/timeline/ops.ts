@@ -24,6 +24,8 @@ import {
   type TextStyle,
   TextStylePatchSchema,
   TextStyleSchema,
+  type TextWord,
+  TextWordSchema,
   type Track,
   TrackSchema,
   type Transform,
@@ -69,6 +71,9 @@ export type CompositionOp =
       op: 'setText';
       clipId: string;
       text?: string;
+      /** The words' timings, or null to drop them; a text change without them
+       *  drops them too, since they spell the old text. */
+      words?: TextWord[] | null;
       style?: z.input<typeof TextStylePatchSchema>;
       /** Replace the whole style instead of merging (how undo restores it). */
       replaceStyle?: boolean;
@@ -148,6 +153,7 @@ export const CompositionOpSchema = z.discriminatedUnion('op', [
     op: z.literal('setText'),
     clipId: z.string(),
     text: z.string().min(1).optional(),
+    words: z.array(TextWordSchema).nullable().optional(),
     style: TextStylePatchSchema.optional(),
     replaceStyle: z.boolean().optional(),
   }),
@@ -327,6 +333,12 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
       if (clip.kind !== 'text') {
         throw new CompositionOpError(`setText only applies to text clips, not "${clip.kind}".`);
       }
+      if (op.words !== undefined) {
+        if (op.words === null) delete clip.words;
+        else clip.words = op.words;
+      } else if (op.text !== undefined && op.text !== clip.text) {
+        delete clip.words;
+      }
       if (op.text !== undefined) clip.text = op.text;
       if (op.style) {
         // Skip keys present but undefined, as setTransform does: the op log's
@@ -338,7 +350,7 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
         const style: Record<string, unknown> = op.replaceStyle ? set : { ...clip.style, ...set };
         // A font, outline or shadow set to null goes back to the default, which
         // the stored style leaves out.
-        for (const key of ['fontFamily', 'fontWeight', 'outline', 'shadow']) {
+        for (const key of ['fontFamily', 'fontWeight', 'outline', 'shadow', 'highlight']) {
           if (style[key] === null) delete style[key];
         }
         clip.style = TextStyleSchema.parse(style);
@@ -549,6 +561,9 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
           op: 'setText',
           clipId: op.clipId,
           ...(op.text !== undefined ? { text: clip.text } : {}),
+          ...(op.text !== undefined || op.words !== undefined
+            ? { words: clip.words ? structuredClone(clip.words) : null }
+            : {}),
           ...(op.style ? { style: structuredClone(clip.style), replaceStyle: true } : {}),
         },
       ];
@@ -743,6 +758,13 @@ function splitClipInDraft(
   } else if (clip.kind !== 'media' && second.kind !== 'media') {
     clip.durationSec = offset;
     second.durationSec = duration - offset;
+    // The second half shows the same words, timed from its own start.
+    if (second.kind === 'text' && second.words) {
+      second.words = second.words.map((w) => ({
+        ...w,
+        startSec: Math.round((w.startSec - offset) * 1000) / 1000,
+      }));
+    }
   }
 
   // A transition that fired after the original clip now belongs after the new
@@ -884,11 +906,13 @@ export function textClip(params: {
   style?: Partial<TextStyle>;
   transform?: Partial<Transform>;
   effects?: Effect[];
+  words?: TextWord[];
 }): TextClip {
   return TextClipSchema.parse({
     kind: 'text',
     id: params.id ?? makeClipId(),
     text: params.text,
+    ...(params.words && { words: params.words }),
     durationSec: params.durationSec,
     startSec: params.startSec,
     style: params.style,

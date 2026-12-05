@@ -84,7 +84,7 @@ describe('groupCaptions', () => {
 
   it('shows one word at a time with maxWords 1, holding each until the next', () => {
     const cues = groupCaptions(spoken('hello big world'), 10, 1);
-    expect(cues).toEqual([
+    expect(cues).toMatchObject([
       { text: 'hello', startSec: 0, endSec: 0.4 },
       { text: 'big', startSec: 0.4, endSec: 0.8 },
       // The last holds 0.4 s past its word.
@@ -128,7 +128,7 @@ describe('groupCaptions', () => {
 
   it('gives a zero-length word a short caption instead of dropping it', () => {
     const cues = groupCaptions([{ index: 0, text: 'hm', startSec: 1, endSec: 1 }], 5, 7);
-    expect(cues).toEqual([{ text: 'hm', startSec: 1, endSec: 1.4 }]);
+    expect(cues).toMatchObject([{ text: 'hm', startSec: 1, endSec: 1.4 }]);
   });
 
   it('keeps words that start together in one caption, even one word at a time', () => {
@@ -137,11 +137,13 @@ describe('groupCaptions', () => {
     expect(groupCaptions(together, 5, 1).map((c) => c.text)).toEqual(['over lap', 'next']);
     // The same after a sentence end.
     const sentence = [word(0, 'Done.', 1, 1.3), word(1, 'Next', 1, 1.6)];
-    expect(groupCaptions(sentence, 5, 7)).toEqual([{ text: 'Done. Next', startSec: 1, endSec: 2 }]);
+    expect(groupCaptions(sentence, 5, 7)).toMatchObject([
+      { text: 'Done. Next', startSec: 1, endSec: 2 },
+    ]);
     // Starts 1.1 ms apart that round to the same millisecond: no
     // zero-length caption either.
     const rounded = groupCaptions([word(0, 'a', 1.0006, 1.3), word(1, 'b', 1.0017, 1.6)], 5, 1);
-    expect(rounded).toEqual([{ text: 'a b', startSec: 1.001, endSec: 2 }]);
+    expect(rounded).toMatchObject([{ text: 'a b', startSec: 1.001, endSec: 2 }]);
     // A millisecond apart is time on screen, so the words split.
     const apart = groupCaptions([word(0, 'a', 1, 1.3), word(1, 'b', 1.001, 1.6)], 5, 1);
     expect(apart.map((c) => c.text)).toEqual(['a', 'b']);
@@ -168,14 +170,14 @@ describe('groupCaptions', () => {
     const end = [word(0, 'Done.', 0, 0.3), word(1, 'And', 0, 0.4), word(2, 'then', 0.503, 0.51)];
     expect(
       groupCaptions(end, 0.51, 2, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: 'Done. And', startSec: 0, endSec: 0.476 },
       { text: 'then', startSec: 0.476, endSec: 0.51 },
     ]);
     const last = [word(0, 'a', 1, 1.3), word(1, 'b', 4.98, 5)];
     expect(
       groupCaptions(last, 5, 1, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: 'a', startSec: 1, endSec: 1.7 },
       { text: 'b', startSec: 4.966, endSec: 5 },
     ]);
@@ -681,6 +683,63 @@ describe('caption_speech verb', () => {
     expect(() => EditableVerbSchema.parse({ verb: 'caption_speech', style: 'neon' })).toThrow();
   });
 
+  it('times the word-timed looks to each word, from the caption start', async () => {
+    const vertical = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
+    const captionsOf = async (comp: Composition, style: string) =>
+      (await lowerVerb(comp, { verb: 'caption_speech', clipId: 'a', style }, verbCtx())).flatMap(
+        (op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip] : []),
+      );
+    const highlighted = await captionsOf(vertical, 'word-highlight');
+    expect(highlighted.map((c) => [c.text, c.startSec, c.words])).toEqual([
+      [
+        'first part of',
+        0,
+        [
+          { text: 'first', startSec: 0 },
+          { text: 'part', startSec: 0.4 },
+          { text: 'of', startSec: 0.8 },
+        ],
+      ],
+      ['it', 1.2, [{ text: 'it', startSec: 0 }]],
+    ]);
+    expect(highlighted[0]?.style).toMatchObject({
+      color: 'white',
+      uppercase: true,
+      highlight: { color: '#FFE600' },
+    });
+    expect((await captionsOf(vertical, 'word-box'))[0]?.style.highlight).toEqual({
+      background: '#7C3AED',
+      padding: 10,
+    });
+    // One word at a time, popping in, higher than a caption line on a
+    // portrait canvas and in the middle of a landscape one. It needs no word
+    // timings: each caption is one word.
+    const single = await captionsOf(vertical, 'one-word');
+    expect(single.map((c) => c.text)).toEqual(['first', 'part', 'of', 'it']);
+    expect(single[0]?.style).toMatchObject({ pop: true, margin: { x: 160, y: 768 } });
+    expect(single[0]).not.toHaveProperty('words');
+    expect((await captionsOf(cutRecording(), 'one-word'))[0]?.style.anchor).toBe('center');
+  });
+
+  it('spreads word-box words by the box padding, so fewer may fit a line', async () => {
+    const vertical = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
+    const lines = async (verb: Record<string, unknown>) =>
+      (
+        await lowerVerb(vertical, { verb: 'caption_speech', clipId: 'a', ...verb }, verbCtx())
+      ).flatMap((op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip.text] : []));
+    // The same font, outline and side margins, so only the gaps differ: at
+    // some sizes a line that fits word-highlight is too wide for word-box.
+    const outline = { width: 10, color: 'black' };
+    let narrower = 0;
+    for (let fontSize = 60; fontSize <= 140; fontSize++) {
+      const plain = await lines({ style: 'word-highlight', fontSize, outline });
+      const boxed = await lines({ style: 'word-box', fontSize, outline });
+      expect(boxed.length).toBeGreaterThanOrEqual(plain.length);
+      if (boxed.length > plain.length) narrower++;
+    }
+    expect(narrower).toBeGreaterThan(0);
+  });
+
   it('lowers style options onto the caption clips', async () => {
     const ops = await lowerVerb(
       cutRecording(),
@@ -734,7 +793,7 @@ describe('caption_speech verb', () => {
         ['captions', '--style', ''],
       ]) {
         await expect(runTimeline(args)).rejects.toThrow(
-          '--style must be one of bold-yellow, clean-box, got "".',
+          '--style must be one of bold-yellow, clean-box, word-highlight, word-box, one-word, got "".',
         );
       }
       for (const args of [
@@ -1101,7 +1160,7 @@ describe('captions no single font can draw', () => {
     const words = [word(0, '😀', 1, 1.3), word(1, 'дом', 1, 1.6), word(2, '😀', 1.01, 1.5)];
     expect(
       groupCaptions(words, 5, 7, Number.POSITIVE_INFINITY, fontFor, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: '😀', startSec: 1, endSec: 1.034 },
       { text: 'дом', startSec: 1.034, endSec: 1.068 },
       { text: '😀', startSec: 1.068, endSec: 1.9 },
@@ -1111,7 +1170,7 @@ describe('captions no single font can draw', () => {
     const late = [word(0, '😀', 4.933, 4.96), word(1, 'дом', 4.96, 5)];
     expect(
       groupCaptions(late, 5, 1, Number.POSITIVE_INFINITY, fontFor, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: '😀', startSec: 4.933, endSec: 4.96 },
       { text: 'дом', startSec: 4.96, endSec: 5 },
     ]);
@@ -1119,7 +1178,7 @@ describe('captions no single font can draw', () => {
     // or behind a caption a frame later.
     const frame = captionFrameMs(30);
     const together = [word(0, '😀', 4.99, 5), word(1, 'дом', 4.99, 5)];
-    expect(groupCaptions(together, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toEqual([
+    expect(groupCaptions(together, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
       { text: '😀', startSec: 4.99, endSec: 4.991 },
       { text: 'дом', startSec: 4.991, endSec: 5 },
     ]);
@@ -1128,7 +1187,7 @@ describe('captions no single font can draw', () => {
       [/[a-z]/u, /😀/u, /\p{Script=Cyrillic}/u].filter((re) => re.test(text)).length > 1
         ? null
         : undefined;
-    expect(groupCaptions(chain, 4.09, 7, Number.POSITIVE_INFINITY, scripts, frame)).toEqual([
+    expect(groupCaptions(chain, 4.09, 7, Number.POSITIVE_INFINITY, scripts, frame)).toMatchObject([
       { text: 'hi', startSec: 4, endSec: 4.034 },
       { text: '😀', startSec: 4.034, endSec: 4.035 },
       { text: 'дом', startSec: 4.035, endSec: 4.09 },
@@ -1136,7 +1195,7 @@ describe('captions no single font can draw', () => {
     // Within 2 ms of the clip's end, the words stay together, and export
     // names the caption it has no font for.
     const last = [word(0, '😀', 4.999, 5), word(1, 'дом', 4.999, 5)];
-    expect(groupCaptions(last, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toEqual([
+    expect(groupCaptions(last, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
       { text: '😀 дом', startSec: 4.999, endSec: 5 },
     ]);
   });

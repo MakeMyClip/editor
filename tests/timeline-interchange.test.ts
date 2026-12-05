@@ -604,6 +604,37 @@ describe('interchange — FCPXML', () => {
     expect(out.notes.join(' ')).toMatch(/outlines and shadows aren't carried/i);
     expect(out.notes.join(' ')).not.toMatch(/background boxes/i);
     expect(out.files[0]?.content).toContain('>HI THERE</text-style>');
+    expect(out.notes.join(' ')).not.toMatch(/word highlights/i);
+  });
+
+  it('notes word highlights and pop-ins it drops', () => {
+    const titled = (style: Parameters<typeof textClip>[0]['style']) =>
+      exportAs(
+        'fcpxml',
+        doc([
+          { id: 'v0', clips: [media('a', 0, 0, 5)] },
+          {
+            id: 'captions',
+            clips: [
+              textClip({
+                id: 't',
+                text: 'Hi there',
+                startSec: 0,
+                durationSec: 1,
+                words: [
+                  { text: 'Hi', startSec: 0 },
+                  { text: 'there', startSec: 0.4 },
+                ],
+                style,
+              }),
+            ],
+          },
+        ]),
+      ).notes.join(' ');
+    expect(titled({ highlight: { color: '#FFE600' } })).toMatch(
+      /word highlights and pop-ins aren't carried/i,
+    );
+    expect(titled({ pop: true })).toMatch(/word highlights and pop-ins aren't carried/i);
   });
 });
 

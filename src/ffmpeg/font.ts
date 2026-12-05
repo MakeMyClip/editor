@@ -668,6 +668,23 @@ function readGlyphWidths(path: string): GlyphWidths | null {
   });
 }
 
+/** How far below the baseline a font's descender line sits, in em, from its
+ *  `hhea` table; null when the file can't be read. */
+export function fontDescentOf(path: string): number | null {
+  try {
+    return withFontFile(path, (font) => {
+      const head = font.table('head');
+      const hhea = font.table('hhea');
+      if (!head || !hhea) return null;
+      const unitsPerEm = font.read(head, 18, 2).readUInt16BE(0);
+      if (unitsPerEm === 0) return null;
+      return -font.read(hhea, 6, 2).readInt16BE(0) / unitsPerEm;
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** A Unicode subtable of a `cmap` table as a lookup (formats 12 and 4). */
 export function parseCmap(cmap: Buffer): Coverage | null {
   const sub = unicodeSubtable(cmap);

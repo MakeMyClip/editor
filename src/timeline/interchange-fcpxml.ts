@@ -232,6 +232,11 @@ export function writeFcpxml(layout: Layout, projectName: string): FcpxmlResult {
         "Text outlines and shadows aren't carried, so captions and titles show without theirs. Add them in the editor's text inspector.",
       );
     }
+    if (title.style.highlight || title.style.pop) {
+      notes.add(
+        "Word highlights and pop-ins aren't carried: captions show each line in its plain style.",
+      );
+    }
     return (
       `<param${attrs({ name: 'Position', key: TITLE_POSITION_KEY, value: position })}/>` +
       `<param${attrs({ name: 'Alignment', key: TITLE_ALIGNMENT_KEY, value: alignment === 'left' ? '0 (Left)' : alignment === 'right' ? '2 (Right)' : '1 (Center)' })}/>` +
