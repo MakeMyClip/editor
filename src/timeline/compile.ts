@@ -893,8 +893,17 @@ function buildHardCutArgs(a: string, b: string, output: string): string[] {
 }
 
 /** Hard cut of two segments whose picture and sound cuts may differ (a
- *  timeline with split edits): picture joined to picture, sound to sound. */
-function buildSplitCutArgs(a: string, b: string, output: string): string[] {
+ *  timeline with split edits): picture joined to picture, sound to sound.
+ *  Joined separately, the streams no longer line up again at each cut, and every
+ *  segment's AAC frame padding (up to 21 ms) would push the sound later at each
+ *  join; so the part folded so far is first cut to its timeline lengths. */
+function buildSplitCutArgs(
+  a: string,
+  b: string,
+  output: string,
+  folded: { pictureSec: number; soundSec: number },
+): string[] {
+  const { pictureSec, soundSec } = folded;
   return [
     '-y',
     '-i',
@@ -902,7 +911,8 @@ function buildSplitCutArgs(a: string, b: string, output: string): string[] {
     '-i',
     b,
     '-filter_complex',
-    '[0:v][1:v]concat=n=2:v=1:a=0[v];[0:a][1:a]concat=n=2:v=0:a=1[a]',
+    `[0:v]trim=end=${pictureSec}[v0];[0:a]apad=whole_dur=${soundSec},atrim=end=${soundSec}[a0];` +
+      '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
     '-map',
     '[v]',
     '-map',
@@ -1112,7 +1122,10 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
       durationSec,
       isMoved(clip, picture) ? clipDuration(picture) : durationSec,
     );
-    return { clip, output: step.output, durationSec, shortestSec };
+    // How far this clip's picture runs past its sound (negative: stops short).
+    const pictureTailSec =
+      picture.startSec + clipDuration(picture) - (clip.startSec + clipDuration(clip));
+    return { clip, output: step.output, durationSec, shortestSec, pictureTailSec };
   });
 
   // Single clip: the segment IS the result — re-target it to the final output.
@@ -1178,7 +1191,10 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
       steps.push({
         label: `fold:cut:${i}`,
         args: hasSplitEdits
-          ? buildSplitCutArgs(accPath, seg.output, out)
+          ? buildSplitCutArgs(accPath, seg.output, out, {
+              pictureSec: accDur + (segments[i - 1]?.pictureTailSec ?? 0),
+              soundSec: accDur,
+            })
           : buildHardCutArgs(accPath, seg.output, out),
         output: out,
         textFiles: [],

@@ -114,14 +114,15 @@ describe('compileTimeline — split edits', () => {
     // A clip away from the split renders as before.
     expect(filterOf(c?.args ?? [])).not.toContain('trim=duration');
 
-    // Picture joins to picture and sound to sound, at every cut.
+    // Picture joins to picture and sound to sound, at every cut, each cut to
+    // where it ends on the timeline first so encoder padding can't add up.
     const folds = plan.steps.filter((s) => s.label.startsWith('fold:'));
-    expect(folds).toHaveLength(2);
-    for (const fold of folds) {
-      expect(filterOf(fold.args)).toBe(
-        '[0:v][1:v]concat=n=2:v=1:a=0[v];[0:a][1:a]concat=n=2:v=0:a=1[a]',
-      );
-    }
+    expect(folds.map((fold) => filterOf(fold.args))).toEqual([
+      '[0:v]trim=end=8.5[v0];[0:a]apad=whole_dur=10,atrim=end=10[a0];' +
+        '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
+      '[0:v]trim=end=20[v0];[0:a]apad=whole_dur=20,atrim=end=20[a0];' +
+        '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
+    ]);
     expect(plan.durationSec).toBe(25);
   });
 
@@ -143,6 +144,11 @@ describe('compileTimeline — split edits', () => {
     ]);
     expect(filterOf(c?.args ?? [])).toContain(',trim=duration=4.5[v]');
     expect(filterOf(c?.args ?? [])).toContain('atrim=duration=5[a]');
+    // b's held picture runs 0.5 s past its sound when c is joined on.
+    const lastFold = plan.steps.at(-1);
+    expect(filterOf(lastFold?.args ?? [])).toMatch(
+      /^\[0:v\]trim=end=20\.5\[v0\];.*atrim=end=20\[a0\]/,
+    );
   });
 
   it('generates silence for a split clip whose source has no sound', () => {
