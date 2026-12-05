@@ -350,7 +350,9 @@ async function refuseDroppedWords(
 ): Promise<boolean> {
   let words: ClipWord[];
   try {
-    words = clipWords((await sources.transcript(comp, lender.id)).transcript, lender);
+    words = clipWords((await sources.transcript(comp, lender.id)).transcript, lender, {
+      anyOverlap: true,
+    });
   } catch (err) {
     if (err instanceof NoTranscriptError) return false;
     throw err;

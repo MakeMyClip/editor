@@ -127,7 +127,13 @@ export async function planCaptions(
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor = (text: string): GlyphWidths | undefined => glyphWidthsFor(text, face);
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
-    groupCaptions(clipWords(transcript, clip), clipEndSec(clip), maxWords, maxWidth, widthsFor).map(
+    groupCaptions(
+      captionedWords(comp, transcript, clip),
+      clipEndSec(clip),
+      maxWords,
+      maxWidth,
+      widthsFor,
+    ).map(
       (cue): CompositionOp => ({
         op: 'addClip',
         trackId,
@@ -167,6 +173,28 @@ export async function planCaptions(
     track: trackId,
     warnings: added.length > 0 ? [fontFamilyNote(face)].filter((w) => w !== undefined) : [],
   };
+}
+
+/**
+ * A clip's words to caption. A word said across a plain split (the clip just
+ * before on the track plays the source right up to this one) is captioned on
+ * both clips when the one before lists it, so its caption doesn't stop
+ * mid-word; a split adds no word the clip before didn't show.
+ */
+function captionedWords(comp: Composition, transcript: Transcript, clip: MediaClip): ClipWord[] {
+  const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+  const before = (track?.clips ?? []).find(
+    (c): c is MediaClip =>
+      c.kind === 'media' &&
+      c.id !== clip.id &&
+      c.mediaId === clip.mediaId &&
+      Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
+      Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
+  );
+  const listed = clipWords(transcript, clip);
+  if (!before) return listed;
+  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
+  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
 }
 
 /** Where the next clip on a clip's track starts (Infinity when it's the last). */
@@ -356,6 +384,12 @@ export function joinWords(texts: string[]): string {
  *  followed by a closing quote or bracket. */
 export function endsSentence(text: string): boolean {
   return /[.!?。！？…]["')\]」』]?$/u.test(text);
+}
+
+/** Whether two neighboring words belong to one sentence: no sentence end and
+ *  no real pause between them. */
+export function midSentence(a: { text: string; endSec: number }, b: { startSec: number }): boolean {
+  return !endsSentence(a.text) && b.startSec - a.endSec < PAUSE_SEC;
 }
 
 const WIDE = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦\u{20000}-\u{3fffd}]/u;

@@ -37,7 +37,7 @@ import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
 import {
   clipWords,
   findRetakes,
-  planWordCut,
+  planWordCutInPauses,
   type Transcript,
   TranscriptError,
 } from './transcript.js';
@@ -521,7 +521,7 @@ export interface VerbContext {
   /** The registered media, for source lengths (split_edit). */
   media?: (comp: Composition) => Promise<Map<MediaId, MediaInfo>>;
   /** A media clip's source audio levels around a time (runs FFmpeg), for
-   *  placing a short's edges in pauses; null when the source has no sound. */
+   *  placing cut and short edges in pauses; null when the source has no sound. */
   speechLevels: SpeechLevelsLookup;
   /** Track a clip is placed on when the verb doesn't say. */
   defaultTrack: string;
@@ -667,12 +667,12 @@ export async function lowerVerb(
         verb.clipId,
         verb.transcriptId,
       );
-      const op = planWordCut(
+      const op = await planWordCutInPauses(
         comp,
         clip,
         transcript,
         [{ fromIndex: verb.fromIndex, toIndex: verb.toIndex }],
-        { media },
+        { media, levels: (atSec) => ctx.speechLevels(comp, clip.id, atSec), warn: ctx.warn },
       );
       if (!op) {
         throw new TranscriptError(
@@ -687,9 +687,13 @@ export async function lowerVerb(
         verb.clipId,
         verb.transcriptId,
       );
-      const op = planWordCut(comp, clip, transcript, findRetakes(clipWords(transcript, clip)), {
-        media,
-      });
+      const op = await planWordCutInPauses(
+        comp,
+        clip,
+        transcript,
+        findRetakes(clipWords(transcript, clip)),
+        { media, levels: (atSec) => ctx.speechLevels(comp, clip.id, atSec), warn: ctx.warn },
+      );
       return op ? [op] : [];
     }
     case 'caption_speech': {
