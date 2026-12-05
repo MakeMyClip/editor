@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -166,27 +166,62 @@ function coverageOf(path: string): Coverage | null {
  * (format 12) when there is one, else the BMP one (format 4).
  */
 export function readCoverage(path: string): Coverage | null {
+  return withFontFile(path, (font) => {
+    const cmap = font.table('cmap');
+    return cmap ? parseCmap(font.read(cmap, 0, cmap.length)) : null;
+  });
+}
+
+interface FontTable {
+  offset: number;
+  length: number;
+}
+
+/** A font's table directory and a reader for the tables it lists. */
+interface FontFile {
+  /** Where the table sits in the file, or undefined when the font has none. */
+  table(tag: string): FontTable | undefined;
+  /** `length` bytes from `at` into a table. */
+  read(table: FontTable, at: number, length: number): Buffer;
+}
+
+/**
+ * Open a TrueType/OpenType font, or the first font in a collection (.ttc):
+ * drawtext opens face 0. A damaged directory can claim any offset or length,
+ * so before anything is allocated, a read checks that its table lies inside
+ * the file and that it stays inside its table, and throws when either fails.
+ */
+function withFontFile<T>(path: string, use: (font: FontFile) => T): T {
+  const damaged = (): Error => new Error(`Damaged or truncated font file: ${path}`);
   const fd = openSync(path, 'r');
   try {
+    const size = fstatSync(fd).size;
     const read = (offset: number, length: number): Buffer => {
+      if (offset + length > size) throw damaged();
       const buf = Buffer.alloc(length);
       const n = readSync(fd, buf, 0, length, offset);
-      if (n < length) throw new Error(`Truncated font file: ${path}`);
+      if (n < length) throw damaged();
       return buf;
     };
-    let fontOffset = 0;
-    const head = read(0, 12);
-    if (head.toString('latin1', 0, 4) === 'ttcf') fontOffset = read(12, 4).readUInt32BE(0);
+    const fontOffset = read(0, 4).toString('latin1') === 'ttcf' ? read(12, 4).readUInt32BE(0) : 0;
     const numTables = read(fontOffset + 4, 2).readUInt16BE(0);
     const dir = read(fontOffset + 12, numTables * 16);
-    let cmap: Buffer | null = null;
+    const tables = new Map<string, FontTable>();
     for (let i = 0; i < numTables; i++) {
-      if (dir.toString('latin1', i * 16, i * 16 + 4) === 'cmap') {
-        cmap = read(dir.readUInt32BE(i * 16 + 8), dir.readUInt32BE(i * 16 + 12));
-        break;
-      }
+      const tag = dir.toString('latin1', i * 16, i * 16 + 4);
+      if (tables.has(tag)) continue;
+      tables.set(tag, {
+        offset: dir.readUInt32BE(i * 16 + 8),
+        length: dir.readUInt32BE(i * 16 + 12),
+      });
     }
-    return cmap ? parseCmap(cmap) : null;
+    return use({
+      table: (tag) => tables.get(tag),
+      read: (table, at, length) => {
+        if (table.offset + table.length > size || at + length > table.length) throw damaged();
+        return read(table.offset + at, length);
+      },
+    });
   } finally {
     closeSync(fd);
   }
@@ -237,37 +272,20 @@ export function glyphWidthsOf(path: string): GlyphWidths | null {
 }
 
 function readGlyphWidths(path: string): GlyphWidths | null {
-  const fd = openSync(path, 'r');
-  try {
-    const read = (offset: number, length: number): Buffer => {
-      const buf = Buffer.alloc(length);
-      const n = readSync(fd, buf, 0, length, offset);
-      if (n < length) throw new Error(`Truncated font file: ${path}`);
-      return buf;
-    };
-    let fontOffset = 0;
-    const head = read(0, 12);
-    if (head.toString('latin1', 0, 4) === 'ttcf') fontOffset = read(12, 4).readUInt32BE(0);
-    const numTables = read(fontOffset + 4, 2).readUInt16BE(0);
-    const dir = read(fontOffset + 12, numTables * 16);
-    const tables = new Map<string, Buffer>();
-    for (let i = 0; i < numTables; i++) {
-      const tag = dir.toString('latin1', i * 16, i * 16 + 4);
-      if (tag === 'cmap' || tag === 'head' || tag === 'hhea' || tag === 'hmtx') {
-        tables.set(tag, read(dir.readUInt32BE(i * 16 + 8), dir.readUInt32BE(i * 16 + 12)));
-      }
-    }
-    const cmap = tables.get('cmap');
-    const headTable = tables.get('head');
-    const hhea = tables.get('hhea');
-    const hmtx = tables.get('hmtx');
-    if (!cmap || !headTable || !hhea || !hmtx) return null;
-    const glyphId = parseCmapGlyphIds(cmap);
-    if (glyphId === null) return null;
-    const unitsPerEm = headTable.readUInt16BE(18);
-    const numMetrics = hhea.readUInt16BE(34);
+  return withFontFile(path, (font) => {
+    const cmap = font.table('cmap');
+    const head = font.table('head');
+    const hhea = font.table('hhea');
+    const hmtx = font.table('hmtx');
+    if (!cmap || !head || !hhea || !hmtx) return null;
+    const unitsPerEm = font.read(head, 18, 2).readUInt16BE(0);
+    const numMetrics = font.read(hhea, 34, 2).readUInt16BE(0);
     if (unitsPerEm === 0 || numMetrics === 0 || hmtx.length < numMetrics * 4) return null;
-    const lastAdvance = hmtx.readUInt16BE((numMetrics - 1) * 4);
+    const glyphId = parseCmapGlyphIds(font.read(cmap, 0, cmap.length));
+    if (glyphId === null) return null;
+    // The advances only: past them hmtx holds side bearings, which widths don't need.
+    const advances = font.read(hmtx, 0, numMetrics * 4);
+    const lastAdvance = advances.readUInt16BE((numMetrics - 1) * 4);
     // Caption planning re-measures each line as it grows, so the same code
     // points are looked up again and again; remember them instead of
     // walking the character map each time.
@@ -279,14 +297,12 @@ function readGlyphWidths(path: string): GlyphWidths | null {
         seen.set(cp, undefined);
         return undefined;
       }
-      const advance = gid < numMetrics ? hmtx.readUInt16BE(gid * 4) : lastAdvance;
+      const advance = gid < numMetrics ? advances.readUInt16BE(gid * 4) : lastAdvance;
       const em = advance / unitsPerEm;
       seen.set(cp, em);
       return em;
     };
-  } finally {
-    closeSync(fd);
-  }
+  });
 }
 
 /** A Unicode subtable of a `cmap` table as a lookup (formats 12 and 4). */
