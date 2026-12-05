@@ -178,7 +178,10 @@ export async function planCaptions(
 
   const look = request.preset ? captionLook(request.preset, comp) : undefined;
   const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
-  const style = { ...defaultCaptionStyle(comp, look?.style), ...request.style };
+  // The margins are made for what is drawn, the options included; a margin
+  // asked for is kept.
+  const asked = { ...look?.style, ...request.style };
+  const style = { ...defaultCaptionStyle(comp, asked), ...request.style };
   const maxWidth = captionWidthBudget(comp, style);
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor: CaptionFont = (text) => glyphWidthsFor(text, face);

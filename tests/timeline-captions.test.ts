@@ -655,6 +655,12 @@ describe('caption_speech verb', () => {
       padding: 18,
       margin: { x: 169, y: 498 },
     });
+    const outlined = await captionsOf({ background: null, outline: { width: 20, color: 'black' } });
+    expect(outlined[0]?.style.margin).toEqual({ x: 171, y: 500 });
+    const unboxed = await captionsOf({ style: 'clean-box', background: null });
+    expect(unboxed[0]?.style.margin).toEqual({ x: 151, y: 480 });
+    const placed = await captionsOf({ style: 'bold-yellow', margin: 300 });
+    expect(placed[0]?.style.margin).toEqual({ x: 163, y: 300 });
     expect(() => EditableVerbSchema.parse({ verb: 'caption_speech', style: 'neon' })).toThrow();
   });
 
