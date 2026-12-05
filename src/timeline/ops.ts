@@ -69,7 +69,7 @@ export type CompositionOp =
       op: 'setText';
       clipId: string;
       text?: string;
-      style?: Partial<TextStyle>;
+      style?: z.input<typeof TextStylePatchSchema>;
       /** Replace the whole style instead of merging (how undo restores it). */
       replaceStyle?: boolean;
     }
@@ -335,7 +335,10 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
         const set = Object.fromEntries(
           Object.entries(op.style).filter(([, value]) => value !== undefined),
         );
-        clip.style = TextStyleSchema.parse(op.replaceStyle ? set : { ...clip.style, ...set });
+        const style: Record<string, unknown> = op.replaceStyle ? set : { ...clip.style, ...set };
+        // A font set to null goes back to the default, which the stored style leaves out.
+        for (const key of ['fontFamily', 'fontWeight']) if (style[key] === null) delete style[key];
+        clip.style = TextStyleSchema.parse(style);
       }
       break;
     }

@@ -11,7 +11,13 @@ import {
   readDocOpLog,
   undoLastDocOp,
 } from '../src/timeline/document-store.js';
-import { applyOps, type CompositionOp, mediaClip, videoTrack } from '../src/timeline/ops.js';
+import {
+  applyOps,
+  type CompositionOp,
+  mediaClip,
+  textClip,
+  videoTrack,
+} from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
 import { type Transcript, TranscriptError } from '../src/timeline/transcript.js';
 import {
@@ -89,6 +95,53 @@ describe('lowerVerb', () => {
         clip: { kind: 'text', text: 'hi', durationSec: 3, style: { color: 'red' } },
       },
     ]);
+  });
+
+  it('text verbs take a font family and weight, and warn when the family is not installed', async () => {
+    const warnings: string[] = [];
+    const warned: VerbContext = { ...ctx(), warn: (w) => warnings.push(w) };
+    const family = 'Not An Installed Family';
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'add_text', text: 'hi', durationSec: 3, fontFamily: family, fontWeight: 900 },
+        warned,
+      ),
+    ).toMatchObject([
+      { op: 'addTrack' },
+      { op: 'addClip', clip: { style: { fontFamily: family, fontWeight: 900 } } },
+    ]);
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'edit_text', clipId: 't1', fontFamily: null, fontWeight: null },
+        warned,
+      ),
+    ).toEqual([{ op: 'setText', clipId: 't1', style: { fontFamily: null, fontWeight: null } }]);
+    expect(warnings).toEqual([expect.stringMatching(/^Not An Installed Family isn't installed/)]);
+    // An edit of a clip that keeps its family warns from the clip's own font and text.
+    const styled = applyOps(empty, [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({
+          id: 't1',
+          text: 'hi',
+          startSec: 0,
+          durationSec: 2,
+          style: { fontFamily: family },
+        }),
+      },
+    ]);
+    warnings.length = 0;
+    await lowerVerb(styled, { verb: 'edit_text', clipId: 't1', fontWeight: 900 }, warned);
+    await lowerVerb(styled, { verb: 'edit_text', clipId: 't1', color: 'red' }, warned);
+    await lowerVerb(styled, { verb: 'edit_text', clipId: 't1', fontFamily: null }, warned);
+    expect(warnings).toEqual([expect.stringMatching(/^Not An Installed Family isn't installed/)]);
+    expect(
+      EditableVerbSchema.safeParse({ verb: 'edit_text', clipId: 't1', fontWeight: 950 }).success,
+    ).toBe(false);
   });
 
   it('edit verbs lower 1:1 to ops', async () => {

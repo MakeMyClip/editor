@@ -1,3 +1,4 @@
+import { fontFamilyNotes } from './ffmpeg/font.js';
 import { appendOp } from './session/store.js';
 import {
   CaptionError,
@@ -86,7 +87,7 @@ Every command works on the main timeline unless --timeline <id> names another
 
   clip timeline new [--width W --height H --fps F --background C --fit contain|cover]
   clip timeline add-media <path> [<inSec> <outSec>] [--start S] [--track T]
-  clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C]
+  clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C] [--font-family F --font-weight W]
   clip timeline add-color <durationSec> [--color C] [--start S] [--track T]
   clip timeline transition <afterClipId> [<kind>] [<durationSec>] [--track T]
   clip timeline split-edit <clipId> <L|J|none> [--word N] [--transcript <id>] [--offset S] [--dry-run]
@@ -99,7 +100,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline transcribe [<clipId>] [--sentences] [--from S] [--to S] [--model <model.bin>] [--language <code>]
   clip timeline cut-words <clipId> <fromIndex> <toIndex> [--transcript <id>]
   clip timeline remove-retakes <clipId> [--dry-run] [--transcript <id>]
-  clip timeline captions [<clipId>] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--dry-run]
+  clip timeline captions [<clipId>] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--font-family F --font-weight W] [--dry-run]
   clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]
   clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
   clip timeline presets [<name>]
@@ -220,6 +221,22 @@ function loudnessValue(value: string, usage: string): number | null {
   return parsed.data;
 }
 
+/** `--font-family` and `--font-weight`, checked, as text style fields. */
+function fontFlags(flags: Record<string, string>): Pick<TextStyle, 'fontFamily' | 'fontWeight'> {
+  const face: Pick<TextStyle, 'fontFamily' | 'fontWeight'> = {};
+  if (flags['font-family']) face.fontFamily = flags['font-family'];
+  const weight = optionalNum('font-weight', flags['font-weight']);
+  if (weight !== undefined) {
+    if (!Number.isInteger(weight) || weight < 100 || weight > 900) {
+      throw new Error(
+        `--font-weight must be a whole number from 100 to 900 (700 is bold), got "${flags['font-weight']}".`,
+      );
+    }
+    face.fontWeight = weight;
+  }
+  return face;
+}
+
 /** A short, human-readable label for a clip (for `show` / `at`). */
 function clipLabel(clip: Clip): string {
   switch (clip.kind) {
@@ -308,6 +325,8 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (flags.color) style.color = flags.color;
       if (flags.background) style.background = flags.background;
       if (flags.anchor) style.anchor = flags.anchor;
+      const face = fontFlags(flags);
+      Object.assign(style, face);
       const clip = textClip({
         id: makeClipId(),
         text,
@@ -318,7 +337,14 @@ export async function runTimeline(args: string[]): Promise<void> {
       await mutateComposition([...ensureTrack(comp, trackId), { op: 'addClip', trackId, clip }], {
         timeline,
       });
-      out({ added: 'text', clipId: clip.id, trackId, startSec: start });
+      const notes = fontFamilyNotes({ family: face.fontFamily, weight: face.fontWeight }, [text]);
+      out({
+        added: 'text',
+        clipId: clip.id,
+        trackId,
+        startSec: start,
+        ...(notes.length > 0 ? { warnings: notes } : {}),
+      });
       return;
     }
 
@@ -834,6 +860,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (flags.background)
         style.background = flags.background === 'none' ? null : flags.background;
       if (flags.anchor) style.anchor = AnchorSchema.parse(flags.anchor);
+      Object.assign(style, fontFlags(flags));
       const comp = await readComposition(timeline);
       const margin = optionalNum('margin', flags.margin);
       if (margin !== undefined) {
@@ -856,7 +883,12 @@ export async function runTimeline(args: string[]): Promise<void> {
         },
         (id, transcriptId) => storedTranscriptForClip(comp, id, media, transcriptId),
       );
-      const report = { captions: plan.captions, clipIds: plan.clipIds, track: plan.track };
+      const report = {
+        captions: plan.captions,
+        clipIds: plan.clipIds,
+        track: plan.track,
+        ...(plan.warnings.length > 0 ? { warnings: plan.warnings } : {}),
+      };
       if (flags['dry-run'] || plan.ops.length === 0) {
         out({ ...report, applied: false, ...(flags['dry-run'] ? { dryRun: true } : {}) });
         return;

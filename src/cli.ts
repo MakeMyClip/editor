@@ -10,6 +10,7 @@ import { chromaKey } from './tools/chroma-key.js';
 import { concat } from './tools/concat.js';
 import { deleteOp } from './tools/delete-op.js';
 import { doctor, formatDoctorReport } from './tools/doctor.js';
+import { fonts, formatFontsReport } from './tools/fonts.js';
 import { highlightReel } from './tools/highlight-reel.js';
 import { ingest } from './tools/ingest.js';
 import { inspect } from './tools/inspect.js';
@@ -79,6 +80,8 @@ Setup:
   clip doctor [--json]              Check Node, FFmpeg and its filters, the workspace, the
                                     caption font and the optional whisper.cpp; print a fix
                                     for each problem. Exits 1 when the editor can't run.
+  clip fonts [--json]               List recommended caption fonts, whether each is
+                                    installed, and where to get it (nothing is downloaded).
 
 Session safety (these tools do not log themselves):
   clip snapshot [<label>]           Save the current session as a named snapshot.
@@ -561,6 +564,14 @@ async function main(argv: string[]): Promise<void> {
     };
     const result = await runAndLog('stabilize', stabilizeArgs, () => stabilize(stabilizeArgs));
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+
+  if (command === 'fonts') {
+    const result = await fonts();
+    process.stdout.write(
+      args.includes('--json') ? `${JSON.stringify(result, null, 2)}\n` : formatFontsReport(result),
+    );
     return;
   }
 
