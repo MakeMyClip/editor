@@ -827,6 +827,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
           [0x20, 0x20, 0.25],
           [0x41, 0x5a, 0.6],
           [0x5d0, 0x5ea, 0.5],
+          [0x2661, 0x2661, 0.8],
         ],
         { ascender: 0.8, descender: 0.2 },
       ),
@@ -984,6 +985,42 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(drawtexts(plan.steps[0]?.args)).toHaveLength(6);
       compileTimeline(title({}), ctx({ fontFor: recording }));
       expect(asked).toEqual([true, false]);
+    });
+
+    it('gives a variation selector the font has no glyph for no room', () => {
+      const filters = drawtexts(
+        drawn(
+          timed(
+            { highlight: { color: 'yellow' } },
+            [
+              { text: '♡\uFE0F', startSec: 0 },
+              { text: 'one', startSec: 0.5 },
+            ],
+            { text: '♡\uFE0F one' },
+          ),
+        )[0]?.args,
+      );
+      // ♡ is 0.8 em and the space 0.25: "ONE" starts 105 px in.
+      expect(filters.map((f) => f.x)).toEqual([0, 105, 0, 105].map((x) => `(w-285)/2+${x}`));
+    });
+
+    it('names word files by position, apart from any clip id', () => {
+      const plan = compileTimeline(
+        captioned([
+          timed({ highlight: { color: 'yellow' } }, spoken, { startSec: 0.5 }),
+          textClip({
+            id: 'c1-w0',
+            text: 'other',
+            startSec: 2,
+            durationSec: 1,
+            style: { anchor: 'top-center' },
+          }),
+        ]),
+        ctx({ fontFor }),
+      );
+      const paths = plan.steps[0]?.textFiles.map((f) => f.path) ?? [];
+      expect(paths).toHaveLength(4);
+      expect(new Set(paths).size).toBe(4);
     });
 
     it('draws the line whole when it cannot lay it out word by word', () => {

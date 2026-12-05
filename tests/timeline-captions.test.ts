@@ -149,6 +149,23 @@ describe('groupCaptions', () => {
     expect(apart.map((c) => c.text)).toEqual(['a', 'b']);
   });
 
+  it('counts the wider gaps between the words of each line it measures', () => {
+    const words = spoken('ab cd ab');
+    const two = textWidthEm('ab cd');
+    // Two words and their one gap fit, at any number of words a line.
+    for (const maxWords of [3, 12]) {
+      expect(
+        groupCaptions(words, 10, maxWords, two + 0.15, undefined, 1, undefined, 0.1).map(
+          (c) => c.text,
+        ),
+      ).toEqual(['ab cd', 'ab']);
+    }
+    // A gap wider than the room left splits them.
+    expect(
+      groupCaptions(words, 10, 12, two + 0.15, undefined, 1, undefined, 0.2).map((c) => c.text),
+    ).toEqual(['ab', 'cd', 'ab']);
+  });
+
   it('gives each caption at least a frame at the given rate', () => {
     const textsAt = (words: ClipWord[], maxWords: number, fps: number): string[] =>
       groupCaptions(
@@ -719,6 +736,39 @@ describe('caption_speech verb', () => {
     expect(single[0]?.style).toMatchObject({ pop: true, margin: { x: 160, y: 768 } });
     expect(single[0]).not.toHaveProperty('words');
     expect((await captionsOf(cutRecording(), 'one-word'))[0]?.style.anchor).toBe('center');
+  });
+
+  it("lights a caption's first word from its start, and no word before the one ahead", async () => {
+    currentDoc = cutRecording();
+    // "late" is said 10 ms before the clip ends, so its caption starts a frame
+    // earlier; "b" and "c" come back from the transcript out of order.
+    const words = [
+      word(0, 'a', 0, 0.3),
+      word(1, 'b', 0.6, 0.8),
+      word(2, 'c', 0.4, 0.9),
+      word(3, 'late', 1.99, 2),
+    ];
+    const plan = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'word-highlight' },
+      lookup(new Map([[M, transcriptOf(M, words)]])),
+      counter(),
+    );
+    const clips = plan.ops.flatMap((op) =>
+      op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip] : [],
+    );
+    expect(clips.map((c) => [c.text, c.startSec < 1.99, c.words])).toEqual([
+      [
+        'a b c',
+        true,
+        [
+          { text: 'a', startSec: 0 },
+          { text: 'b', startSec: 0.6 },
+          { text: 'c', startSec: 0.6 },
+        ],
+      ],
+      ['late', true, [{ text: 'late', startSec: 0 }]],
+    ]);
   });
 
   it('fits a popping word at the size it pops to', () => {

@@ -6,6 +6,7 @@ import {
   fontFileFor,
   fontLineMetricsOf,
   glyphWidthsOf,
+  isInvisible,
   MissingFontError,
 } from '../ffmpeg/font.js';
 import { invalidColorMessage, isColor } from './color.js';
@@ -530,6 +531,8 @@ function atempoChain(factor: number): string {
 const SEG_PREFIX = 'tl-seg';
 const FOLD_PREFIX = 'tl-fold';
 const TEXT_PREFIX = 'tl-text';
+/** Text files of single words, named by position, so no clip id can match one. */
+const WORD_PREFIX = 'tl-word';
 
 /** A disambiguating infix for intermediate filenames — `<tag>-` when a tag is
  *  set (a preview's collision-free paths), empty otherwise (export's stable ones). */
@@ -568,25 +571,39 @@ function clipChains(
   const end = clipEndSec(clip);
   const segment = { startSec: clip.startSec, ratio };
 
+  const wordFiles = (n: number): string =>
+    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}`);
+
   if (clip.kind === 'text') {
-    const base = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}`);
+    const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
     // Words drawn one at a time are placed by the font's measurements, so
     // they need its file even in Latin.
     const isTimed = Boolean(clip.style.highlight && clip.words?.length);
-    const drawn = textDrawing(clip, fontFor(ctx, clip, isTimed), base, segment);
+    const drawn = textDrawing(
+      clip,
+      fontFor(ctx, clip, isTimed),
+      { line, words: wordFiles(0) },
+      segment,
+    );
     textFiles.push(...drawn.files);
     fx.unshift(...drawn.filters);
   }
 
-  for (const overlay of overlays) {
+  for (const [n, overlay] of overlays.entries()) {
     const from = Math.max(overlay.startSec, clip.startSec);
     const to = Math.min(clipEndSec(overlay), end);
     if (to - from <= ABUT_EPSILON) continue;
-    const base = resolve(
+    const line = resolve(
       ctx.dir,
-      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}-${overlay.id}`,
+      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}-${overlay.id}.txt`,
     );
-    const drawn = textDrawing(overlay, fontFor(ctx, overlay, true), base, segment, { from, to });
+    const drawn = textDrawing(
+      overlay,
+      fontFor(ctx, overlay, true),
+      { line, words: wordFiles(n + 1) },
+      segment,
+      { from, to },
+    );
     textFiles.push(...drawn.files);
     fx.push(...drawn.filters);
   }
@@ -942,12 +959,12 @@ const POP_SEC = 0.1;
  * `segment.ratio` times as long; `window` is the part of the clip inside it,
  * when the clip isn't the segment itself. A clip with word timings and a
  * highlight is drawn a word at a time; otherwise the line is drawn whole.
- * `base` is the text files' path without its extension.
+ * `paths` are the line's text file and the start of its words' file names.
  */
 function textDrawing(
   clip: TextClip,
   fontFile: string | undefined,
-  base: string,
+  paths: { line: string; words: string },
   segment: { startSec: number; ratio: number },
   window?: { from: number; to: number },
 ): { filters: string[]; files: StepSideFile[] } {
@@ -959,7 +976,7 @@ function textDrawing(
     const pop = clip.style.pop
       ? { atSec: at(clip.startSec), sec: seconds(POP_SEC * segment.ratio) }
       : undefined;
-    const path = `${base}.txt`;
+    const path = paths.line;
     return {
       filters: [
         drawtextFilter(path, clip, fontFile, {
@@ -977,7 +994,7 @@ function textDrawing(
   const files: StepSideFile[] = [];
   if (clip.style.background) {
     // The line's box, under the words: the whole line, its letters see-through.
-    const path = `${base}.txt`;
+    const path = paths.line;
     files.push({ path, content: drawnText(clip.text, clip.style) });
     filters.push(
       drawtextFilter(path, clip, fontFile, {
@@ -987,7 +1004,7 @@ function textDrawing(
     );
   }
   words.pieces.forEach((piece, i) => {
-    const path = `${base}-w${i}.txt`;
+    const path = `${paths.words}-${i}.txt`;
     files.push({ path, content: piece.text });
     const next = words.pieces[i + 1];
     const start = Math.max(from, clip.startSec + piece.startSec);
@@ -1033,9 +1050,11 @@ function wordLayout(
   const em = (text: string): number | null => {
     let sum = 0;
     for (const ch of text) {
-      const width = widths(ch.codePointAt(0) ?? 0);
-      if (width === undefined) return null;
-      sum += width;
+      const cp = ch.codePointAt(0) ?? 0;
+      const width = widths(cp);
+      // A variation selector or joiner the font has no glyph for takes no room.
+      if (width === undefined && !isInvisible(cp)) return null;
+      sum += width ?? 0;
     }
     return sum;
   };

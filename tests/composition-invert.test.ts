@@ -231,6 +231,19 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     }
   });
 
+  it('refuses word times that go back', () => {
+    const words = [
+      { text: 'a', startSec: 1 },
+      { text: 'b', startSec: 0.5 },
+    ];
+    expect(() => CompositionOpSchema.parse({ op: 'setText', clipId: 't1', words })).toThrow(
+      /must not decrease/,
+    );
+    expect(() => textClip({ text: 'a b', durationSec: 2, startSec: 0, words })).toThrow(
+      /must not decrease/,
+    );
+  });
+
   it("splitClip (text) times the second half's words from its own start", () => {
     const doc = applyOps(richDoc(), [
       {

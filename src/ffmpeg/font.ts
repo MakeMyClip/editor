@@ -528,7 +528,7 @@ export function parseFamilyName(table: Buffer): string | null {
 
 /** Spaces, format characters and variation selectors (the U+FE0F in ♥️) draw
  *  nothing of their own, so no font needs them. */
-function isInvisible(cp: number): boolean {
+export function isInvisible(cp: number): boolean {
   return /[\p{White_Space}\p{Cf}\p{Variation_Selector}]/u.test(String.fromCodePoint(cp));
 }
 

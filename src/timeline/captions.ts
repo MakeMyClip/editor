@@ -25,6 +25,7 @@ import {
   makeClipId,
   type TextStyle,
   TextStyleSchema,
+  type TextWord,
 } from './composition.js';
 import { type CompositionOp, textClip, videoTrack } from './ops.js';
 import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './transcript.js';
@@ -251,11 +252,10 @@ export async function planCaptions(
   const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
   // The margins are made for what is drawn, the options included.
   const style = defaultCaptionStyle(comp, { ...look?.style, ...request.style });
-  // A highlight box widens the gaps between words, which the line must fit
-  // too, and a pop draws the line larger at first.
-  const maxWidth =
-    (captionWidthBudget(comp, style) - ((maxWords - 1) * wordGapPx(style)) / style.fontSize) /
-    popGrowth(style);
+  // A pop draws the line larger at first, and a highlight box widens the
+  // gaps between words, which the line must fit too.
+  const maxWidth = captionWidthBudget(comp, style) / popGrowth(style);
+  const gapEm = wordGapPx(style) / style.fontSize;
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor = captionFonts(face);
   const drawn = (text: string): string => drawnText(text, style);
@@ -268,6 +268,7 @@ export async function planCaptions(
       widthsFor,
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
       drawn,
+      gapEm,
     ).map(
       (cue): CompositionOp => ({
         op: 'addClip',
@@ -278,13 +279,7 @@ export async function planCaptions(
           startSec: cue.startSec,
           durationSec: roundMs(cue.endSec - cue.startSec),
           // A highlight draws the word being spoken, so it keeps when each is.
-          ...(style.highlight && {
-            words: cue.words.map((w) => ({
-              text: w.text,
-              // A caption can start a frame after its first word.
-              startSec: roundMs(Math.max(0, w.startSec - cue.startSec)),
-            })),
-          }),
+          ...(style.highlight && { words: wordTimes(cue) }),
           style: fitCaptionStyle(
             drawn(cue.text),
             style,
@@ -332,6 +327,17 @@ export async function planCaptions(
         : []),
     ],
   };
+}
+
+/** When each of a caption's words is said, from the caption's start. The
+ *  first is lit from the start, which can be a frame before or after it is
+ *  said, and none starts before the one ahead of it. */
+function wordTimes(cue: CaptionCue): TextWord[] {
+  let last = 0;
+  return cue.words.map((w, i) => {
+    last = i === 0 ? 0 : Math.max(last, roundMs(w.startSec - cue.startSec));
+    return { text: w.text, startSec: last };
+  });
 }
 
 /** How much larger than its size a style draws text at first. */
@@ -516,7 +522,8 @@ export function fitCaptionStyle(
  * the widths of the font a line is drawn with (null when no font has all of
  * its glyphs); it is asked for each candidate line, since export picks the
  * font per caption by its text. `drawn` turns a line into the text drawn
- * (capitals, say), which is what gets measured.
+ * (capitals, say), which is what gets measured, and `gapEm` how much wider
+ * than a space each gap between its words is drawn.
  *
  * A break leaves the captions on both sides of it at least `frameMs` (by
  * default, a millisecond; `captionFrameMs` gives a frame): a caption whose word
@@ -538,6 +545,7 @@ export function groupCaptions(
   widthsFor: CaptionFont = () => undefined,
   frameMs = 1,
   drawn: (text: string) => string = (text) => text,
+  gapEm = 0,
 ): CaptionCue[] {
   const groups: { words: ClipWord[]; startSec: number }[] = [];
   let current: ClipWord[] = [];
@@ -571,7 +579,7 @@ export function groupCaptions(
         (current.length >= maxWords ||
           word.startSec - prev.endSec > PAUSE_SEC ||
           endsSentence(prev.text) ||
-          tooWide(drawn(longer), maxWidthEm, fontOf))) ||
+          tooWide(drawn(longer), maxWidthEm - current.length * gapEm, fontOf))) ||
       (fontOf(drawn(longer)) === null &&
         fontOf(drawn(line)) !== null &&
         shownMs(currentStart, start) >= 1 &&

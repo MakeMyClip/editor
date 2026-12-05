@@ -247,6 +247,16 @@ export type MediaClip = z.infer<typeof MediaClipSchema>;
 export const TextWordSchema = z.object({ text: z.string().min(1), startSec: z.number() });
 export type TextWord = z.infer<typeof TextWordSchema>;
 
+/** A text clip's words in order; each starts no earlier than the one before. */
+export const TextWordsSchema = z
+  .array(TextWordSchema)
+  .refine(
+    (words) => words.every((w, i) => i === 0 || w.startSec >= (words[i - 1]?.startSec ?? 0)),
+    {
+      message: "A text clip's word start times must not decrease.",
+    },
+  );
+
 /** A generated text layer (title, caption, lower-third). */
 export const TextClipSchema = z.object({
   kind: z.literal('text'),
@@ -255,7 +265,7 @@ export const TextClipSchema = z.object({
   durationSec: z.number().positive(),
   /** The text's words in order, timed to the speech, for a style's
    *  `highlight`. A change of text drops them. */
-  words: z.array(TextWordSchema).optional(),
+  words: TextWordsSchema.optional(),
   // `.default(fn)` (not `.default({})`): the default value must be the schema's
   // OUTPUT type, so materialize it by parsing an empty object through the field
   // defaults rather than handing Zod a bare `{}`.
