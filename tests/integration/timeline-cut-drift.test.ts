@@ -208,7 +208,56 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
 
     const flash = frameLuma(output).findIndex((y) => y > 128) / FPS;
     const beep = samples(output).findIndex((x) => Math.abs(x) > 0.1) / RATE;
-    expect(Math.abs(flash - 1.5)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
+    // The cut falls between frames, so the picture inside b may sit a frame
+    // off (FFmpeg 6 and 7 seek to different sides of it).
+    expect(Math.abs(flash - 1.5)).toBeLessThanOrEqual(1 / FPS + 1e-6);
+    expect(Math.abs(beep - 1.5)).toBeLessThan(0.005);
+  }, 120_000);
+
+  it('keeps the picture of a source that starts late over its sound', async () => {
+    // The picture starts 0.3 s after the sound; its flash sits over the beep
+    // at 1.5 s. The join renumbers frames from zero, which is safe only while
+    // each segment's picture starts at zero too.
+    const picture = join(dir, 'late.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `color=c=black:s=160x120:r=${FPS}:d=5.7`],
+      ...['-vf', "drawbox=w=iw:h=ih:color=white:t=fill:enable='eq(n,36)'"],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', picture],
+    ]);
+    const source = join(dir, 'late-picture.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `aevalsrc='0.5*sin(2*PI*3000*t)*between(t,1.5,1.6)':s=${RATE}:d=6`],
+      ...['-itsoffset', '0.3', '-i', picture],
+      ...['-map', '1:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'aac', source],
+    ]);
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: FPS }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.01, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'b',
+          mediaId: M,
+          sourceInSec: 1.01,
+          sourceOutSec: 2.5,
+          startSec: 1.01,
+        }),
+      },
+    ]);
+    const output = join(dir, 'late-picture-cut.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    await runPlan(compileTimeline(doc, { media, dir, output }));
+
+    const flash = frameLuma(output).findIndex((y) => y > 128) / FPS;
+    const beep = samples(output).findIndex((x) => Math.abs(x) > 0.1) / RATE;
+    expect(Math.abs(flash - 1.5)).toBeLessThanOrEqual(1 / FPS + 1e-6);
     expect(Math.abs(beep - 1.5)).toBeLessThan(0.005);
   }, 120_000);
 });

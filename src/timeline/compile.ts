@@ -1013,48 +1013,48 @@ function buildFoldArgs(
     `[${input}:a]aresample=async=1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
   const { aEnd, bStart, bEnd } = span;
   const start = frame(bStart.pictureSec);
-  // At least a frame and a sample, so a first clip shorter than half a frame
-  // still joins; the next join takes that frame back off.
-  let aFrames = Math.max(1, frame(aEnd.pictureSec));
-  let bFrames = frame(bEnd.pictureSec) - start;
+  const end = frame(bEnd.pictureSec);
+  let aFrames = frame(aEnd.pictureSec);
+  let bFrames = end - start;
+  // At least a sample, so a first clip shorter than half a sample still joins.
   const aSamples = Math.max(1, sample(aEnd.soundSec));
   const bSamples = Math.max(1, sample(bEnd.soundSec) - sample(bStart.soundSec));
+  const soundCut = '[a0][a1]concat=n=2:v=0:a=1[a]';
   let graph: string[];
   if (transition) {
     // The blend starts on a frame, and each side keeps enough picture to last
-    // through it (the blend drops the rest of `a`). The sound overlaps by
-    // exactly the samples the two sides share.
+    // through it (the blend drops the rest of `a`); what it adds past the
+    // timeline end comes off again. The sound overlaps by exactly the samples
+    // the two sides share, if any.
     const blendFrames = Math.ceil(transition.durationSec * fps);
     aFrames = Math.max(aFrames, start + blendFrames);
     bFrames = Math.max(bFrames, blendFrames);
+    const overlap = aSamples - sample(bStart.soundSec);
     graph = [
       picture(0, aFrames),
       sound(0, aSamples),
       picture(1, bFrames),
       sound(1, bSamples),
-      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps}[v]`,
-      `[a0][a1]acrossfade=ns=${aSamples - sample(bStart.soundSec)}[a]`,
-    ];
-  } else if (bFrames < 1) {
-    // A clip shorter than half a frame gets no frame of its own; its sound
-    // still joins.
-    graph = [
-      picture(0, aFrames),
-      sound(0, aSamples),
-      sound(1, bSamples),
-      `[v0]setpts=N/(${fps}*TB)[v]`,
-      '[a0][a1]concat=n=2:v=0:a=1[a]',
+      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps},trim=end_frame=${end}[v]`,
+      overlap > 0 ? `[a0][a1]acrossfade=ns=${overlap}[a]` : soundCut,
     ];
   } else {
+    // A side shorter than half a frame gets no frame of its own; its sound
+    // still joins. When neither side has a frame, one stays, so there is a
+    // picture, and the next join's count from the timeline start corrects it.
+    const hasA = aFrames > 0 || bFrames < 1;
+    const hasB = bFrames > 0;
+    const pictures = hasA && hasB ? '[v0][v1]concat=n=2:v=1:a=0,' : hasA ? '[v0]' : '[v1]';
     // Frame-numbered timestamps, so a one-frame side can't leave two frames on
-    // one time.
+    // one time; `fps` then gives each frame its length, without which FFmpeg 7
+    // ends the file at the last frame's start and players drop that frame.
     graph = [
-      picture(0, aFrames),
+      ...(hasA ? [picture(0, Math.max(1, aFrames))] : []),
       sound(0, aSamples),
-      picture(1, bFrames),
+      ...(hasB ? [picture(1, bFrames)] : []),
       sound(1, bSamples),
-      `[v0][v1]concat=n=2:v=1:a=0,setpts=N/(${fps}*TB)[v]`,
-      '[a0][a1]concat=n=2:v=0:a=1[a]',
+      `${pictures}setpts=N/(${fps}*TB),fps=${fps}[v]`,
+      soundCut,
     ];
   }
   return [

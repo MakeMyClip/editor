@@ -123,12 +123,12 @@ describe('compileTimeline — split edits', () => {
         '[0:a]aresample=async=1:first_pts=0,apad=whole_len=480000,atrim=end_sample=480000[a0];' +
         '[1:v]tpad=stop_mode=clone:stop=345,trim=end_frame=345[v1];' +
         '[1:a]aresample=async=1:first_pts=0,apad=whole_len=480000,atrim=end_sample=480000[a1];' +
-        '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v];[a0][a1]concat=n=2:v=0:a=1[a]',
+        '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
       '[0:v]tpad=stop_mode=clone:stop=600,trim=end_frame=600[v0];' +
         '[0:a]aresample=async=1:first_pts=0,apad=whole_len=960000,atrim=end_sample=960000[a0];' +
         '[1:v]tpad=stop_mode=clone:stop=150,trim=end_frame=150[v1];' +
         '[1:a]aresample=async=1:first_pts=0,apad=whole_len=240000,atrim=end_sample=240000[a1];' +
-        '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v];[a0][a1]concat=n=2:v=0:a=1[a]',
+        '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
     ]);
     expect(plan.durationSec).toBe(25);
   });
