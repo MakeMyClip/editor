@@ -114,16 +114,21 @@ describe('compileTimeline — split edits', () => {
     // A clip away from the split renders as before.
     expect(filterOf(c?.args ?? [])).not.toContain('trim=duration');
 
-    // Picture joins to picture and sound to sound, at every cut, each cut to
-    // where it ends on the timeline first so encoder padding can't add up.
+    // Picture joins to picture and sound to sound, at every cut, each side cut
+    // to where it ends on the timeline first (in frames at 30 fps and samples
+    // at 48 kHz) so encoder padding can't add up.
     const folds = plan.steps.filter((s) => s.label.startsWith('fold:'));
     expect(folds.map((fold) => filterOf(fold.args))).toEqual([
-      '[0:v]tpad=stop_mode=clone:stop_duration=8.5,trim=end=8.5[v0];' +
-        '[0:a]apad=whole_dur=10,atrim=end=10[a0];' +
-        '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
-      '[0:v]tpad=stop_mode=clone:stop_duration=20,trim=end=20[v0];' +
-        '[0:a]apad=whole_dur=20,atrim=end=20[a0];' +
-        '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
+      '[0:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=255,trim=end_frame=255[v0];' +
+        '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=480000,atrim=end_sample=480000[a0];' +
+        '[1:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=345,trim=end_frame=345[v1];' +
+        '[1:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=480000,atrim=end_sample=480000[a1];' +
+        '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
+      '[0:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=600,trim=end_frame=600[v0];' +
+        '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=960000,atrim=end_sample=960000[a0];' +
+        '[1:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=150,trim=end_frame=150[v1];' +
+        '[1:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=240000,atrim=end_sample=240000[a1];' +
+        '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
     ]);
     expect(plan.durationSec).toBe(25);
   });
@@ -148,7 +153,9 @@ describe('compileTimeline — split edits', () => {
     expect(filterOf(c?.args ?? [])).toContain('atrim=duration=5[a]');
     // b's held picture runs 0.5 s past its sound when c is joined on.
     const lastFold = plan.steps.at(-1);
-    expect(filterOf(lastFold?.args ?? [])).toMatch(/,trim=end=20\.5\[v0\];.*atrim=end=20\[a0\]/);
+    expect(filterOf(lastFold?.args ?? [])).toMatch(
+      /,trim=end_frame=615\[v0\];.*atrim=end_sample=960000\[a0\]/,
+    );
   });
 
   it('generates silence for a split clip whose source has no sound', () => {

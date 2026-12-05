@@ -1,0 +1,3 @@
+# Frame-accurate picture at cuts that fall between frames
+
+Export starts each clip's picture on the frame nearest its timeline start, but still reads the source from the clip's exact in-point, so the picture inside a clip can sit up to half a frame off that start, and a frame up to one frame from where the timeline puts it (5 of 100 sync markers in a silence-cut test, sound exact). Read each segment's picture from the in-point shifted by the same rounding, so every frame is within half a frame. The frame preview (`buildFrameAtPlan`) still picks the clip by its exact start, so within half a frame of such a cut it can show the outgoing clip where export shows the incoming one: pick the clip, and the frame inside it, by the same boundaries.
