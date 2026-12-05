@@ -12,6 +12,7 @@ import {
   type Composition,
   clipEndSec,
   FitSchema,
+  MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   makeClipId,
   TargetLufsSchema,
@@ -30,6 +31,7 @@ import {
 import { MAIN_TIMELINE, type MediaId, TimelineIdSchema } from './schema.js';
 import { checkShortTimelines, planShort, type SpeechLevelsLookup } from './shorts.js';
 import { SensitivitySchema, type SilenceCut } from './silence.js';
+import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
 import {
   clipWords,
   findRetakes,
@@ -376,6 +378,33 @@ const EDITABLE_VERB_SCHEMAS = [
       .describe('Rebuild this timeline when it already holds a short (default: refuse).'),
   }),
   z.object({
+    verb: z.literal('split_edit'),
+    clipId: z.string().describe('The media clip the cut leads into: the clip right after the cut.'),
+    kind: SplitEditKindSchema.describe(
+      "L: this clip's picture comes in before the outgoing clip's voice ends, and the voice finishes over it. J: this clip's sound starts while the outgoing clip's picture holds. none: make the cut straight again.",
+    ),
+    wordIndex: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        "The picture cuts just before this word (its `index` from timeline_transcript): for L a word of the clip before the cut, for J a word of this clip. Default: L cuts before the outgoing clip's last phrase, J on the first pause in this clip's speech.",
+      ),
+    transcriptId: z
+      .string()
+      .optional()
+      .describe('The `transcriptId` the wordIndex was read from; refused if it changed.'),
+    offsetSec: z
+      .number()
+      .positive()
+      .max(MAX_SPLIT_EDIT_SEC)
+      .optional()
+      .describe(
+        'Seconds between the picture cut and the sound cut, instead of timing it from the speech.',
+      ),
+  }),
+  z.object({
     verb: z.literal('transition'),
     afterClipId: z
       .string()
@@ -431,6 +460,8 @@ export interface VerbContext {
   ) => Promise<{ clip: MediaClip; transcript: Transcript; media: Map<MediaId, MediaInfo> }>;
   /** Read another timeline of the workspace (make_short's source). */
   readTimeline: (timeline: string) => Promise<Composition>;
+  /** The registered media, for source lengths (split_edit). */
+  media?: (comp: Composition) => Promise<Map<MediaId, MediaInfo>>;
   /** A media clip's source audio levels around a time (runs FFmpeg), for
    *  placing a short's edges in pauses; null when the source has no sound. */
   speechLevels: SpeechLevelsLookup;
@@ -640,6 +671,21 @@ export async function lowerVerb(
         { transcript: ctx.transcript, levels: ctx.speechLevels },
       );
       for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
+    case 'split_edit': {
+      const plan = await planSplitEdit(
+        comp,
+        {
+          clipId: verb.clipId,
+          kind: verb.kind,
+          wordIndex: verb.wordIndex,
+          transcriptId: verb.transcriptId,
+          offsetSec: verb.offsetSec,
+        },
+        { transcript: ctx.transcript, media: ctx.media },
+      );
+      for (const note of plan.notes) ctx.warn?.(note);
       return plan.ops;
     }
     case 'transition':
