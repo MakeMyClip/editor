@@ -54,9 +54,13 @@ function frameLuma(path: string): number[] {
   return [...raw];
 }
 
-/** The first audio stream as mono float samples. */
+/** The first audio stream as mono float samples from time zero (a late start
+ *  or a gap comes back as silence, so sample n is at n / RATE). */
 function samples(path: string): Float32Array {
-  const raw = decode(path, ['-map', '0:a:0', '-ac', '1', '-f', 'f32le', '-']);
+  const raw = decode(path, [
+    ...['-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0'],
+    ...['-ac', '1', '-f', 'f32le', '-'],
+  ]);
   return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
 }
 
@@ -153,5 +157,58 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     // The picture lands on the frame nearest the plan, the sound on the sample.
     expect(Math.abs(flash - planned)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
     expect(Math.abs(beep - planned)).toBeLessThan(0.005);
+  }, 120_000);
+
+  it('keeps the sound of a source that starts late under its picture', async () => {
+    // The sound starts 0.3 s after the picture; its beep sits under the flash
+    // at 1.5 s.
+    const sound = join(dir, 'late.wav');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...[
+        '-f',
+        'lavfi',
+        '-i',
+        `aevalsrc='0.5*sin(2*PI*3000*t)*between(t,1.2,1.3)':s=${RATE}:d=5.7`,
+      ],
+      sound,
+    ]);
+    const source = join(dir, 'late.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `color=c=black:s=160x120:r=${FPS}:d=6`],
+      ...['-itsoffset', '0.3', '-i', sound],
+      ...['-vf', "drawbox=w=iw:h=ih:color=white:t=fill:enable='eq(n,45)'"],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source],
+    ]);
+    // The first clip's sound begins 0.3 s in: counted as samples rather than
+    // time, it ran 0.3 s long and pushed the beep after the cut that late.
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: FPS }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.01, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'b',
+          mediaId: M,
+          sourceInSec: 1.01,
+          sourceOutSec: 2.5,
+          startSec: 1.01,
+        }),
+      },
+    ]);
+    const output = join(dir, 'late-cut.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    await runPlan(compileTimeline(doc, { media, dir, output }));
+
+    const flash = frameLuma(output).findIndex((y) => y > 128) / FPS;
+    const beep = samples(output).findIndex((x) => Math.abs(x) > 0.1) / RATE;
+    expect(Math.abs(flash - 1.5)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
+    expect(Math.abs(beep - 1.5)).toBeLessThan(0.005);
   }, 120_000);
 });

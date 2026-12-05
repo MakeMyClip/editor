@@ -237,12 +237,36 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
       .map((s) => s.args[s.args.indexOf('-filter_complex') + 1]);
     const side = (input: number, frames: number, samples: number): string =>
       `[${input}:v]tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}];` +
-      `[${input}:a]apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
+      `[${input}:a]aresample=async=1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
     const join = '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v];[a0][a1]concat=n=2:v=0:a=1[a]';
     expect(graphs).toEqual([
       `${side(0, 30, 48480)};${side(1, 31, 48480)};${join}`,
       `${side(0, 61, 96960)};${side(1, 30, 48480)};${join}`,
     ]);
+  });
+
+  it('joins the sound of a clip too short for a frame of its own, but no picture', () => {
+    // At 30 fps a 0.985 s clip and a 0.02 s one both end on frame 30.
+    const plan = compileTimeline(
+      oneTrack(
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 0.985, startSec: 0 }),
+        },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'b', mediaId: M2, sourceOutSec: 0.02, startSec: 0.985 }),
+        },
+      ),
+      ctx(),
+    );
+    const fold = plan.steps.at(-1)?.args ?? [];
+    const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain('trim=end_frame=30[v0]');
+    expect(fc).not.toContain('[1:v]');
+    expect(fc).toContain('[v0]setpts=N/(30*TB)[v];[a0][a1]concat=n=2:v=0:a=1[a]');
   });
 
   it('xfades where a transition follows a clip and accounts for overlap in duration', () => {
@@ -267,14 +291,14 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const fold = plan.steps.find((s) => s.label === 'fold:xfade:1')?.args ?? [];
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
     expect(fc).toContain('xfade=transition=dissolve:duration=1:offset=3'); // offset = accDur(4) − 1
-    expect(fc).toContain('acrossfade=d=1');
+    expect(fc).toContain('acrossfade=ns=48000');
     // Each side is cut to its stretch of the timeline first: a ends at 4 s,
     // b runs from the blend's start (3 s) to 7 s.
     expect(fc).toContain(
-      'trim=end_frame=120[v0];[0:a]apad=whole_len=192000,atrim=end_sample=192000[a0]',
+      'trim=end_frame=120[v0];[0:a]aresample=async=1:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a0]',
     );
     expect(fc).toContain(
-      'trim=end_frame=120[v1];[1:a]apad=whole_len=192000,atrim=end_sample=192000[a1]',
+      'trim=end_frame=120[v1];[1:a]aresample=async=1:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a1]',
     );
     // 4 + 4 − 1 overlap = 7s
     expect(plan.durationSec).toBe(7);

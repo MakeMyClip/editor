@@ -1005,31 +1005,57 @@ function buildFoldArgs(
 ): string[] {
   const frame = (sec: number): number => Math.round(sec * fps);
   const sample = (sec: number): number => Math.round(sec * SAMPLE_RATE);
-  // At least a frame and a sample, so a clip shorter than half a frame still
-  // joins; the next join takes that frame back off.
-  const fit = (input: number, frames: number, samples: number): string => {
-    const f = Math.max(1, frames);
-    const s = Math.max(1, samples);
-    return (
-      `[${input}:v]tpad=stop_mode=clone:stop=${f},trim=end_frame=${f}[v${input}];` +
-      `[${input}:a]apad=whole_len=${s},atrim=end_sample=${s}[a${input}]`
-    );
-  };
+  const picture = (input: number, frames: number): string =>
+    `[${input}:v]tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
+  // A late start or a gap in the sound becomes silence first, so that samples
+  // count time.
+  const sound = (input: number, samples: number): string =>
+    `[${input}:a]aresample=async=1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
   const { aEnd, bStart, bEnd } = span;
   const start = frame(bStart.pictureSec);
-  let aFrames = frame(aEnd.pictureSec);
-  let join: string;
+  // At least a frame and a sample, so a first clip shorter than half a frame
+  // still joins; the next join takes that frame back off.
+  let aFrames = Math.max(1, frame(aEnd.pictureSec));
+  let bFrames = frame(bEnd.pictureSec) - start;
+  const aSamples = Math.max(1, sample(aEnd.soundSec));
+  const bSamples = Math.max(1, sample(bEnd.soundSec) - sample(bStart.soundSec));
+  let graph: string[];
   if (transition) {
-    const d = transition.durationSec;
-    // The blend starts on a frame; `a` keeps enough picture to last through it
-    // (the blend drops the rest).
-    aFrames = Math.max(aFrames, start + Math.ceil(d * fps));
-    join =
-      `[v0][v1]xfade=transition=${transition.kind}:duration=${d}:offset=${start / fps}[v];` +
-      `[a0][a1]acrossfade=d=${d}[a]`;
+    // The blend starts on a frame, and each side keeps enough picture to last
+    // through it (the blend drops the rest of `a`). The sound overlaps by
+    // exactly the samples the two sides share.
+    const blendFrames = Math.ceil(transition.durationSec * fps);
+    aFrames = Math.max(aFrames, start + blendFrames);
+    bFrames = Math.max(bFrames, blendFrames);
+    graph = [
+      picture(0, aFrames),
+      sound(0, aSamples),
+      picture(1, bFrames),
+      sound(1, bSamples),
+      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps}[v]`,
+      `[a0][a1]acrossfade=ns=${aSamples - sample(bStart.soundSec)}[a]`,
+    ];
+  } else if (bFrames < 1) {
+    // A clip shorter than half a frame gets no frame of its own; its sound
+    // still joins.
+    graph = [
+      picture(0, aFrames),
+      sound(0, aSamples),
+      sound(1, bSamples),
+      `[v0]setpts=N/(${fps}*TB)[v]`,
+      '[a0][a1]concat=n=2:v=0:a=1[a]',
+    ];
   } else {
-    // Frame-numbered timestamps, so a one-frame side can't leave two frames on one.
-    join = `[v0][v1]concat=n=2:v=1:a=0,setpts=N/(${fps}*TB)[v];[a0][a1]concat=n=2:v=0:a=1[a]`;
+    // Frame-numbered timestamps, so a one-frame side can't leave two frames on
+    // one time.
+    graph = [
+      picture(0, aFrames),
+      sound(0, aSamples),
+      picture(1, bFrames),
+      sound(1, bSamples),
+      `[v0][v1]concat=n=2:v=1:a=0,setpts=N/(${fps}*TB)[v]`,
+      '[a0][a1]concat=n=2:v=0:a=1[a]',
+    ];
   }
   return [
     '-y',
@@ -1038,9 +1064,7 @@ function buildFoldArgs(
     '-i',
     b,
     '-filter_complex',
-    `${fit(0, aFrames, sample(aEnd.soundSec))};` +
-      `${fit(1, frame(bEnd.pictureSec) - start, sample(bEnd.soundSec) - sample(bStart.soundSec))};` +
-      join,
+    graph.join(';'),
     '-map',
     '[v]',
     '-map',
