@@ -143,6 +143,22 @@ describe('planPreset — punch-in', () => {
     );
     expect(plan.ops).toEqual([{ op: 'setTransform', clipId: 'b', transform: { scale: 1.3 } }]);
   });
+
+  it('uses a cut within 0.2 s of the pause it moved into', async () => {
+    const comp = timeline([
+      { id: 'a', mediaId: A, sourceOutSec: 3, startSec: 0 },
+      { id: 'b', mediaId: A, sourceInSec: 3, sourceOutSec: 9, startSec: 3 },
+    ]);
+    // 3.3 s is 0.3 s from the cut at 3; the middle of its pause in clip b is 0.15 s.
+    const plan = await planPreset(
+      comp,
+      { preset: 'punch-in', fromSec: 3.3, toSec: 8 },
+      levelsWith([2.9, 3.3], [7.9, 8.1]),
+      ids(),
+    );
+    expect(plan.fromSec).toBe(3);
+    expect(plan.cuts).toEqual([8]);
+  });
 });
 
 describe('planPreset — push-in and pull-back', () => {
@@ -186,15 +202,66 @@ describe('planPreset — push-in and pull-back', () => {
     });
   });
 
-  it('sets a contain clip to cover for a moving zoom, and says so', async () => {
+  it('sets only the range of a contain clip to cover, with a cut at each end, and says so', async () => {
+    for (const preset of ['push-in', 'pull-back'] as const) {
+      const plan = await planPreset(oneShot(), { preset, fromSec: 1, toSec: 5 }, undefined, ids());
+      expect(plan.cuts, preset).toEqual([1, 5]);
+      const doc = applyOps(oneShot(), plan.ops);
+      expect(
+        clipsOf(doc).map((c) => c.transform?.fit),
+        preset,
+      ).toEqual([undefined, 'cover', undefined]);
+      expect(plan.warnings[0]).toMatch(/fit cover/);
+    }
+  });
+
+  it('ends a move on the clip it plays in when the range ends at a cut', async () => {
+    // Source 10–14 s, then another source: the move ends at source 14, not
+    // at the next clip's 0.
+    const comp = timeline(
+      [
+        { id: 'a', mediaId: A, sourceInSec: 10, sourceOutSec: 14, startSec: 0 },
+        { id: 'b', mediaId: B, sourceOutSec: 4, startSec: 4 },
+      ],
+      { fit: 'cover' },
+    );
+    const plan = await planPreset(comp, { preset: 'push-in', fromSec: 1, toSec: 4 });
+    expect(plan.cuts).toEqual([]);
+    const doc = applyOps(comp, plan.ops);
+    expect(findClip(doc, 'a')?.clip.transform?.motion).toEqual({
+      scale: 1.15,
+      fromSec: 11,
+      toSec: 14,
+    });
+    expect(findClip(doc, 'b')?.clip.transform).toBeUndefined();
+  });
+
+  it('keeps fades at the ends of the clip it cuts', async () => {
+    const comp = timeline([
+      {
+        id: 'a',
+        mediaId: A,
+        sourceOutSec: 10,
+        startSec: 0,
+        effects: [
+          { type: 'fadeIn', durationSec: 0.5 },
+          { type: 'volume', gain: 0.8 },
+          { type: 'fadeOut', durationSec: 0.5 },
+        ],
+      },
+    ]);
     const plan = await planPreset(
-      oneShot(),
-      { preset: 'push-in', fromSec: 1, toSec: 5 },
+      comp,
+      { preset: 'punch-in', fromSec: 3, toSec: 6 },
       undefined,
       ids(),
     );
-    expect(applyOps(oneShot(), plan.ops).tracks[0]?.clips[0]?.transform?.fit).toBe('cover');
-    expect(plan.warnings[0]).toMatch(/fit cover/);
+    const doc = applyOps(comp, plan.ops);
+    expect(clipsOf(doc).map((c) => c.effects.map((e) => e.type))).toEqual([
+      ['fadeIn', 'volume'],
+      ['volume'],
+      ['volume', 'fadeOut'],
+    ]);
   });
 
   it('keeps one move across the pieces of a silence cut', async () => {
@@ -246,6 +313,30 @@ describe('planPreset — one after another', () => {
     expect(clipsOf(doc).map((c) => [c.id, c.transform?.scale, c.transform?.motion])).toEqual([
       ['a', 1.4, { scale: 1, fromSec: 0, toSec: 2.6 }],
       ['new1', 1.3, undefined],
+      ['new2', 1, undefined],
+    ]);
+  });
+
+  it('starts a push-in right where an earlier pull-back on the clip ends', async () => {
+    const comp = oneShot({ fit: 'cover' });
+    const pull = await planPreset(
+      comp,
+      { preset: 'pull-back', fromSec: 0, toSec: 3 },
+      undefined,
+      ids(),
+    );
+    const pulled = applyOps(comp, pull.ops);
+    const push = await planPreset(
+      pulled,
+      { preset: 'push-in', fromSec: 3, toSec: 7 },
+      undefined,
+      ids(),
+    );
+    expect(push.cuts).toEqual([3, 7]);
+    const doc = applyOps(pulled, push.ops);
+    expect(clipsOf(doc).map((c) => [c.id, c.transform?.scale, c.transform?.motion])).toEqual([
+      ['a', 1.4, { scale: 1, fromSec: 0, toSec: 3 }],
+      ['new1', 1, { scale: 1.15, fromSec: 3, toSec: 7 }],
       ['new2', 1, undefined],
     ]);
   });
@@ -320,5 +411,35 @@ describe('planPreset — refusals', () => {
       [{ op: 'setTransform', clipId: 'b', transform: { x: 0.3 } }],
     );
     await refuses(comp, { preset: 'push-in', fromSec: 1, toSec: 5 }, /framed differently/);
+  });
+
+  it('refuses a move on a range zoomed out below the frame-filling size', async () => {
+    const wide = applyOps(oneShot({ fit: 'cover' }), [
+      { op: 'setTransform', clipId: 'a', transform: { scale: 0.8 } },
+    ]);
+    for (const preset of ['push-in', 'pull-back'] as const) {
+      await refuses(wide, { preset, fromSec: 2, toSec: 5 }, /zoom 0.8, wider than/);
+    }
+  });
+
+  it('refuses a cut that leaves a clip no longer than its transition', async () => {
+    const comp = applyOps(
+      timeline([
+        { id: 'a', mediaId: A, sourceOutSec: 4, startSec: 0 },
+        { id: 'b', mediaId: A, sourceInSec: 4, sourceOutSec: 10, startSec: 4 },
+      ]),
+      [
+        {
+          op: 'addTransition',
+          trackId: 'v0',
+          transition: { afterClipId: 'a', kind: 'fade', durationSec: 1 },
+        },
+      ],
+    );
+    await refuses(
+      comp,
+      { preset: 'punch-in', fromSec: 4.6, toSec: 8 },
+      /0.60 s long, no longer than the 1 s transition into it/,
+    );
   });
 });

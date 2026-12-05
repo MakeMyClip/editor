@@ -1,10 +1,12 @@
 import { z } from 'zod';
-import { clipFraming, videoLayers } from './compile.js';
+import { clipFraming, speedFactor, videoLayers } from './compile.js';
 import {
   type Clip,
   type Composition,
+  clipDuration,
   clipEndSec,
   type MediaClip,
+  type Motion,
   makeClipId,
   type Transform,
 } from './composition.js';
@@ -56,20 +58,20 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     status: 'ready',
     summary: 'A slow, smooth zoom in over a stretch, then a cut back to the wide frame.',
     when: 'To build toward a line that should land, or to give a static talking shot some life.',
-    rule: 'Keep it slow and slight: 1.1–1.2 over 3–8 s reads as a camera move, while faster or tighter reads as an effect. It starts from the current framing with no cut, and cuts back to the wide frame at toSec, in a pause. Avoid two in a row.',
+    rule: 'Keep it slow and slight: 1.1–1.2 over 3–8 s reads as a camera move, while faster or tighter reads as an effect. It starts from the current framing with no cut (with one where the range does not fill the frame yet, or right after an earlier move), and cuts back to the wide frame at toSec, in a pause. Avoid two in a row.',
     defaults: { scale: 1.15 },
     lowersTo:
-      'Splits at toSec, then gives the pieces in the range a moving zoom (transform.motion) from their zoom to scale. A moving zoom fills the frame (fit cover).',
+      'Splits at toSec (and at fromSec when the range must change to fit cover, or follows an earlier move), then gives the pieces in the range a moving zoom (transform.motion) from their zoom to scale. A moving zoom fills the frame (fit cover).',
   },
   {
     name: 'pull-back',
     status: 'ready',
     summary: 'Cut in tight, then zoom out smoothly to the wide frame.',
     when: 'To open on a detail (a face, an object, a screen) and widen as the explanation starts, revealing the context.',
-    rule: 'Start tight, at 1.3–1.5, and widen over 2–5 s, ending on the current framing so the shot carries on without a cut. The cut in at fromSec lands in a pause.',
+    rule: 'Start tight, at 1.3–1.5, and widen over 2–5 s, ending on the current framing so the shot carries on without a cut (with one where the range does not fill the frame yet, or right before a later move). The cut in at fromSec lands in a pause.',
     defaults: { scale: 1.4 },
     lowersTo:
-      'Splits at fromSec, then gives the pieces in the range a moving zoom (transform.motion) from scale back to their zoom. A moving zoom fills the frame (fit cover).',
+      'Splits at fromSec (and at toSec when the range must change to fit cover, or meets a later move), then gives the pieces in the range a moving zoom (transform.motion) from scale back to their zoom. A moving zoom fills the frame (fit cover).',
   },
   {
     name: 'split-edit',
@@ -159,8 +161,25 @@ export async function planPreset(
   const run = runUnder(comp, fromSec, toSec);
   const warnings: string[] = [];
   const cutAt = (sec: number): Promise<number> => placeCut(comp, run, sec, levels, warnings);
-  const from = preset === 'push-in' ? fromSec : await cutAt(fromSec);
-  const to = preset === 'pull-back' ? toSec : await cutAt(toSec);
+  // A move carries on from the shot with no cut at its wide end, unless the
+  // range doesn't fill the frame yet (a moving zoom needs cover, which changes
+  // the picture there) or an earlier move on the clip sits on that side.
+  const moves = preset !== 'punch-in';
+  const needsCover =
+    moves &&
+    run
+      .filter((c) => c.startSec < toSec - ABUT_EPSILON && clipEndSec(c) > fromSec + ABUT_EPSILON)
+      .some((c) => clipFraming(comp, c).fit !== 'cover');
+  const cutFrom =
+    preset !== 'push-in' ||
+    needsCover ||
+    moveSide(run, fromSec, (m, sourceSec) => m.toSec <= sourceSec + ABUT_EPSILON);
+  const cutTo =
+    preset !== 'pull-back' ||
+    needsCover ||
+    moveSide(run, toSec, (m, sourceSec) => m.fromSec >= sourceSec - ABUT_EPSILON);
+  const from = cutFrom ? await cutAt(fromSec) : fromSec;
+  const to = cutTo ? await cutAt(toSec) : toSec;
   if (to - from < MIN_RANGE_SEC) {
     throw new PresetError(
       `Moved into pauses, the range is ${(to - from).toFixed(2)} s, under ${MIN_RANGE_SEC} s. Give it a longer range.`,
@@ -170,21 +189,24 @@ export async function planPreset(
   // Split at the cuts, then frame what lies between.
   const ops: CompositionOp[] = [];
   let doc = comp;
-  const cuts = preset === 'punch-in' ? [from, to] : preset === 'push-in' ? [to] : [from];
+  const cuts = [...(cutFrom ? [from] : []), ...(cutTo ? [to] : [])];
+  const split = new Set<string>();
   for (const sec of cuts) {
     const piece = pieceAt(doc, sec);
     if (!piece || sec - piece.startSec < ABUT_EPSILON || clipEndSec(piece) - sec < ABUT_EPSILON) {
       continue; // already a cut there
     }
-    const split: CompositionOp = {
-      op: 'splitClip',
-      clipId: piece.id,
-      atSec: sec,
-      newClipId: mintId(),
-    };
-    ops.push(split);
-    doc = applyOps(doc, [split]);
+    const newClipId = mintId();
+    const step: CompositionOp[] = [{ op: 'splitClip', clipId: piece.id, atSec: sec, newClipId }];
+    doc = applyOps(doc, step);
+    // A split copies the clip's fades to both halves; keep them at its ends
+    // only, as a silence cut does, so the new cut doesn't dip.
+    step.push(...removeFades(doc, piece.id, 'fadeOut'), ...removeFades(doc, newClipId, 'fadeIn'));
+    doc = applyOps(doc, step.slice(1));
+    ops.push(...step);
+    split.add(piece.id).add(newClipId);
   }
+  assertTransitionsFit(doc, split);
 
   // A split can leave a piece of an earlier move wholly before or after it,
   // where that piece only ever shows one end of the move: hold it still there,
@@ -215,18 +237,23 @@ export async function planPreset(
       `The range is already at zoom ${current.scale}; a ${preset} needs a tighter scale than that (it's ${scale}).`,
     );
   }
+  if (moves && current.scale < 1) {
+    throw new PresetError(
+      `The range is at zoom ${current.scale}, wider than the frame-filling size 1, and a moving zoom can't start or end there. Set it to 1 first (set_framing scale 1).`,
+    );
+  }
   const transform: Partial<Transform> = {};
   if (preset === 'punch-in') {
     transform.scale = scale;
   } else {
-    if (current.fit !== 'cover') {
+    if (needsCover) {
       transform.fit = 'cover';
       warnings.push(
-        'A moving zoom fills the frame, so the range is set to cover (fit cover). On a source the shape of the frame that changes nothing; on another shape it crops instead of showing bars.',
+        'A moving zoom fills the frame, so the range is set to cover (fit cover), with a cut at each end. On a source the shape of the frame that changes nothing; on another shape it crops instead of showing bars.',
       );
     }
-    const motionFrom = sourceSecAt(doc, from);
-    const motionTo = sourceSecAt(doc, to);
+    const motionFrom = sourceSecAt(doc, from, 'start');
+    const motionTo = sourceSecAt(doc, to, 'end');
     if (preset === 'push-in') {
       transform.motion = { scale, fromSec: motionFrom, toSec: motionTo };
     } else {
@@ -268,14 +295,62 @@ function pieceAt(comp: Composition, sec: number): MediaClip | undefined {
   );
 }
 
-/** Source second of a timeline second: the clip there, or the one ending there. */
-function sourceSecAt(comp: Composition, sec: number): number {
-  const pieces = picturePieces(comp);
-  const piece =
-    pieces.find((c) => c.startSec <= sec + ABUT_EPSILON && sec < clipEndSec(c) - ABUT_EPSILON) ??
-    pieces.find((c) => Math.abs(clipEndSec(c) - sec) < ABUT_EPSILON);
+/** Source second of a timeline second where a move starts (in the clip from
+ *  there on) or ends (in the clip up to there): at a cut, those differ. */
+function sourceSecAt(comp: Composition, sec: number, side: 'start' | 'end'): number {
+  const piece = picturePieces(comp).find((c) =>
+    side === 'start'
+      ? c.startSec <= sec + ABUT_EPSILON && sec < clipEndSec(c) - ABUT_EPSILON
+      : c.startSec < sec - ABUT_EPSILON && sec <= clipEndSec(c) + ABUT_EPSILON,
+  );
   if (!piece) throw new PresetError(`No clip at ${sec} s.`);
   return round(piece.sourceInSec + (sec - piece.startSec));
+}
+
+/** Whether the clip of the run at `sec` carries a move on the side `test` asks about. */
+function moveSide(
+  run: MediaClip[],
+  sec: number,
+  test: (motion: Motion, sourceSec: number) => boolean,
+): boolean {
+  const piece = run.find((c) => c.startSec <= sec && sec < clipEndSec(c));
+  const motion = piece?.transform?.motion;
+  return !!piece && !!motion && test(motion, piece.sourceInSec + (sec - piece.startSec));
+}
+
+/** Ops that drop a clip's fades of one kind, last first so the indices hold. */
+function removeFades(
+  comp: Composition,
+  clipId: string,
+  type: 'fadeIn' | 'fadeOut',
+): CompositionOp[] {
+  const clip = picturePieces(comp).find((c) => c.id === clipId);
+  return (clip?.effects ?? [])
+    .flatMap((e, index) => (e.type === type ? [index] : []))
+    .reverse()
+    .map((index) => ({ op: 'removeEffect', clipId, index }));
+}
+
+/** Refuse a cut that leaves a clip no longer than a transition into or out of it. */
+function assertTransitionsFit(comp: Composition, ids: Set<string>): void {
+  const track = videoLayers(comp).picture;
+  if (!track) return;
+  const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
+  for (const t of track.transitions) {
+    const i = clips.findIndex((c) => c.id === t.afterClipId);
+    for (const [clip, side] of [
+      [clips[i], 'out of'],
+      [clips[i + 1], 'into'],
+    ] as const) {
+      if (!clip || !ids.has(clip.id)) continue;
+      const length = clipDuration(clip) / speedFactor(clip.effects);
+      if (t.durationSec >= length) {
+        throw new PresetError(
+          `The cut leaves clip "${clip.id}" ${length.toFixed(2)} s long, no longer than the ${t.durationSec} s transition ${side} it. Move the range away from the transition, or remove it.`,
+        );
+      }
+    }
+  }
 }
 
 /**
@@ -397,7 +472,9 @@ async function placeCut(
     return sec;
   }
   const middle = (Math.max(pause.startSec, lo) + Math.min(pause.endSec, hi)) / 2;
-  return round(piece.startSec + (middle - piece.sourceInSec));
+  const inPause = round(piece.startSec + (middle - piece.sourceInSec));
+  // The pause can sit right at an existing cut: use it rather than add a sliver.
+  return edges.find((edge) => Math.abs(edge - inPause) <= EDGE_SNAP_SEC) ?? inPause;
 }
 
 function round(sec: number): number {
