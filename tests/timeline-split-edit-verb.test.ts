@@ -106,6 +106,16 @@ function sources(
   };
 }
 
+/** `comp` (from `doc()`) with clip a cut to A `from`–`to` and the clips after it moved up. */
+function shortA(comp: Composition, from: number, to: number): Composition {
+  const shift = 12.5 - (to - from);
+  return applyOps(comp, [
+    { op: 'setTrim', clipId: 'a', sourceInSec: from, sourceOutSec: to },
+    { op: 'moveClip', clipId: 'b', startSec: 12.5 - shift },
+    { op: 'moveClip', clipId: 'c', startSec: 22.5 - shift },
+  ]);
+}
+
 async function plan(request: SplitEditRequest, comp = doc(), src = sources()) {
   return planSplitEdit(comp, request, src);
 }
@@ -138,6 +148,28 @@ describe('planSplitEdit — L-cut', () => {
     const result = await plan({ clipId: 'c', kind: 'L' });
     expect(result.ops).toEqual([{ op: 'setSplitEdit', clipId: 'c', pictureOffsetSec: -0.5 }]);
     expect(result.notes[1]).toMatch(/"b" has no transcript, so the picture cut is a fixed 0.5s/);
+  });
+
+  it('falls back to the fixed lead when the outgoing clip is one phrase', async () => {
+    // a holds only "And here's what it built." (A 10.5–12.5 s).
+    const result = await plan({ clipId: 'b', kind: 'L' }, shortA(doc(), 10.5, 12.5));
+    expect(result.ops).toEqual([{ op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -0.5 }]);
+    expect(result.notes[1]).toMatch(/"a" is one phrase, so the picture cut is a fixed 0.5s/);
+  });
+
+  it('keeps a second of the outgoing picture when the speech would leave less', async () => {
+    // a: "So that's the thing." (A 9–10.3 s), 1.3 s of picture.
+    const result = await plan({ clipId: 'b', kind: 'L' }, shortA(doc(), 9, 10.3));
+    const op = result.ops[0] as Extract<CompositionOp, { op: 'setSplitEdit' }>;
+    expect(op.pictureOffsetSec).toBeCloseTo(-0.3, 9);
+    expect(result.notes.at(-1)).toMatch(/would leave "a" 0.8s of its own picture/);
+    expect(result.notes[0]).toContain(`keeping 1s of "a"'s picture`);
+  });
+
+  it('refuses a speech-timed split edit on a clip under a second', async () => {
+    await expect(plan({ clipId: 'b', kind: 'L' }, shortA(doc(), 9, 9.9))).rejects.toThrow(
+      /"a" shows only 0.9s of its own picture, too little/,
+    );
   });
 
   it('uses an explicit offset, snapped to whole frames', async () => {
@@ -298,6 +330,15 @@ describe('split_edit verb', () => {
     },
     defaultTrack: 'v0',
     warn: (message) => warnings.push(message),
+  });
+
+  it('reads source lengths from the context, so a J-cut rolls', async () => {
+    const ctx: VerbContext = {
+      ...verbCtx([]),
+      media: async () => new Map([[B, { path: '/ws/b.mp4', hasAudio: true, durationSec: 30 }]]),
+    };
+    const ops = await lowerVerbs(doc(), [{ verb: 'split_edit', clipId: 'c', kind: 'J' }], ctx);
+    expect(ops).toEqual([{ op: 'setSplitEdit', clipId: 'c', pictureOffsetSec: 1.7 }]);
   });
 
   it('lowers to undoable ops and reports where the cuts landed', async () => {

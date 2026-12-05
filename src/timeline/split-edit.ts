@@ -36,6 +36,8 @@ export type SplitEditKind = z.infer<typeof SplitEditKindSchema>;
 
 /** Where the picture cuts when no transcript can time it. */
 export const DEFAULT_SPLIT_EDIT_SEC = 0.5;
+/** The least of its own picture a speech-timed split edit leaves either clip. */
+const MIN_PICTURE_SEC = 1;
 /** How far before a word the picture cuts, at most: half the gap before it. */
 const PICTURE_LEAD_SEC = 0.1;
 /** A silence between two words at least this long ends a phrase. */
@@ -135,6 +137,26 @@ export async function planSplitEdit(
       `The speech put the picture cut ${sec(offset)} from the sound cut; it is capped at ${sec(MAX_SPLIT_EDIT_SEC)}.`,
     );
     offset = MAX_SPLIT_EDIT_SEC;
+  }
+  if (request.offsetSec === undefined) {
+    // Timed from the speech, never leave the clip that gives up picture a flash of it.
+    const shortened = isL ? outgoing : incoming;
+    const own = ownPictureSec(track, shortened.id, incoming.id);
+    if (own - offset < MIN_PICTURE_SEC - EPSILON) {
+      const kept = Math.floor((own - MIN_PICTURE_SEC) / frame + EPSILON) * frame;
+      if (kept < frame) {
+        throw new SplitEditError(
+          `"${shortened.id}" shows only ${sec(own)} of its own picture, too little to share with a split edit ` +
+            `(it keeps at least ${sec(MIN_PICTURE_SEC)}). Pass offsetSec to set one anyway.`,
+        );
+      }
+      notes.push(
+        `Cutting the picture ${why} would leave "${shortened.id}" ${sec(own - offset)} of its own picture, ` +
+          `so the picture cut is ${sec(kept)} from the sound cut instead.`,
+      );
+      offset = kept;
+      why = `keeping ${sec(MIN_PICTURE_SEC)} of "${shortened.id}"'s picture`;
+    }
   }
 
   // The clip that lends picture past its edge, and how much its source has.
@@ -286,6 +308,7 @@ async function timeFromSpeech(
     return fallback(`"${clip.id}" has no words in its transcript`);
   } else if (isL) {
     at = lastPhraseStart(words);
+    if (at === 0) return fallback(`"${clip.id}" is one phrase`);
   } else {
     at = words.findIndex((w, i) => i > 0 && isPhraseBreak(words[i - 1] as ClipWord, w));
     if (at === -1) return fallback(`"${clip.id}"'s speech has no pause to cut the picture on`);
@@ -342,6 +365,18 @@ async function refuseDroppedWords(
       `"${dropped.map((w) => w.text).join(' ')}". Pass a shorter offsetSec (at most ${sec(handle)}), ` +
       `or trim "${lender.id}" so its source has the picture.`,
   );
+}
+
+/** How long `clipId`'s picture plays, leaving out any split edit on the cut into
+ *  `incomingId` (the one being planned replaces it). */
+function ownPictureSec(track: Track, clipId: string, incomingId: string): number {
+  const clips = track.clips
+    .map((c) =>
+      c.id === incomingId && c.kind === 'media' ? { ...c, pictureOffsetSec: undefined } : c,
+    )
+    .sort((a, b) => a.startSec - b.startSec);
+  const picture = pictureClips(clips).find((c) => c.id === clipId);
+  return picture ? clipDuration(picture) : 0;
 }
 
 /** Refuse a split edit that leaves either clip at the cut no picture of its own
