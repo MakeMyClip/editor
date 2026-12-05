@@ -270,6 +270,7 @@ MakeMyClip Editor closes the gap: **deterministic editing an agent can drive end
 | Add script-provided timed captions | ✅ | ⚠️ | ✅ | ❌ | ⚠️ |
 | Transcribe & edit video by its transcript | ✅ (local whisper.cpp) | ⚠️ | ✅ | ❌ | ❌ |
 | Auto-cut silence from a recording | ✅ | ❌ | ✅ | ❌ | ⚠️ |
+| Let speech run across a cut (J- and L-cuts) | ✅ (timed from the transcript) | ✅ (by hand) | ⚠️ (by hand, after detaching the audio) | ❌ | ⚠️ |
 | Finish the cut in Final Cut Pro, Resolve or Premiere | ✅ | ⚠️ | ✅ | ❌ | ❌ |
 | Chroma-key / green-screen compositing | ✅ | ⚠️ | ⚠️ | ⚠️ | ✅ |
 | Generate b-roll / VFX shots from a prompt | ❌ | ❌ | ⚠️ | ✅ | ❌ |
@@ -403,7 +404,7 @@ Add a file in `src/tools/<name>.ts` exporting a Zod input schema and a handler, 
 
 ## Questions people ask
 
-Answers describe v0.6.0 (November 2026).
+Answers describe v0.7.0 (December 2026).
 
 ### How do I edit a video with Claude Code?
 
@@ -415,7 +416,7 @@ MakeMyClip Editor is built for that job: an open-source video editor that Claude
 
 ### Is there an MCP server for video editing?
 
-Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech, reframe to 9:16, set loudness, make shorts, transitions), check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
+Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech, reframe to 9:16, set loudness, make shorts, transitions, J- and L-cuts), check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
 
 ### How do I remove silence from a video automatically?
 
@@ -432,6 +433,10 @@ Yes. After transcription, MakeMyClip Editor's `clip timeline captions` (or the U
 ### Can it cut Shorts or Reels out of a podcast?
 
 Yes. Transcribe the recording, then `clip timeline short best-1 <clipId> <fromWord> <toWord>` (or the `make_short` verb from chat) turns that range of words into a vertical short on a timeline of its own: 9:16, filling the frame, captioned, normalized to -14 LUFS, with the silence and retake cuts already made on the recording. Make as many as you like; the long cut stays untouched, and each short exports on its own. You or the agent pick the moments: nothing scores highlights for you, and nothing is uploaded.
+
+### Can Claude make J-cuts and L-cuts?
+
+Yes. In MakeMyClip Editor, `clip timeline split-edit <clipId> L` (or the `split_edit` verb from chat), run on the clip after a cut, brings that clip's picture in while the outgoing voice finishes; `J` starts its sound under the outgoing picture instead. With transcripts, the picture cut is timed to the speech: an L-cut's picture comes in just before the outgoing clip's last phrase, and a J-cut's picture cuts at the first pause in the incoming speech. Without a transcript it uses 0.5 s and says so, and `--offset` or `--word` sets the timing yourself. Each is one edit that `undo` reverses, and `none` makes the cut straight again. Split edits render in the mp4; the Final Cut Pro, Resolve and Premiere export refuses them for now, and the browser UI doesn't show them yet.
 
 ### Can I finish an AI edit in DaVinci Resolve, Premiere Pro or Final Cut Pro?
 
