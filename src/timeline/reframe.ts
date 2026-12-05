@@ -178,7 +178,9 @@ export function planFraming(comp: Composition, request: FramingRequest): Composi
 export function ownFraming(comp: Composition, clip: Clip): Framing | undefined {
   if (clip.kind !== 'media') return undefined;
   const f = clipFraming(comp, clip);
-  return f.fit === comp.fit && f.scale === 1 && f.x === 0.5 && f.y === 0.5 ? undefined : f;
+  return f.fit === comp.fit && f.scale === 1 && f.x === 0.5 && f.y === 0.5 && !f.motion
+    ? undefined
+    : f;
 }
 
 function targetCanvas(
