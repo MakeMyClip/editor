@@ -196,6 +196,7 @@ export async function planPreset(
     if (!piece || sec - piece.startSec < ABUT_EPSILON || clipEndSec(piece) - sec < ABUT_EPSILON) {
       continue; // already a cut there
     }
+    assertOutsideFades(piece, sec);
     const newClipId = mintId();
     const step: CompositionOp[] = [{ op: 'splitClip', clipId: piece.id, atSec: sec, newClipId }];
     doc = applyOps(doc, step);
@@ -232,6 +233,18 @@ export async function planPreset(
     );
   }
   const current = sharedFraming(doc, pieces);
+  // A move is placed in each piece's own source seconds, the range's timeline
+  // span shifted onto the piece, so across a cut that skips footage the zoom
+  // carries on from where it was instead of jumping by what was cut. Its fit
+  // is pinned: a move needs cover even if the canvas changes to contain.
+  const presetTransform = (piece: MediaClip): Partial<Transform> => {
+    if (preset === 'punch-in') return { scale };
+    const offset = piece.sourceInSec - piece.startSec;
+    const window = { fromSec: round(from + offset), toSec: round(to + offset) };
+    return preset === 'push-in'
+      ? { fit: 'cover', motion: { scale, ...window } }
+      : { fit: 'cover', scale, motion: { scale: current.scale, ...window } };
+  };
   if (scale <= current.scale) {
     throw new PresetError(
       `The range is already at zoom ${current.scale}; a ${preset} needs a tighter scale than that (it's ${scale}).`,
@@ -242,27 +255,13 @@ export async function planPreset(
       `The range is at zoom ${current.scale}, wider than the frame-filling size 1, and a moving zoom can't start or end there. Set it to 1 first (set_framing scale 1).`,
     );
   }
-  const transform: Partial<Transform> = {};
-  if (preset === 'punch-in') {
-    transform.scale = scale;
-  } else {
-    if (needsCover) {
-      transform.fit = 'cover';
-      warnings.push(
-        'A moving zoom fills the frame, so the range is set to cover (fit cover), with a cut at each end. On a source the shape of the frame that changes nothing; on another shape it crops instead of showing bars.',
-      );
-    }
-    const motionFrom = sourceSecAt(doc, from, 'start');
-    const motionTo = sourceSecAt(doc, to, 'end');
-    if (preset === 'push-in') {
-      transform.motion = { scale, fromSec: motionFrom, toSec: motionTo };
-    } else {
-      transform.scale = scale;
-      transform.motion = { scale: current.scale, fromSec: motionFrom, toSec: motionTo };
-    }
+  if (moves && needsCover) {
+    warnings.push(
+      'A moving zoom fills the frame, so the range is set to cover (fit cover), with a cut at each end. On a source the shape of the frame that changes nothing; on another shape it crops instead of showing bars.',
+    );
   }
   for (const piece of pieces) {
-    ops.push({ op: 'setTransform', clipId: piece.id, transform: structuredClone(transform) });
+    ops.push({ op: 'setTransform', clipId: piece.id, transform: presetTransform(piece) });
   }
 
   return {
@@ -295,18 +294,6 @@ function pieceAt(comp: Composition, sec: number): MediaClip | undefined {
   );
 }
 
-/** Source second of a timeline second where a move starts (in the clip from
- *  there on) or ends (in the clip up to there): at a cut, those differ. */
-function sourceSecAt(comp: Composition, sec: number, side: 'start' | 'end'): number {
-  const piece = picturePieces(comp).find((c) =>
-    side === 'start'
-      ? c.startSec <= sec + ABUT_EPSILON && sec < clipEndSec(c) - ABUT_EPSILON
-      : c.startSec < sec - ABUT_EPSILON && sec <= clipEndSec(c) + ABUT_EPSILON,
-  );
-  if (!piece) throw new PresetError(`No clip at ${sec} s.`);
-  return round(piece.sourceInSec + (sec - piece.startSec));
-}
-
 /** Whether the clip of the run at `sec` carries a move on the side `test` asks about. */
 function moveSide(
   run: MediaClip[],
@@ -329,6 +316,23 @@ function removeFades(
     .flatMap((e, index) => (e.type === type ? [index] : []))
     .reverse()
     .map((index) => ({ op: 'removeEffect', clipId, index }));
+}
+
+/** Refuse a cut through a fade, which would end it early on one side and drop it on the other. */
+function assertOutsideFades(piece: MediaClip, sec: number): void {
+  for (const e of piece.effects) {
+    const into = sec - piece.startSec;
+    const before = clipEndSec(piece) - sec;
+    if (
+      (e.type === 'fadeIn' && into < e.durationSec) ||
+      (e.type === 'fadeOut' && before < e.durationSec)
+    ) {
+      const edge = e.type === 'fadeIn' ? 'start' : 'end';
+      throw new PresetError(
+        `A cut at ${sec.toFixed(2)} s falls inside the ${e.durationSec} s fade at the ${edge} of clip "${piece.id}". Move the range out of the fade, or shorten it.`,
+      );
+    }
+  }
 }
 
 /** Refuse a cut that leaves a clip no longer than a transition into or out of it. */
@@ -474,7 +478,12 @@ async function placeCut(
   const middle = (Math.max(pause.startSec, lo) + Math.min(pause.endSec, hi)) / 2;
   const inPause = round(piece.startSec + (middle - piece.sourceInSec));
   // The pause can sit right at an existing cut: use it rather than add a sliver.
-  return edges.find((edge) => Math.abs(edge - inPause) <= EDGE_SNAP_SEC) ?? inPause;
+  return (
+    edges.find(
+      (edge) =>
+        Math.abs(edge - inPause) <= EDGE_SNAP_SEC && Math.abs(edge - sec) <= PAUSE_REACH_SEC,
+    ) ?? inPause
+  );
 }
 
 function round(sec: number): number {

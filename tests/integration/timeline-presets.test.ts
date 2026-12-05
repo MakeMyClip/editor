@@ -91,5 +91,33 @@ describe.skipIf(!IS_CI)('push-in preset against real FFmpeg', () => {
       expect(Math.abs(shown.x - got.x), `preview x at ${atSec}s`).toBeLessThanOrEqual(2);
       expect(Math.abs(shown.y - got.y), `preview y at ${atSec}s`).toBeLessThanOrEqual(2);
     }
+
+    // A fast push (1 to 2 in half a second of source) on a retimed clip: slow
+    // motion repeats source frames and fast motion drops some, and the preview
+    // must frame the zoom on the source frame export shows. Half a frame off
+    // moves the marker about 10 px here.
+    const fast = await planPreset(doc, { preset: 'push-in', fromSec: 1, toSec: 1.5, scale: 2 });
+    for (const factor of [0.5, 1.5]) {
+      const retimed = applyOps(applyOps(doc, fast.ops), [
+        { op: 'addEffect', clipId: 'c1', effect: { type: 'speed', factor } },
+      ]);
+      const out = join(workspace, `fast-${factor}x.mp4`);
+      await runPlan(compileTimeline(retimed, { media, dir: workspace, output: out }));
+      // Output frames inside the move; the timeline second is the frame's
+      // output second times the speed.
+      const frames = factor < 1 ? [67, 75, 83] : [23, 25, 27];
+      for (const n of frames) {
+        const frame = join(workspace, `fast-${factor}x-export-${n}.png`);
+        await runFfmpeg(buildPreviewFrameArgs({ input: out, output: frame, atSec: n / 30 }));
+        const got = await brightCenter(frame);
+        const still = join(workspace, `fast-${factor}x-preview-${n}.png`);
+        const atSec = (n / 30) * factor;
+        await runPlan(buildFrameAtPlan(retimed, { media, dir: workspace, output: still }, atSec));
+        const shown = await brightCenter(still);
+        const tag = `${factor}x frame ${n}`;
+        expect(Math.abs(shown.x - got.x), `preview x, ${tag}`).toBeLessThanOrEqual(2);
+        expect(Math.abs(shown.y - got.y), `preview y, ${tag}`).toBeLessThanOrEqual(2);
+      }
+    }
   }, 60_000);
 });

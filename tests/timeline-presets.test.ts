@@ -4,6 +4,7 @@ import {
   emptyComposition,
   findClip,
   type MediaClip,
+  zoomAt,
 } from '../src/timeline/composition.js';
 import { applyOps, type CompositionOp, mediaClip, videoTrack } from '../src/timeline/ops.js';
 import type { SpeechLevels } from '../src/timeline/pauses.js';
@@ -159,6 +160,19 @@ describe('planPreset — punch-in', () => {
     expect(plan.fromSec).toBe(3);
     expect(plan.cuts).toEqual([8]);
   });
+
+  it('does not reuse a cut past 0.5 s from the time asked for', async () => {
+    // 0.65 s finds the pause at 0.14–0.24 s; its middle is near the clip start,
+    // but that is 0.65 s from the request, so the cut stays in the pause.
+    const plan = await planPreset(
+      oneShot(),
+      { preset: 'punch-in', fromSec: 0.65, toSec: 4 },
+      levelsWith([0.14, 0.24], [3.9, 4.1]),
+      ids(),
+    );
+    expect(plan.fromSec).toBeGreaterThan(0.15);
+    expect(plan.fromSec).toBeLessThan(0.25);
+  });
 });
 
 describe('planPreset — push-in and pull-back', () => {
@@ -177,7 +191,10 @@ describe('planPreset — push-in and pull-back', () => {
     const doc = applyOps(comp, plan.ops);
     const [first, after] = clipsOf(doc);
     // The move sits in source seconds: from 22 s to 27 s of the footage.
+    // Cover is pinned on the clip, so a canvas changed to contain later
+    // doesn't leave the move without a frame-filling picture.
     expect(first?.transform).toMatchObject({
+      fit: 'cover',
       scale: 1,
       motion: { scale: 1.15, fromSec: 22, toSec: 27 },
     });
@@ -264,7 +281,7 @@ describe('planPreset — push-in and pull-back', () => {
     ]);
   });
 
-  it('keeps one move across the pieces of a silence cut', async () => {
+  it('carries one move across the pieces of a silence cut, over the footage kept', async () => {
     const comp = timeline(
       [
         { id: 'p1', mediaId: A, sourceInSec: 0, sourceOutSec: 2, startSec: 0 },
@@ -280,13 +297,25 @@ describe('planPreset — push-in and pull-back', () => {
       ids(),
     );
     const doc = applyOps(comp, plan.ops);
-    const motion = { scale: 1.15, fromSec: 1, toSec: 8 };
+    // Each piece's window is the range's 1–6 s shifted onto its own source
+    // seconds, so the zoom follows the timeline across the 1 s each cut skips.
+    const motion = (fromSec: number) => ({ scale: 1.15, fromSec, toSec: fromSec + 5 });
     expect(clipsOf(doc).map((c) => [c.id, c.transform?.motion])).toEqual([
-      ['p1', motion],
-      ['p2', motion],
-      ['p3', motion],
+      ['p1', motion(1)],
+      ['p2', motion(2)],
+      ['p3', motion(3)],
       ['new1', undefined],
     ]);
+    const [p1, p2, p3] = clipsOf(doc);
+    for (const [a, b] of [
+      [p1, p2],
+      [p2, p3],
+    ] as const) {
+      expect(zoomAt(1, a?.transform?.motion, a?.sourceOutSec ?? 0)).toBeCloseTo(
+        zoomAt(1, b?.transform?.motion, b?.sourceInSec ?? 0),
+        9,
+      );
+    }
   });
 });
 
@@ -420,6 +449,31 @@ describe('planPreset — refusals', () => {
     for (const preset of ['push-in', 'pull-back'] as const) {
       await refuses(wide, { preset, fromSec: 2, toSec: 5 }, /zoom 0.8, wider than/);
     }
+  });
+
+  it('refuses a cut inside a fade', async () => {
+    const faded = timeline([
+      {
+        id: 'a',
+        mediaId: A,
+        sourceOutSec: 10,
+        startSec: 0,
+        effects: [
+          { type: 'fadeIn', durationSec: 2 },
+          { type: 'fadeOut', durationSec: 1 },
+        ],
+      },
+    ]);
+    await refuses(
+      faded,
+      { preset: 'punch-in', fromSec: 1, toSec: 5 },
+      /inside the 2 s fade at the start of clip "a"/,
+    );
+    await refuses(
+      faded,
+      { preset: 'punch-in', fromSec: 4, toSec: 9.5 },
+      /inside the 1 s fade at the end of clip/,
+    );
   });
 
   it('refuses a cut that leaves a clip no longer than its transition', async () => {
