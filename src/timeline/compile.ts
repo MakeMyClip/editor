@@ -1008,10 +1008,12 @@ function buildFoldArgs(
   // A picture that starts late (FFmpeg 7 keeps a source's late video start in
   // the segment) holds its first frame from zero first, so that frames count
   // time; the same goes for the sound, whose late start or gap becomes silence.
+  // aresample closes a gap under 0.1 s by default, which would put the sound
+  // after it early, so it fills anything over a millisecond.
   const picture = (input: number, frames: number): string =>
     `[${input}:v]fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
   const sound = (input: number, samples: number): string =>
-    `[${input}:a]aresample=async=1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
+    `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
   const { aEnd, bStart, bEnd } = span;
   const start = frame(bStart.pictureSec);
   const end = frame(bEnd.pictureSec);

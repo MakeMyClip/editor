@@ -237,7 +237,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
       .map((s) => s.args[s.args.indexOf('-filter_complex') + 1]);
     const side = (input: number, frames: number, samples: number): string =>
       `[${input}:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}];` +
-      `[${input}:a]aresample=async=1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
+      `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
     const join =
       '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]';
     expect(graphs).toEqual([
@@ -323,10 +323,10 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     // Each side is cut to its stretch of the timeline first: a ends at 4 s,
     // b runs from the blend's start (3 s) to 7 s.
     expect(fc).toContain(
-      'trim=end_frame=120[v0];[0:a]aresample=async=1:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a0]',
+      'trim=end_frame=120[v0];[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a0]',
     );
     expect(fc).toContain(
-      'trim=end_frame=120[v1];[1:a]aresample=async=1:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a1]',
+      'trim=end_frame=120[v1];[1:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a1]',
     );
     // 4 + 4 − 1 overlap = 7s
     expect(plan.durationSec).toBe(7);

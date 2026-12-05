@@ -48,10 +48,24 @@ async function frameLuma(path: string): Promise<number[]> {
  *  or a gap comes back as silence, so sample n is at n / RATE). */
 async function samples(path: string): Promise<Float32Array> {
   const raw = await decode(path, [
-    ...['-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0'],
+    ...['-map', '0:a:0', '-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0'],
     ...['-ac', '1', '-f', 'f32le'],
   ]);
   return new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+}
+
+/** Seconds to the first white frame at or after `fromSec`. */
+async function flashSec(path: string, fromSec = 0): Promise<number> {
+  const i = (await frameLuma(path)).findIndex((y, n) => n / FPS >= fromSec && y > 128);
+  expect(i, 'no flash').toBeGreaterThanOrEqual(0);
+  return i / FPS;
+}
+
+/** Seconds to the first beep sample at or after `fromSec`. */
+async function beepSec(path: string, fromSec = 0): Promise<number> {
+  const i = (await samples(path)).findIndex((x, n) => n / RATE >= fromSec && Math.abs(x) > 0.1);
+  expect(i, 'no beep').toBeGreaterThanOrEqual(0);
+  return i / RATE;
 }
 
 describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
@@ -141,10 +155,8 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     await runPlan(compileTimeline(doc, { media, dir, output }));
 
     const planned = 2 * length - 2 * d + 0.6;
-    const after = (t: number): boolean => t >= planned - 0.3;
-    const flash = (await frameLuma(output)).findIndex((y, i) => after(i / FPS) && y > 128) / FPS;
-    const pcm = await samples(output);
-    const beep = pcm.findIndex((x, i) => after(i / RATE) && Math.abs(x) > 0.1) / RATE;
+    const flash = await flashSec(output, planned - 0.3);
+    const beep = await beepSec(output, planned - 0.3);
     // The picture lands on the frame nearest the plan, the sound on the sample.
     expect(Math.abs(flash - planned)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
     expect(Math.abs(beep - planned)).toBeLessThan(0.005);
@@ -197,8 +209,8 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     const media = new Map([[M, { path: source, hasAudio: true }]]);
     await runPlan(compileTimeline(doc, { media, dir, output }));
 
-    const flash = (await frameLuma(output)).findIndex((y) => y > 128) / FPS;
-    const beep = (await samples(output)).findIndex((x) => Math.abs(x) > 0.1) / RATE;
+    const flash = await flashSec(output);
+    const beep = await beepSec(output);
     // The cut falls between frames, so the picture inside b may sit a frame
     // off (FFmpeg 6 and 7 seek to different sides of it).
     expect(Math.abs(flash - 1.5)).toBeLessThanOrEqual(1 / FPS + 1e-6);
@@ -245,10 +257,59 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     const media = new Map([[M, { path: source, hasAudio: true }]]);
     await runPlan(compileTimeline(doc, { media, dir, output }));
 
-    const flash = (await frameLuma(output)).findIndex((y) => y > 128) / FPS;
-    const beep = (await samples(output)).findIndex((x) => Math.abs(x) > 0.1) / RATE;
+    const flash = await flashSec(output);
+    const beep = await beepSec(output);
     // Joining must not move the picture against its sound. (FFmpeg 7 also
     // cuts such a segment's sound short at the start, which moves both.)
     expect(Math.abs(flash - beep)).toBeLessThanOrEqual(1 / FPS);
+  }, 120_000);
+
+  it('keeps the sound after a short gap in it under its picture', async () => {
+    // The sound skips 3200 samples (67 ms) at 0.512 s, so its beep, made at
+    // 0.733 s, plays at 0.8 s under the flash. Closing the gap instead would
+    // play everything after it early.
+    const source = join(dir, 'gap.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `color=c=black:s=160x120:r=${FPS}:d=3`],
+      ...[
+        '-f',
+        'lavfi',
+        '-i',
+        `aevalsrc='0.5*sin(2*PI*3000*t)*between(t,0.7333,0.8333)':s=${RATE}:d=3`,
+      ],
+      ...[
+        '-filter_complex',
+        "[0:v]drawbox=w=iw:h=ih:color=white:t=fill:enable='eq(n,24)'[v];" +
+          "[1:a]asetnsamples=1024,asetpts='if(gte(T,0.5),PTS+3200,PTS)'[a]",
+      ],
+      ...['-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+      source,
+    ]);
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: FPS }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.01, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'b',
+          mediaId: M,
+          sourceInSec: 1.01,
+          sourceOutSec: 2.5,
+          startSec: 1.01,
+        }),
+      },
+    ]);
+    const output = join(dir, 'gap-cut.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    await runPlan(compileTimeline(doc, { media, dir, output }));
+
+    expect(Math.abs((await flashSec(output)) - 0.8)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
+    expect(Math.abs((await beepSec(output)) - 0.8)).toBeLessThan(0.005);
   }, 120_000);
 });
