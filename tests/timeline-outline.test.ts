@@ -109,11 +109,10 @@ describe('timelineOutline', () => {
   );
 
   it('keeps word indices across silence-cut sub-clips, listing a split word once', async () => {
-    // Cuts at 0.9–1.0 (through "here.", 0.8–1.2, half of it on c2) and 2.7–3.0
-    // (before "long.", 2.8–3.2).
+    // Cuts at 1.0–1.1 (through "here.", 0.8–1.2) and 2.7–3.0 (before "long.", 2.8–3.2).
     const comp = timelineOf([
-      mediaClip({ id: 'c1', mediaId: M, sourceInSec: 0, sourceOutSec: 0.9, startSec: 0 }),
-      mediaClip({ id: 'c2', mediaId: M, sourceInSec: 1, sourceOutSec: 2.7, startSec: 0.9 }),
+      mediaClip({ id: 'c1', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      mediaClip({ id: 'c2', mediaId: M, sourceInSec: 1.1, sourceOutSec: 2.7, startSec: 1 }),
       mediaClip({ id: 'c3', mediaId: M, sourceInSec: 3, sourceOutSec: 4, startSec: 2.6 }),
     ]);
     const outline = await timelineOutline(comp, MEDIA, { transcribe: transcribeFrom(talk) });
@@ -136,9 +135,9 @@ describe('timelineOutline', () => {
       },
       { startSec: 2.8, endSec: 3.6, clipId: 'c3', fromIndex: 8, toIndex: 9, text: 'Third one.' },
     ]);
-    // The same indices and times clipWords gives each clip.
+    // The same indices and times clipWords gives each clip it touches.
     const placed = comp.tracks[0]?.clips.flatMap((c) =>
-      c.kind === 'media' ? clipWords(talk, c) : [],
+      c.kind === 'media' ? clipWords(talk, c, { anyOverlap: true }) : [],
     );
     for (const s of outline.sentences) {
       expect(placed?.find((w) => w.index === s.fromIndex)?.startSec).toBe(s.startSec);
@@ -147,6 +146,16 @@ describe('timelineOutline', () => {
     expect(Object.keys(outline.transcriptIds)).toEqual([M]);
     expect(outline.sentences.some((s) => 'mediaId' in s)).toBe(false);
     expect(outline.nextFromSec).toBeUndefined();
+  });
+
+  it('leaves out a cut word when the next clip holds only its tail', async () => {
+    // "here." (0.8–1.2) cut from 0.8 to 1.1: whisper ran it over the pause after it.
+    const comp = timelineOf([
+      mediaClip({ id: 'c1', mediaId: M, sourceInSec: 0, sourceOutSec: 0.8, startSec: 0 }),
+      mediaClip({ id: 'c2', mediaId: M, sourceInSec: 1.1, sourceOutSec: 2.7, startSec: 0.8 }),
+    ]);
+    const outline = await timelineOutline(comp, MEDIA, { transcribe: transcribeFrom(talk) });
+    expect(outline.sentences.map((s) => s.text)).toEqual(['First point Second point runs on']);
   });
 
   it('ends a sentence where the timeline skips words it plays elsewhere', async () => {
