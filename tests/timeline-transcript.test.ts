@@ -314,7 +314,10 @@ describe('planWordCutInPauses', () => {
     ]);
     return planWordCutInPauses(comp, c, transcript(words), ranges, {
       media: MEDIA,
-      mintId: () => 'n1',
+      mintId: (() => {
+        let n = 0;
+        return () => `n${++n}`;
+      })(),
       levels,
       warn: (m) => warnings.push(m),
     });
@@ -492,7 +495,7 @@ describe('planWordCutInPauses', () => {
       expect(calls).toEqual([1, 3.5, 2]);
     });
 
-    it('keeps the part of a long gap the read around the cut words did not hear', async () => {
+    it('keeps a long gap from just past the cut words when no read hears its end', async () => {
       const voice: [number, number][] = [
         [0, 0.9],
         [1.1, 1.9],
@@ -501,7 +504,7 @@ describe('planWordCutInPauses', () => {
       expect(await cut(words(6), [{ fromIndex: 1, toIndex: 1 }], voiced(voice))).toMatchObject({
         keepRegions: [
           { sourceInSec: 0, sourceOutSec: 1 },
-          { sourceInSec: 2.9, sourceOutSec: 7.5 },
+          { sourceInSec: 1.96, sourceOutSec: 7.5 },
         ],
       });
     });
@@ -567,6 +570,118 @@ describe('planWordCutInPauses', () => {
       ],
     });
     expect(secondTake).toEqual([1.45]);
+  });
+
+  it('keeps a gap between two retakes the transcript shows apart', async () => {
+    const words = ['go', 'now', 'go', 'now', 'go', 'now.'].map((text, i) => {
+      const startSec = [0.2, 0.5, 10, 10.3, 11, 11.3][i] as number;
+      return { text, startSec, endSec: [0.5, 1, 10.3, 10.8, 11.3, 12][i] as number };
+    });
+    const voice: [number, number][] = [
+      [0.2, 1],
+      [10, 10.8],
+      [11, 12],
+    ];
+    const ranges = findRetakes(words.map((w, index) => ({ ...w, index })));
+    expect(ranges.map((r) => [r.fromIndex, r.toIndex])).toEqual([
+      [0, 1],
+      [2, 3],
+    ]);
+    expect(await cut(words, ranges, voiced(voice))).toMatchObject({
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 0.1 },
+        { sourceInSec: 1.06, sourceOutSec: 9.9 },
+        { sourceInSec: 10.9, sourceOutSec: 12.5 },
+      ],
+    });
+  });
+
+  it('keeps footage after the last word when no voice comes back', async () => {
+    const words = [
+      { text: 'Keep', startSec: 0.2, endSec: 0.6 },
+      { text: 'this.', startSec: 0.6, endSec: 1.6 },
+      { text: 'Cut.', startSec: 1.6, endSec: 2 },
+    ];
+    const voice: [number, number][] = [
+      [0.2, 1.2],
+      [1.6, 2],
+    ];
+    // The read around "Cut." ends at 3 s, which is no voice coming back.
+    const warnings: string[] = [];
+    expect(await cut(words, [{ fromIndex: 2, toIndex: 2 }], voiced(voice), warnings)).toMatchObject(
+      {
+        keepRegions: [
+          { sourceInSec: 0, sourceOutSec: 1.5 },
+          { sourceInSec: 2.06, sourceOutSec: 2.5 },
+        ],
+      },
+    );
+    expect(warnings).toEqual([]);
+  });
+
+  it('keeps the next word on the clip after the cut where the pause allows', async () => {
+    // whisper puts "I" in the pause, 0.3 s before its voice.
+    const words = [
+      { text: 'Drop.', startSec: 0.2, endSec: 1 },
+      { text: 'I', startSec: 1, endSec: 1.2 },
+      { text: 'stay.', startSec: 1.2, endSec: 2 },
+    ];
+    const voice: [number, number][] = [
+      [0.2, 0.8],
+      [1.4, 2],
+    ];
+    const warnings: string[] = [];
+    expect(await cut(words, [{ fromIndex: 0, toIndex: 0 }], voiced(voice), warnings)).toMatchObject(
+      {
+        keepRegions: [
+          { sourceInSec: 0, sourceOutSec: 0.1 },
+          { sourceInSec: 1.099, sourceOutSec: 2.5 },
+        ],
+      },
+    );
+    expect(warnings).toEqual([]);
+    const late = words.map((w, i) => (i === 1 ? { ...w, endSec: 0.94, startSec: 0.9 } : w));
+    late[0] = { text: 'Drop.', startSec: 0.2, endSec: 0.9 };
+    late[2] = { text: 'stay.', startSec: 0.94, endSec: 2 };
+    expect(
+      await cut(
+        late,
+        [{ fromIndex: 0, toIndex: 0 }],
+        voiced([
+          [0.2, 0.93],
+          [1.4, 2],
+        ]),
+        warnings,
+      ),
+    ).toMatchObject({
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 0.1 },
+        { sourceInSec: 0.93, sourceOutSec: 2.5 },
+      ],
+    });
+    expect(warnings).toEqual([
+      expect.stringMatching(/^Words 0\.\.0: the cut ends in the pause before "I", but whisper/),
+    ]);
+  });
+
+  it('finds a restart longer than the cut', async () => {
+    const calls: number[] = [];
+    const words = ['we', 'need', 'to', 'go', 'we', 'need', 'to', 'go.'].map((text, i) => ({
+      text,
+      startSec: [0.2, 0.4, 0.6, 0.8, 1.5, 1.7, 1.9, 2.1][i] as number,
+      endSec: [0.4, 0.6, 0.8, 1.5, 1.7, 1.9, 2.1, 2.4][i] as number,
+    }));
+    const voice: [number, number][] = [
+      [0.2, 1.1],
+      [1.4, 2.4],
+    ];
+    expect(await cut(words, [{ fromIndex: 2, toIndex: 3 }], voiced(voice, calls))).toMatchObject({
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 0.6 },
+        { sourceInSec: 1.3, sourceOutSec: 2.9 },
+      ],
+    });
+    expect(calls).toEqual([1.5]);
   });
 
   it('treats only a repeated phrase as a restart', async () => {

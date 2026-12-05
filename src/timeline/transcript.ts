@@ -218,9 +218,7 @@ export function clipWords(
   const toTimeline = (sec: number): number => roundMs(clip.startSec + sec - clip.sourceInSec);
   return transcript.words.flatMap((w, index) => {
     if (w.endSec <= clip.sourceInSec || w.startSec >= clip.sourceOutSec) return [];
-    const inside = Math.min(w.endSec, clip.sourceOutSec) - clip.sourceInSec;
-    const isMostlyBefore = w.startSec < clip.sourceInSec && inside < clip.sourceInSec - w.startSec;
-    if (isMostlyBefore && !opts.anyOverlap) return [];
+    if (isMostlyBefore(w, clip) && !opts.anyOverlap) return [];
     return [
       {
         index,
@@ -230,6 +228,12 @@ export function clipWords(
       },
     ];
   });
+}
+
+/** Whether a word starts before the clip with most of it outside. */
+function isMostlyBefore(w: TranscriptWord, clip: MediaClip): boolean {
+  const inside = Math.min(w.endSec, clip.sourceOutSec) - clip.sourceInSec;
+  return w.startSec < clip.sourceInSec && inside < clip.sourceInSec - w.startSec;
 }
 
 /** A media clip and its source's transcript (transcribed if not cached). */
@@ -460,7 +464,11 @@ export async function timelineOutline(
     // Every word touching the clip, so a word split across two clips ends where
     // it does; only the listed ones start an entry.
     const words = clipWords(transcript, clip, { anyOverlap: true });
-    const listed = new Set(clipWords(transcript, clip).map((w) => w.index));
+    const listed = new Set(
+      words
+        .filter((w) => !isMostlyBefore(transcript.words[w.index] as TranscriptWord, clip))
+        .map((w) => w.index),
+    );
     placed.push({ clip, words, listed });
     const indices = played.get(clip.mediaId) ?? new Set<number>();
     for (const index of listed) indices.add(index);
@@ -655,7 +663,14 @@ export async function planWordCutInPauses(
   const merged: WordRange[] = [];
   for (const r of [...ranges].sort((a, b) => a.fromIndex - b.fromIndex)) {
     const prev = merged[merged.length - 1];
-    if (prev && r.fromIndex <= prev.toIndex + 1) prev.toIndex = Math.max(prev.toIndex, r.toIndex);
+    // Next to each other in the transcript and in time: a gap between them stays.
+    const touches =
+      prev &&
+      (r.fromIndex <= prev.toIndex ||
+        (r.fromIndex === prev.toIndex + 1 &&
+          (transcript.words[r.fromIndex]?.startSec ?? Number.POSITIVE_INFINITY) <=
+            (transcript.words[prev.toIndex]?.endSec ?? Number.NEGATIVE_INFINITY)));
+    if (prev && touches) prev.toIndex = Math.max(prev.toIndex, r.toIndex);
     else merged.push({ fromIndex: r.fromIndex, toIndex: r.toIndex });
   }
   const cuts: { start: number; end: number }[] = [];
@@ -757,6 +772,11 @@ function wordCutOp(
  * transcript can't tell apart), stays where the transcript puts it, with a
  * warning when it was meant to move.
  */
+/** A pause, and whether the read heard voice again after it (not just its end). */
+interface HeardPause extends Pause {
+  hasVoiceAfter: boolean;
+}
+
 async function cutInPauses(
   words: TranscriptWord[],
   range: WordRange,
@@ -782,7 +802,7 @@ async function cutInPauses(
   };
   /** Whether the words just before `edge` are said again from it. */
   const restartsAt = (edge: number): boolean => {
-    for (let n = shortest; n <= Math.min(span, MAX_RETAKE_WORDS); n++) {
+    for (let n = shortest; n <= MAX_RETAKE_WORDS; n++) {
       if (repeats(edge - n, edge, n)) return true;
     }
     return false;
@@ -801,13 +821,15 @@ async function cutInPauses(
     measured: SpeechLevels | null | 'unread',
     atSec: number,
     wordBeforeStartSec: number,
-  ): Pause | 'silent' | 'none' | 'unread' => {
+  ): HeardPause | 'silent' | 'none' | 'unread' => {
     if (measured === 'unread') return 'unread';
     if (!measured) return 'silent';
     const pause = pauseAt(measured, atSec, wordBeforeStartSec);
-    return typeof pause === 'object' ? pause : 'none';
+    if (typeof pause !== 'object') return 'none';
+    const readEndSec = measured.fromSec + measured.db.length * measured.frameSec;
+    return { ...pause, hasVoiceAfter: pause.endSec < readEndSec - measured.frameSec / 2 };
   };
-  const pauseAfter = async (): Promise<Pause | 'silent' | 'none' | 'unread'> => {
+  const pauseAfter = async (): Promise<HeardPause | 'silent' | 'none' | 'unread'> => {
     // Read at the next word's start, so a gap the transcript shows is measured
     // to the next voice, but only when that one read hears the whole gap as one
     // pause: audio it didn't hear, or sound in the gap, stays.
@@ -837,7 +859,7 @@ async function cutInPauses(
       : null;
   const transcriptEdges = { start: first.startSec, end: last.endSec };
   if (startPause === 'silent' || endPause === 'silent') return transcriptEdges; // no sound
-  const isPause = (p: typeof startPause): p is Pause => typeof p === 'object' && p !== null;
+  const isPause = (p: typeof startPause): p is HeardPause => typeof p === 'object' && p !== null;
   const missing = (p: typeof startPause, where: string): string =>
     p === 'unread' ? "its audio couldn't be measured" : `no clear pause ${where}`;
   if (isPause(startPause) && isPause(endPause) && endPause.startSec < startPause.endSec) {
@@ -865,16 +887,28 @@ async function cutInPauses(
     );
   }
   if (isPause(endPause)) {
-    // Past the middle of the last cut word as whisper times it, where the pause
-    // allows: `clipWords` lists a word on the clip that holds most of it.
+    // Past the middle of the last cut word as whisper times it, and not past
+    // the middle of the next word, where the pause allows: `clipWords` lists a
+    // word on the clip that holds most of it.
     const pastWord = Math.ceil(((last.startSec + last.endSec) / 2) * 1000 + 1e-6) / 1000;
-    const hi = endPause.endSec - CUT_EDGE_SEC;
-    end = roundMs(
-      Math.min(hi, Math.max(endPause.startSec, endPause.endSec - PAUSE_KEEP_SEC, pastWord)),
-    );
-    if (pastWord > hi) {
+    const next = after && after.startSec < clip.sourceOutSec ? after : undefined;
+    const keepsNext = next
+      ? Math.floor(((next.startSec + next.endSec) / 2) * 1000 - 1e-6) / 1000
+      : Number.POSITIVE_INFINITY;
+    const hi = Math.min(endPause.endSec - CUT_EDGE_SEC, Math.max(endPause.startSec, keepsNext));
+    // 0.1 s before the next voice; when the read ended before any voice came
+    // back, just past the cut words' voice, so the rest of the pause stays.
+    const target = endPause.hasVoiceAfter
+      ? endPause.endSec - PAUSE_KEEP_SEC
+      : endPause.startSec + CUT_EDGE_SEC;
+    end = roundMs(Math.min(hi, Math.max(endPause.startSec, target, pastWord)));
+    if (end < pastWord) {
       warn(
         `${label}: the cut ends in the pause after "${last.text}", but whisper times that word into the next words, so the transcript and captions of the clip after the cut may still show it.`,
+      );
+    } else if (next && end > keepsNext) {
+      warn(
+        `${label}: the cut ends in the pause before "${next.text}", but whisper times that word into the pause, so the transcript and captions of the clip after the cut may not show it.`,
       );
     }
   } else if (endPause) {

@@ -118,7 +118,7 @@ export async function planCaptions(
   const maxWidth = captionWidthBudget(comp, style);
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
     groupCaptions(
-      clipWords(transcript, clip),
+      clipWords(transcript, clip, { anyOverlap: continuesSplit(comp, clip) }),
       clipEndSec(clip),
       maxWords,
       maxWidth,
@@ -162,6 +162,21 @@ export async function planCaptions(
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
   };
+}
+
+/** Whether the clip just before `clip` on its track plays its source right up
+ *  to where `clip` picks it up, as a plain split leaves them: a word said across
+ *  that point is captioned on both, so its caption doesn't stop mid-word. */
+function continuesSplit(comp: Composition, clip: MediaClip): boolean {
+  const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+  return (track?.clips ?? []).some(
+    (c) =>
+      c.kind === 'media' &&
+      c.id !== clip.id &&
+      c.mediaId === clip.mediaId &&
+      Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
+      Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
+  );
 }
 
 /** Where the next clip on a clip's track starts (Infinity when it's the last). */

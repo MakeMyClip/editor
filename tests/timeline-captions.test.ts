@@ -281,6 +281,37 @@ describe('planCaptions', () => {
     });
   });
 
+  it('captions a word a plain split runs through on both clips, so it stays up', async () => {
+    // "of" (0.8–1.15) runs across a split at 1 s that removes nothing.
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { maxWords: 1 },
+      lookup(new Map([[M, RECORDING]])),
+      counter(),
+    );
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    expect(captions.map((c) => [c.kind === 'text' ? c.text : '', c.startSec])).toEqual([
+      ['first', 0],
+      ['part', 0.4],
+      ['of', 0.8],
+      ['of', 1],
+      ['it', 1.2],
+    ]);
+  });
+
   it('lifts a caption track left under the picture back on top', async () => {
     currentDoc = applyOps(cutRecording(), [
       { op: 'addTrack', track: videoTrack({ id: 'captions' }), index: 0 },
