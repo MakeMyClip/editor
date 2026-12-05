@@ -649,7 +649,9 @@ describe('planShort: edges in the pauses', () => {
     );
     expect(short.pieces.at(-1)?.sourceOutSec).toBe(5.7);
     const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
-    expect(texts).toEqual(['w3', 'w4', 'w5']);
+    // w5 is squeezed against the cut, 10 ms after w4: within one frame, so the
+    // two share a caption instead of leaving w4 a sliver no export shows.
+    expect(texts).toEqual(['w3', 'w4 w5']);
   });
 
   it('keeps a one-word range whose word whisper places past its cut', async () => {
@@ -681,7 +683,7 @@ describe('planShort: edges in the pauses', () => {
     expect(short.pieces).toEqual([{ mediaId: M, sourceInSec: 5.47, sourceOutSec: 5.7 }]);
   });
 
-  it('keeps both captions when the last two words crowd the cut', async () => {
+  it('keeps both words when the last two crowd the cut', async () => {
     // Cut at 6.0; whisper puts the last two words at 5.99 and 6.1.
     const transcript = transcriptOf(M, [
       [0.3, 1.3],
@@ -709,7 +711,9 @@ describe('planShort: edges in the pauses', () => {
     );
     expect(short.pieces.at(-1)?.sourceOutSec).toBe(6);
     const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
-    expect(texts).toEqual(['w3', 'w4', 'w5']);
+    // w4 and w5 are squeezed into the last frame before the cut: their
+    // caption starts a frame before it, and holds both.
+    expect(texts).toEqual(['w3', 'w4 w5']);
   });
 
   it('keeps the caption of a last word whisper places past the cut', async () => {
@@ -952,5 +956,45 @@ describe('planShort: captions in a transcript that mixes scripts', () => {
     expect(captions.some((c) => c.text.includes('晴れ'))).toBe(false);
     expect(captions.length).toBeGreaterThan(0);
     expectInsideSafeArea(captions);
+  });
+});
+
+describe('planShort: captions no single font can draw', () => {
+  let dir: string;
+  let saved: string | undefined;
+  /** A private-use character only the fallback font has: no system font maps it. */
+  const ONLY_FALLBACK = '\u{100000}';
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-short-coverage-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    process.env.MAKEMYCLIP_FALLBACK_FONT = join(dir, 'private-use.ttf');
+    await writeFile(process.env.MAKEMYCLIP_FALLBACK_FONT, metricFont([[0x100000, 0x100000, 1]]));
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('splits a caption so export finds a font for each part', async () => {
+    const transcript: Transcript = {
+      ...transcriptOf(M, []),
+      words: ['hello', ONLY_FALLBACK, 'there'].map((text, i) => ({
+        text,
+        startSec: 1 + i * 0.4,
+        endSec: 1.35 + i * 0.4,
+      })),
+    };
+    const short = await planShort(
+      emptyComposition(),
+      sourceOf([clipOf('c1', 0, 30, 0)]),
+      { ranges: [{ clipId: 'c1', fromIndex: 0, toIndex: 2 }] },
+      { transcript: lookupFor([transcript]), mintId: counter() },
+    );
+    const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
+    expect(texts).toEqual(['hello', ONLY_FALLBACK, 'there']);
+    for (const text of texts) expect(() => fontFileFor(text, { always: true })).not.toThrow();
   });
 });
