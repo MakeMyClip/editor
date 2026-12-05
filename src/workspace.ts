@@ -68,8 +68,9 @@ function componentsOf(path: string): string[] {
  * not-yet-created tail is kept as given (a tool may be about to create it).
  * Only a genuine `ENOENT` counts as a missing tail; any other error (`EACCES`,
  * `ELOOP`, too many hops) throws so the caller can fail closed rather than
- * decide containment on a path it could not fully resolve. So does a `..` after
- * a missing folder, which the filesystem can't open either.
+ * decide containment on a path it could not fully resolve. So does a path the
+ * filesystem can't open either: one that goes on past a file, or a `..` after a
+ * missing folder.
  */
 function canonicalizeForCheck(p: string): string {
   const absolute = resolve(p);
@@ -97,10 +98,20 @@ function canonicalizeForCheck(p: string): string {
       if (++hops > MAX_SYMLINK_HOPS) {
         throw new Error(`Too many symlink hops resolving "${p}".`);
       }
-      const target = readlinkSync(next);
+      const bytes = readlinkSync(next, { encoding: 'buffer' });
+      const target = bytes.toString('utf8');
+      // A target that isn't UTF-8 would be checked under a lossy name, not the
+      // one the filesystem follows.
+      if (!Buffer.from(target, 'utf8').equals(bytes)) {
+        throw new Error(`"${next}" links to a target that isn't valid UTF-8.`);
+      }
       if (isAbsolute(target)) real = parse(resolve(target)).root;
       pending.push(...componentsOf(target).reverse());
       continue;
+    }
+    if (!stats.isDirectory() && pending.length > 0) {
+      // The filesystem can't go on past a file, `..` included (ENOTDIR).
+      throw new Error(`"${p}" goes on past "${next}", which isn't a folder.`);
     }
     real = next;
   }

@@ -252,6 +252,22 @@ describe('resolveInWorkspace resolves `..` in a link target the way the filesyst
     expect(() => resolveInWorkspace('l')).toThrow(WorkspaceBoundaryError);
   });
 
+  it('rejects a link target that goes on past a file, as the filesystem does', async () => {
+    await writeFile(join(workspace, 'f'), 'a file');
+    await mkdir(join(workspace, 'dir'));
+    await writeFile(join(workspace, 'dir', 'clip.mp4'), 'inside');
+    await symlink('f/../dir', join(workspace, 'l'));
+    await expect(readFile(join(workspace, 'l', 'clip.mp4'))).rejects.toMatchObject({
+      code: 'ENOTDIR',
+    });
+    expect(() => resolveInWorkspace('l/clip.mp4')).toThrow(WorkspaceBoundaryError);
+  });
+
+  it('rejects a link target that is not valid UTF-8, which would be checked under another name', async () => {
+    await symlink(Buffer.from([0x61, 0xff]), join(workspace, 'l'));
+    expect(() => resolveInWorkspace('l')).toThrow(WorkspaceBoundaryError);
+  });
+
   it('allows a link whose `..` target stays inside the workspace', async () => {
     await mkdir(join(workspace, 'a', 'b'), { recursive: true });
     await symlink('a/b/../clip.mp4', join(workspace, 'l'));
