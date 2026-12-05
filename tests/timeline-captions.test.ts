@@ -312,6 +312,34 @@ describe('planCaptions', () => {
     ]);
   });
 
+  it('adds no word to a plain split that the clip before it left out', async () => {
+    // A cut left only the end of "part" (0.4–0.75) on x, which then split at 0.7.
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'x', mediaId: M, sourceInSec: 0.6, sourceOutSec: 0.7, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'y', mediaId: M, sourceInSec: 0.7, sourceOutSec: 2, startSec: 0.1 }),
+      },
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { maxWords: 1 },
+      lookup(new Map([[M, RECORDING]])),
+      counter(),
+    );
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    expect(captions.map((c) => [c.kind === 'text' ? c.text : '', c.startSec])).toEqual([
+      ['of', 0.2],
+      ['it', 0.6],
+    ]);
+  });
+
   it('lifts a caption track left under the picture back on top', async () => {
     currentDoc = applyOps(cutRecording(), [
       { op: 'addTrack', track: videoTrack({ id: 'captions' }), index: 0 },

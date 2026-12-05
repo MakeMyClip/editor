@@ -118,7 +118,7 @@ export async function planCaptions(
   const maxWidth = captionWidthBudget(comp, style);
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
     groupCaptions(
-      clipWords(transcript, clip, { anyOverlap: continuesSplit(comp, clip) }),
+      captionedWords(comp, transcript, clip),
       clipEndSec(clip),
       maxWords,
       maxWidth,
@@ -164,19 +164,26 @@ export async function planCaptions(
   };
 }
 
-/** Whether the clip just before `clip` on its track plays its source right up
- *  to where `clip` picks it up, as a plain split leaves them: a word said across
- *  that point is captioned on both, so its caption doesn't stop mid-word. */
-function continuesSplit(comp: Composition, clip: MediaClip): boolean {
+/**
+ * A clip's words to caption. A word said across a plain split (the clip just
+ * before on the track plays the source right up to this one) is captioned on
+ * both clips when the one before lists it, so its caption doesn't stop
+ * mid-word; a split adds no word the clip before didn't show.
+ */
+function captionedWords(comp: Composition, transcript: Transcript, clip: MediaClip): ClipWord[] {
   const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
-  return (track?.clips ?? []).some(
-    (c) =>
+  const before = (track?.clips ?? []).find(
+    (c): c is MediaClip =>
       c.kind === 'media' &&
       c.id !== clip.id &&
       c.mediaId === clip.mediaId &&
       Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
       Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
   );
+  const listed = clipWords(transcript, clip);
+  if (!before) return listed;
+  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
+  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
 }
 
 /** Where the next clip on a clip's track starts (Infinity when it's the last). */

@@ -305,9 +305,10 @@ describe('planWordCutInPauses', () => {
     ranges: { fromIndex: number; toIndex: number }[],
     levels: SourceLevels,
     warnings: string[] = [],
+    outSec?: number,
   ) => {
     const end = words[words.length - 1]?.endSec ?? 0;
-    const c = mediaClip({ id: 'c', mediaId: M, sourceOutSec: end + 0.5, startSec: 0 });
+    const c = mediaClip({ id: 'c', mediaId: M, sourceOutSec: outSec ?? end + 0.5, startSec: 0 });
     const comp = applyOps(emptyComposition(), [
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
       { op: 'addClip', trackId: 'v0', clip: c },
@@ -684,6 +685,64 @@ describe('planWordCutInPauses', () => {
     expect(calls).toEqual([1.5]);
   });
 
+  it('cuts by the transcript when the only pause it finds is before the cut words', async () => {
+    // "Go." starts the clip after a silence, and its voice runs on into the next words.
+    const words = [
+      { text: 'Go.', startSec: 0, endSec: 0.5 },
+      { text: 'on', startSec: 0.5, endSec: 1 },
+      { text: 'now.', startSec: 1, endSec: 1.5 },
+    ];
+    const warnings: string[] = [];
+    expect(
+      await cut(words, [{ fromIndex: 0, toIndex: 0 }], voiced([[0.4, 1.5]]), warnings),
+    ).toMatchObject({ keepRegions: [{ sourceInSec: 0.5, sourceOutSec: 2 }] });
+    expect(warnings).toEqual([expect.stringMatching(/shows no speech under these words/)]);
+  });
+
+  it('keeps the clip after the cut when the next voice is past its out-point', async () => {
+    const words = [
+      { text: 'Keep.', startSec: 0.2, endSec: 0.9 },
+      { text: 'Cut.', startSec: 0.9, endSec: 1.1 },
+      { text: 'Next.', startSec: 1.9, endSec: 2.4 },
+    ];
+    const voice: [number, number][] = [
+      [0.2, 0.7],
+      [0.95, 1.1],
+      [1.9, 2.4],
+    ];
+    expect(await cut(words, [{ fromIndex: 1, toIndex: 1 }], voiced(voice), [], 1.8)).toMatchObject({
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 0.85 },
+        { sourceInSec: 1.16, sourceOutSec: 1.8 },
+      ],
+    });
+  });
+
+  it('keeps the word before the cut on the clip before it where the pause allows', async () => {
+    // whisper puts "it." in the pause, after its voice.
+    const words = [
+      { text: 'Say', startSec: 0.1, endSec: 0.4 },
+      { text: 'it.', startSec: 1, endSec: 1.2 },
+      { text: 'Cut.', startSec: 1.2, endSec: 1.8 },
+      { text: 'Next.', startSec: 1.8, endSec: 2.5 },
+    ];
+    const voice: [number, number][] = [
+      [0.1, 0.6],
+      [1.06, 1.7],
+      [2, 2.5],
+    ];
+    const warnings: string[] = [];
+    expect(await cut(words, [{ fromIndex: 2, toIndex: 2 }], voiced(voice), warnings)).toMatchObject(
+      {
+        keepRegions: [
+          { sourceInSec: 0, sourceOutSec: 1.001 },
+          { sourceInSec: 1.9, sourceOutSec: 3 },
+        ],
+      },
+    );
+    expect(warnings).toEqual([]);
+  });
+
   it('treats only a repeated phrase as a restart', async () => {
     const calls: number[] = [];
     const words = ['Look', 'at', 'the', 'price', 'of', 'the', 'car.'].map((text, i) => ({
@@ -748,7 +807,7 @@ describe('planWordCutInPauses', () => {
         ],
       },
     );
-    expect(warnings).toEqual([expect.stringMatching(/shows no speech between the pauses/)]);
+    expect(warnings).toEqual([expect.stringMatching(/shows no speech under these words/)]);
   });
 
   it('follows the transcript quietly without sound, and with a warning when the audio is unreadable', async () => {
