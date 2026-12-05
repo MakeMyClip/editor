@@ -201,6 +201,14 @@ describe('planSplitEdit — L-cut', () => {
     );
   });
 
+  it('refuses it for a word the clip holds only the end of', async () => {
+    // b starts 0.5 s into its source, through "click" (0–0.8 s).
+    const speechB = transcript(B, [['click', 0, 0.8]]);
+    await expect(plan({ clipId: 'b', kind: 'L' }, doc(0.5), sources({ speechB }))).rejects.toThrow(
+      /would cut "click"/,
+    );
+  });
+
   it('warns that captions did not move when the track moved up', async () => {
     const comp = applyOps(doc(0.5), [
       { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
