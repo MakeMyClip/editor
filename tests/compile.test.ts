@@ -764,6 +764,47 @@ describe('compileTimeline — text over the picture (captions)', () => {
     expect(plain?.fontfile).toBeUndefined();
   });
 
+  it('draws an outline, a shadow, a padded box and capitals when the style asks', () => {
+    const styled = textClip({
+      id: 'c1',
+      text: 'Big news',
+      startSec: 0,
+      durationSec: 1,
+      style: {
+        anchor: 'bottom-center',
+        background: 'black@0.6',
+        padding: 18,
+        outline: { width: 6, color: 'black' },
+        shadow: { x: 6, y: -4, color: 'black@0.5' },
+        uppercase: true,
+      },
+    });
+    const asked: string[] = [];
+    const fontFor = (text: string) => {
+      asked.push(text);
+      return undefined;
+    };
+    const plan = compileTimeline(
+      captioned([styled, caption('c2', 'plain', 1, 1)]),
+      ctx({ fontFor }),
+    );
+    const [big, plain] = drawtexts(plan.steps[0]?.args);
+    expect(big).toMatchObject({
+      borderw: '6',
+      bordercolor: 'black',
+      shadowx: '6',
+      shadowy: '-4',
+      shadowcolor: 'black@0.5',
+      boxborderw: '18',
+    });
+    expect(plain).not.toHaveProperty('borderw');
+    expect(plain).not.toHaveProperty('shadowx');
+    expect(plain?.boxborderw).toBeUndefined();
+    // The clip keeps its text as written; the drawn text and its font are in capitals.
+    expect(plan.steps[0]?.textFiles.map((f) => f.content)).toEqual(['BIG NEWS', 'plain']);
+    expect(asked).toEqual(['BIG NEWS', 'plain']);
+  });
+
   it('reports a missing font as a blocker on the text clip', () => {
     const comp = captioned([caption('c1', '你好', 0, 1)]);
     const fontFor = () => {

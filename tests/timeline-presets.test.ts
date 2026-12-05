@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CaptionStyleNameSchema, captionLook } from '../src/timeline/captions.js';
 import {
   type Composition,
   emptyComposition,
@@ -75,6 +76,22 @@ describe('preset catalog', () => {
     expect(entry?.lowersTo).toMatch(/clip timeline split-edit <clipId> L\|J.*split_edit verb/);
     expect(entry?.defaults).toEqual({ offsetSec: 0.5 });
     expect(PresetNameSchema.safeParse('split-edit').success).toBe(false);
+  });
+
+  it('lists each caption look with its defaults, pointing at the captions command', () => {
+    const vertical = emptyComposition({ width: 1080, height: 1920 });
+    for (const name of CaptionStyleNameSchema.options) {
+      const entry = PRESET_CATALOG.find((p) => p.name === name);
+      expect(entry?.status).toBe('own-command');
+      expect(entry?.lowersTo).toContain(`clip timeline captions --style ${name}`);
+      const look = captionLook(name, vertical);
+      expect(entry?.defaults).toMatchObject({
+        maxWords: look.maxWords,
+        fontSize: look.style.fontSize,
+        fontWeight: look.style.fontWeight,
+      });
+      expect(PresetNameSchema.safeParse(name).success).toBe(false);
+    }
   });
 });
 

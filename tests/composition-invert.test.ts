@@ -5,6 +5,7 @@ import {
   applyOps,
   audioTrack,
   type CompositionOp,
+  CompositionOpSchema,
   invertOp,
   mediaClip,
   textClip,
@@ -160,6 +161,32 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
       .find((c) => c.id === 't1');
     expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('fontFamily');
     expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('fontWeight');
+  });
+
+  it('setText sets an outline, shadow, padding and capitals; null takes them off; undo restores them', () => {
+    const look = {
+      outline: { width: 6, color: 'black' },
+      shadow: { x: 6, y: 6, color: 'black' },
+      padding: 18,
+      uppercase: true,
+    };
+    expectRoundtrip(richDoc(), { op: 'setText', clipId: 't1', style: look });
+    const styled = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', style: look }]);
+    const cleared: CompositionOp = {
+      op: 'setText',
+      clipId: 't1',
+      style: { outline: null, shadow: null, uppercase: false },
+    };
+    expectRoundtrip(styled, cleared);
+    const clip = applyOps(styled, [cleared])
+      .tracks.flatMap((t) => t.clips)
+      .find((c) => c.id === 't1');
+    expect(clip?.kind === 'text' && clip.style).toMatchObject({ padding: 18, uppercase: false });
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('outline');
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('shadow');
+    // The op log stores the undo through the op schema, which must keep every field.
+    const [undo] = invertOp(styled, cleared);
+    expect(CompositionOpSchema.parse(undo)).toEqual(undo);
   });
 
   it('splitClip (media) WITH a following transition', () => {

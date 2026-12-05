@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
   type FontChoice,
   fontFamilyNotes,
@@ -6,15 +7,17 @@ import {
   glyphWidthsOf,
   MissingFontError,
 } from '../ffmpeg/font.js';
-import { speedFactor, TEXT_EDGE_PX, videoLayers } from './compile.js';
+import { BOX_PADDING_PX, speedFactor, TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
   type Clip,
   type Composition,
   clipEndSec,
+  drawnText,
   type MediaClip,
   makeClipId,
   type TextStyle,
+  TextStyleSchema,
 } from './composition.js';
 import { type CompositionOp, textClip, videoTrack } from './ops.js';
 import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './transcript.js';
@@ -32,8 +35,6 @@ export const DEFAULT_CAPTION_WORDS = 7;
 
 /** Widest caption, in Latin characters (a CJK character counts as two). */
 const MAX_CAPTION_WIDTH = 32;
-/** The box drawtext draws behind a caption reaches this far past its text. */
-const CAPTION_BOX_PX = 12;
 /** Share of a portrait canvas the vertical feeds' overlays cover: the caption,
  *  buttons and progress bar at the bottom, the action column at the sides. */
 const PORTRAIT_BOTTOM_SHARE = 0.25;
@@ -54,7 +55,68 @@ export interface CaptionRequest {
   maxWords?: number;
   /** Caption track id. */
   track?: string;
+  /** A caption look to start from; `style` and `maxWords` override it. */
+  preset?: CaptionStyleName;
   style?: Partial<TextStyle>;
+}
+
+/** The caption looks `--style` picks. */
+export const CaptionStyleNameSchema = z.enum(['bold-yellow', 'clean-box']);
+export type CaptionStyleName = z.infer<typeof CaptionStyleNameSchema>;
+
+interface CaptionLook {
+  maxWords: number;
+  /** The style in pixels of a canvas 1080 px on its short side; `px` scales
+   *  a size to the canvas, up to `max`. */
+  style: (px: (size: number, max?: number) => number) => Partial<TextStyle>;
+}
+
+// The style's limits, which a look scaled up for a big canvas would pass.
+const OUTLINE_MAX = TextStyleSchema.shape.outline.unwrap().shape.width.maxValue ?? undefined;
+const SHADOW_MAX = TextStyleSchema.shape.shadow.unwrap().shape.x.maxValue ?? undefined;
+const PADDING_MAX = TextStyleSchema.shape.padding.unwrap().maxValue ?? undefined;
+
+/** Montserrat where it is installed; elsewhere the system bold, and the
+ *  reply says so. */
+const CAPTION_LOOKS: Record<CaptionStyleName, CaptionLook> = {
+  'bold-yellow': {
+    maxWords: 3,
+    style: (px) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 700,
+      fontSize: px(74),
+      color: '#FFE600',
+      background: null,
+      outline: { width: px(6, OUTLINE_MAX), color: 'black' },
+      shadow: { x: px(6, SHADOW_MAX), y: px(6, SHADOW_MAX), color: 'black' },
+    }),
+  },
+  'clean-box': {
+    maxWords: 5,
+    style: (px) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 800,
+      fontSize: px(54),
+      color: 'white',
+      background: 'black@0.6',
+      padding: px(18, PADDING_MAX),
+    }),
+  },
+};
+
+/** A caption look sized to the canvas: its style and words per caption. */
+export function captionLook(
+  name: CaptionStyleName,
+  comp: Composition,
+): { maxWords: number; style: Partial<TextStyle> } {
+  const scale = Math.min(comp.width, comp.height) / 1080;
+  const look = CAPTION_LOOKS[name];
+  return {
+    maxWords: look.maxWords,
+    style: look.style((size, max = Number.POSITIVE_INFINITY) =>
+      Math.min(max, Math.max(1, Math.round(size * scale))),
+    ),
+  };
 }
 
 /** A clip's source transcript, as stored (never transcribed here). */
@@ -100,7 +162,6 @@ export async function planCaptions(
   mintId: () => string = makeClipId,
 ): Promise<CaptionPlan> {
   const trackId = request.track ?? DEFAULT_CAPTION_TRACK;
-  const maxWords = request.maxWords ?? DEFAULT_CAPTION_WORDS;
   const track = comp.tracks.find((t) => t.id === trackId);
   if (track && (track.kind !== 'video' || track.clips.some((c) => c.kind !== 'text'))) {
     throw new CaptionError(
@@ -123,10 +184,14 @@ export async function planCaptions(
   const kept = (track?.clips ?? []).filter((c) => !replaced(c));
   const removed = (track?.clips.length ?? 0) - kept.length;
 
-  const style = { ...defaultCaptionStyle(comp), ...request.style };
+  const look = request.preset ? captionLook(request.preset, comp) : undefined;
+  const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
+  // The margins are made for what is drawn, the options included.
+  const style = defaultCaptionStyle(comp, { ...look?.style, ...request.style });
   const maxWidth = captionWidthBudget(comp, style);
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor: CaptionFont = (text) => glyphWidthsFor(text, face);
+  const drawn = (text: string): string => drawnText(text, style);
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
     groupCaptions(
       captionedWords(comp, transcript, clip),
@@ -135,6 +200,7 @@ export async function planCaptions(
       maxWidth,
       widthsFor,
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
+      drawn,
     ).map(
       (cue): CompositionOp => ({
         op: 'addClip',
@@ -144,7 +210,12 @@ export async function planCaptions(
           text: cue.text,
           startSec: cue.startSec,
           durationSec: roundMs(cue.endSec - cue.startSec),
-          style: fitCaptionStyle(cue.text, style, comp, widthsFor(cue.text) ?? undefined),
+          style: fitCaptionStyle(
+            drawn(cue.text),
+            style,
+            comp,
+            widthsFor(drawn(cue.text)) ?? undefined,
+          ),
         }),
       }),
     ),
@@ -175,7 +246,9 @@ export async function planCaptions(
     track: trackId,
     warnings: fontFamilyNotes(
       face,
-      added.flatMap((op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip.text] : [])),
+      added.flatMap((op) =>
+        op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
+      ),
     ),
   };
 }
@@ -263,26 +336,37 @@ export function safeArea(comp: Composition): { side: number; bottom: number } {
   };
 }
 
-/** Captions sized to the canvas: white on a dark box, near the bottom, and on
- *  a portrait canvas inside its safe area. */
-export function defaultCaptionStyle(comp: Composition): TextStyle {
+/** Captions sized to the canvas: white on a dark box unless `look` says
+ *  otherwise, near the bottom, and on a portrait canvas inside its safe area. */
+export function defaultCaptionStyle(comp: Composition, look: Partial<TextStyle> = {}): TextStyle {
   const style: TextStyle = {
     fontSize: Math.round(Math.min(comp.width, comp.height) / 20),
     color: 'white',
     background: 'black@0.6',
     anchor: 'bottom-center' satisfies Anchor,
+    ...look,
   };
   if (comp.height <= comp.width) return style;
-  // The box drawtext draws behind the text reaches past it, so the text keeps
-  // that much further in for the box to stay inside the safe area too.
-  const { bottom } = safeArea(comp);
-  return { ...style, margin: { x: captionSideMargin(comp), y: bottom + CAPTION_BOX_PX } };
+  // A box, outline or shadow reaches past the text, so the text keeps that
+  // much further in for all of it to stay inside the safe area too. A margin
+  // asked for sets the distance from the bottom (or top) edge only.
+  const reach = captionReach(style);
+  const { side, bottom } = safeArea(comp);
+  return { ...style, margin: { x: side + reach, y: look.margin?.y ?? bottom + reach } };
 }
 
 /** How far caption text keeps from the side edges: inside the safe area with
  *  its box on a portrait canvas, the usual 40 px otherwise. */
 export function captionSideMargin(comp: Composition): number {
-  return comp.height <= comp.width ? TEXT_EDGE_PX : safeArea(comp).side + CAPTION_BOX_PX;
+  return comp.height <= comp.width ? TEXT_EDGE_PX : safeArea(comp).side + BOX_PADDING_PX;
+}
+
+/** How far a caption's drawing reaches past its text: its box, or its outline
+ *  and shadow, whichever reaches further. */
+function captionReach(style: TextStyle): number {
+  const box = style.background ? (style.padding ?? BOX_PADDING_PX) : 0;
+  const shadow = Math.max(Math.abs(style.shadow?.x ?? 0), Math.abs(style.shadow?.y ?? 0));
+  return Math.max(box, (style.outline?.width ?? 0) + shadow);
 }
 
 /** Pixels a caption line's text may take between the style's side margins. */
@@ -320,7 +404,8 @@ export function fitCaptionStyle(
  * last word, but never into the next one or past `endSec`. `widthsFor` gives
  * the widths of the font a line is drawn with (null when no font has all of
  * its glyphs); it is asked for each candidate line, since export picks the
- * font per caption by its text.
+ * font per caption by its text. `drawn` turns a line into the text drawn
+ * (capitals, say), which is what gets measured.
  *
  * A break leaves the captions on both sides of it at least `frameMs` (by
  * default, a millisecond; `captionFrameMs` gives a frame): a caption whose word
@@ -341,6 +426,7 @@ export function groupCaptions(
   maxWidthEm: number = Number.POSITIVE_INFINITY,
   widthsFor: CaptionFont = () => undefined,
   frameMs = 1,
+  drawn: (text: string) => string = (text) => text,
 ): CaptionCue[] {
   const groups: { words: ClipWord[]; startSec: number }[] = [];
   let current: ClipWord[] = [];
@@ -374,9 +460,9 @@ export function groupCaptions(
         (current.length >= maxWords ||
           word.startSec - prev.endSec > PAUSE_SEC ||
           endsSentence(prev.text) ||
-          tooWide(longer, maxWidthEm, fontOf))) ||
-      (fontOf(longer) === null &&
-        fontOf(line) !== null &&
+          tooWide(drawn(longer), maxWidthEm, fontOf))) ||
+      (fontOf(drawn(longer)) === null &&
+        fontOf(drawn(line)) !== null &&
         shownMs(currentStart, start) >= 1 &&
         shownMs(start, endSec) >= 1)
     ) {

@@ -2,6 +2,7 @@ import { fontFamilyNotes } from './ffmpeg/font.js';
 import { appendOp } from './session/store.js';
 import {
   CaptionError,
+  CaptionStyleNameSchema,
   captionSideMargin,
   DEFAULT_CAPTION_WORDS,
   planCaptions,
@@ -21,6 +22,7 @@ import {
   clipEndSec,
   clipsAtTime,
   compositionDuration,
+  drawnText,
   emptyComposition,
   type Fit,
   FitSchema,
@@ -87,7 +89,7 @@ Every command works on the main timeline unless --timeline <id> names another
 
   clip timeline new [--width W --height H --fps F --background C --fit contain|cover]
   clip timeline add-media <path> [<inSec> <outSec>] [--start S] [--track T]
-  clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C] [--font-family F --font-weight W]
+  clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase]
   clip timeline add-color <durationSec> [--color C] [--start S] [--track T]
   clip timeline transition <afterClipId> [<kind>] [<durationSec>] [--track T]
   clip timeline split-edit <clipId> <L|J|none> [--word N] [--transcript <id>] [--offset S] [--dry-run]
@@ -100,7 +102,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline transcribe [<clipId>] [--sentences] [--from S] [--to S] [--model <model.bin>] [--language <code>]
   clip timeline cut-words <clipId> <fromIndex> <toIndex> [--transcript <id>]
   clip timeline remove-retakes <clipId> [--dry-run] [--transcript <id>]
-  clip timeline captions [<clipId>] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--font-family F --font-weight W] [--dry-run]
+  clip timeline captions [<clipId>] [--style bold-yellow|clean-box] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase] [--dry-run]
   clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]
   clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
   clip timeline presets [<name>]
@@ -125,7 +127,15 @@ interface Parsed {
 }
 
 /** Flags that take no value, so they don't swallow the next argument. */
-const BOOLEAN_FLAGS = new Set(['all', 'dry-run', 'reset', 'no-captions', 'replace', 'sentences']);
+const BOOLEAN_FLAGS = new Set([
+  'all',
+  'dry-run',
+  'reset',
+  'no-captions',
+  'replace',
+  'sentences',
+  'uppercase',
+]);
 
 function parseArgs(args: string[]): Parsed {
   const positional: string[] = [];
@@ -237,6 +247,37 @@ function fontFlags(flags: Record<string, string>): Pick<TextStyle, 'fontFamily' 
   return face;
 }
 
+/** `--outline W[,COLOR]`, `--shadow X,Y[,COLOR]` and `--uppercase`; colors default to black. */
+function lookFlags(
+  flags: Record<string, string>,
+): Pick<TextStyle, 'outline' | 'shadow' | 'uppercase'> {
+  const look: Pick<TextStyle, 'outline' | 'shadow' | 'uppercase'> = {};
+  const whole = (flag: string, value: string | undefined, min: number, max: number): number => {
+    const n = Number(value);
+    if (!value?.trim() || !Number.isInteger(n) || n < min || n > max) {
+      throw new Error(`--${flag} takes whole numbers from ${min} to ${max}, got "${flags[flag]}".`);
+    }
+    return n;
+  };
+  if (flags.outline) {
+    const [width, color] = flags.outline.split(',');
+    look.outline = {
+      width: whole('outline', width, 1, 40),
+      color: colorFlag('outline', color) ?? 'black',
+    };
+  }
+  if (flags.shadow) {
+    const [x, y, color] = flags.shadow.split(',');
+    look.shadow = {
+      x: whole('shadow', x, -100, 100),
+      y: whole('shadow', y, -100, 100),
+      color: colorFlag('shadow', color) ?? 'black',
+    };
+  }
+  if (flags.uppercase) look.uppercase = true;
+  return look;
+}
+
 /** A short, human-readable label for a clip (for `show` / `at`). */
 function clipLabel(clip: Clip): string {
   switch (clip.kind) {
@@ -326,7 +367,8 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (flags.background) style.background = flags.background;
       if (flags.anchor) style.anchor = flags.anchor;
       const face = fontFlags(flags);
-      Object.assign(style, face);
+      const look = lookFlags(flags);
+      Object.assign(style, face, look);
       const clip = textClip({
         id: makeClipId(),
         text,
@@ -337,7 +379,9 @@ export async function runTimeline(args: string[]): Promise<void> {
       await mutateComposition([...ensureTrack(comp, trackId), { op: 'addClip', trackId, clip }], {
         timeline,
       });
-      const notes = fontFamilyNotes({ family: face.fontFamily, weight: face.fontWeight }, [text]);
+      const notes = fontFamilyNotes({ family: face.fontFamily, weight: face.fontWeight }, [
+        drawnText(text, look),
+      ]);
       out({
         added: 'text',
         clipId: clip.id,
@@ -560,6 +604,8 @@ export async function runTimeline(args: string[]): Promise<void> {
       const [name, fromArg, toArg] = positional;
       const usage =
         'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run]';
+      const own = presetEntry(name ?? '');
+      if (own?.status === 'own-command') throw new Error(`${own.name}: ${own.lowersTo}`);
       const preset = PresetNameSchema.safeParse(name);
       if (!preset.success || fromArg === undefined || toArg === undefined) {
         throw new Error(usage);
@@ -848,10 +894,21 @@ export async function runTimeline(args: string[]): Promise<void> {
 
     case 'captions': {
       const [clipId] = positional;
-      const maxWords = num(flags.words, DEFAULT_CAPTION_WORDS);
-      if (!Number.isInteger(maxWords) || maxWords < 1 || maxWords > 12) {
+      // Absent, the style's count or the default applies.
+      const maxWords = optionalNum('words', flags.words);
+      if (
+        maxWords !== undefined &&
+        (!Number.isInteger(maxWords) || maxWords < 1 || maxWords > 12)
+      ) {
         throw new CaptionError(
           `--words must be a whole number from 1 to 12, got "${flags.words}".`,
+        );
+      }
+      const preset =
+        flags.style !== undefined ? CaptionStyleNameSchema.safeParse(flags.style) : undefined;
+      if (preset && !preset.success) {
+        throw new CaptionError(
+          `--style must be one of ${CaptionStyleNameSchema.options.join(', ')}, got "${flags.style}".`,
         );
       }
       const style: Partial<TextStyle> = {};
@@ -860,7 +917,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (flags.background)
         style.background = flags.background === 'none' ? null : flags.background;
       if (flags.anchor) style.anchor = AnchorSchema.parse(flags.anchor);
-      Object.assign(style, fontFlags(flags));
+      Object.assign(style, fontFlags(flags), lookFlags(flags));
       const comp = await readComposition(timeline);
       const margin = optionalNum('margin', flags.margin);
       if (margin !== undefined) {
@@ -879,6 +936,7 @@ export async function runTimeline(args: string[]): Promise<void> {
           transcriptId: flags.transcript || undefined,
           maxWords,
           track: flags.track,
+          preset: preset?.data,
           style,
         },
         (id, transcriptId) => storedTranscriptForClip(comp, id, media, transcriptId),

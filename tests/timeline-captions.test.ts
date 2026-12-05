@@ -2,10 +2,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runTimeline } from '../src/cli-timeline.js';
 import { fontFileFor, type GlyphWidths } from '../src/ffmpeg/font.js';
 import {
   CaptionError,
   captionFrameMs,
+  captionLook,
   captionWidthBudget,
   defaultCaptionStyle,
   fitCaptionStyle,
@@ -23,6 +25,7 @@ import {
   type Effect,
   emptyComposition,
   findClip,
+  TextStyleSchema,
 } from '../src/timeline/composition.js';
 import {
   applyVerbs,
@@ -110,6 +113,17 @@ describe('groupCaptions', () => {
   it('ends a caption on or before a clip end that falls between milliseconds', () => {
     const cues = groupCaptions(spoken('last word', 3.5), 4.066667, 7);
     expect(cues.at(-1)?.endSec).toBe(4.066);
+  });
+
+  it('measures the text as drawn, so capitals make shorter lines but keep the words as spoken', () => {
+    const words = spoken('cab cab cab');
+    const room = (textWidthEm('cab cab cab') + textWidthEm('CAB CAB CAB')) / 2;
+    expect(textWidthEm('CAB CAB')).toBeLessThan(room);
+    expect(groupCaptions(words, 10, 7, room).map((c) => c.text)).toEqual(['cab cab cab']);
+    const upper = (text: string): string => text.toUpperCase();
+    expect(groupCaptions(words, 10, 7, room, () => undefined, 1, upper).map((c) => c.text)).toEqual(
+      ['cab cab', 'cab'],
+    );
   });
 
   it('gives a zero-length word a short caption instead of dropping it', () => {
@@ -616,6 +630,51 @@ describe('caption_speech verb', () => {
     expect(() => EditableVerbSchema.parse({ verb: 'caption_speech', margin: -1 })).toThrow();
   });
 
+  it('starts from a caption look, which the other options and maxWords override', async () => {
+    const vertical = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
+    const captionsOf = async (verb: Record<string, unknown>) =>
+      (
+        await lowerVerb(vertical, { verb: 'caption_speech', clipId: 'a', ...verb }, verbCtx())
+      ).flatMap((op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip] : []));
+    const bold = await captionsOf({ style: 'bold-yellow', color: 'white', uppercase: true });
+    expect(bold.map((c) => c.text)).toEqual(['first part of', 'it']);
+    expect(bold[0]?.style).toMatchObject({
+      fontFamily: 'Montserrat',
+      fontWeight: 700,
+      color: 'white',
+      background: null,
+      outline: { width: 6, color: 'black' },
+      shadow: { x: 6, y: 6, color: 'black' },
+      uppercase: true,
+      margin: { x: 163, y: 492 },
+    });
+    expect((await captionsOf({ style: 'bold-yellow', maxWords: 7 })).map((c) => c.text)).toEqual([
+      'first part of it',
+    ]);
+    expect((await captionsOf({ style: 'clean-box' }))[0]?.style).toMatchObject({
+      color: 'white',
+      background: 'black@0.6',
+      padding: 18,
+      margin: { x: 169, y: 498 },
+    });
+    const outlined = await captionsOf({ background: null, outline: { width: 20, color: 'black' } });
+    expect(outlined[0]?.style.margin).toEqual({ x: 171, y: 500 });
+    const unboxed = await captionsOf({ style: 'clean-box', background: null });
+    expect(unboxed[0]?.style.margin).toEqual({ x: 151, y: 480 });
+    const placed = await captionsOf({ style: 'bold-yellow', margin: 300 });
+    expect(placed[0]?.style.margin).toEqual({ x: 163, y: 300 });
+    // A margin from the edge keeps the side inset of what is drawn.
+    const raised = await captionsOf({ style: 'clean-box', margin: 300 });
+    expect(raised[0]?.style.margin).toEqual({ x: 169, y: 300 });
+    // On a box, an outline and shadow that reach past it move the text in.
+    const shadowed = await captionsOf({
+      style: 'clean-box',
+      shadow: { x: 0, y: 50, color: 'black' },
+    });
+    expect(shadowed[0]?.style.margin).toEqual({ x: 201, y: 530 });
+    expect(() => EditableVerbSchema.parse({ verb: 'caption_speech', style: 'neon' })).toThrow();
+  });
+
   it('lowers style options onto the caption clips', async () => {
     const ops = await lowerVerb(
       cutRecording(),
@@ -661,6 +720,19 @@ describe('caption_speech verb', () => {
       await undoLastDocOp();
       expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
     });
+
+    it('refuses a --style with no name before changing the captions', async () => {
+      await writeComposition(cutRecording());
+      for (const args of [
+        ['captions', '--style'],
+        ['captions', '--style', ''],
+      ]) {
+        await expect(runTimeline(args)).rejects.toThrow(
+          '--style must be one of bold-yellow, clean-box, got "".',
+        );
+      }
+      expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
+    });
   });
 });
 
@@ -690,6 +762,44 @@ describe('captions on a vertical canvas', () => {
       margin: { x: 163, y: 492 },
     });
     expect('margin' in defaultCaptionStyle(landscape)).toBe(false);
+  });
+
+  it('size each look to the canvas and keep its outline, shadow or box inside the safe area', () => {
+    expect(captionLook('bold-yellow', vertical)).toEqual({
+      maxWords: 3,
+      style: {
+        fontFamily: 'Montserrat',
+        fontWeight: 700,
+        fontSize: 74,
+        color: '#FFE600',
+        background: null,
+        outline: { width: 6, color: 'black' },
+        shadow: { x: 6, y: 6, color: 'black' },
+      },
+    });
+    // 6 px of outline and 6 of shadow reach as far as the default's 12 px box.
+    expect(
+      defaultCaptionStyle(vertical, captionLook('bold-yellow', vertical).style).margin,
+    ).toEqual({ x: 163, y: 492 });
+    // clean-box's 18 px box keeps its text 6 px further in.
+    expect(defaultCaptionStyle(vertical, captionLook('clean-box', vertical).style)).toMatchObject({
+      fontSize: 54,
+      padding: 18,
+      margin: { x: 169, y: 498 },
+    });
+    const small = emptyComposition({ width: 720, height: 1280 });
+    expect(captionLook('bold-yellow', small).style).toMatchObject({
+      fontSize: 49,
+      outline: { width: 4 },
+      shadow: { x: 4, y: 4 },
+    });
+    expect(captionLook('clean-box', landscape).style.fontSize).toBe(54);
+    // Scaled up for a big canvas, a look stays inside the style's limits.
+    const huge = emptyComposition({ width: 20000, height: 20000 });
+    const bold = captionLook('bold-yellow', huge).style;
+    expect(bold).toMatchObject({ outline: { width: 40 }, shadow: { x: 100, y: 100 } });
+    expect(captionLook('clean-box', huge).style.padding).toBe(200);
+    expect(() => TextStyleSchema.parse(bold)).not.toThrow();
   });
 
   it('fit their width to the room between the side margins, at the font size', () => {
