@@ -818,7 +818,8 @@ describe('compileTimeline — text over the picture (captions)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'word-font-'));
     afterAll(() => rmSync(dir, { recursive: true, force: true }));
     const font = join(dir, 'words.ttf');
-    // A space 0.25 em wide, capitals 0.6 em, and a descender 0.2 em below the baseline.
+    // A space 0.25 em wide, capitals 0.6 em, and ascender and descender lines
+    // 0.8 em above and 0.2 em below the baseline.
     writeFileSync(
       font,
       metricFont(
@@ -827,7 +828,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
           [0x41, 0x5a, 0.6],
           [0x5d0, 0x5ea, 0.5],
         ],
-        0.2,
+        { ascender: 0.8, descender: 0.2 },
       ),
     );
     const fontFor = () => font;
@@ -867,13 +868,14 @@ describe('compileTimeline — text over the picture (captions)', () => {
       const line = '(w-710)/2';
       const y = 'h-200-20-ascent';
       const filters = drawtexts(step?.args);
+      // The words not being spoken are drawn last, over any highlight box.
       expect(filters.map((f) => [f.x, f.y, f.fontcolor, f.enable])).toEqual([
-        [`${line}+0`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1)*lt(t,1.3))'],
-        [`${line}+205`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.3)*lt(t,1.5))'],
-        [`${line}+410`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.5)*lt(t,2))'],
         [`${line}+0`, y, '#FFE600', 'gte(t,1)*lt(t,1.3)'],
         [`${line}+205`, y, '#FFE600', 'gte(t,1.3)*lt(t,1.5)'],
         [`${line}+410`, y, '#FFE600', 'gte(t,1.5)*lt(t,2)'],
+        [`${line}+0`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1)*lt(t,1.3))'],
+        [`${line}+205`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.3)*lt(t,1.5))'],
+        [`${line}+410`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.5)*lt(t,2))'],
       ]);
       expect(filters.every((f) => f.borderw === '6' && f.fontsize === '100')).toBe(true);
     });
@@ -886,7 +888,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(filters.map((f) => f.x)).toEqual(
         [0, 215, 430, 0, 215, 430].map((x) => `${line}+${x}`),
       );
-      const [word, , , said] = filters;
+      const [said, , , word] = filters;
       expect(word).not.toHaveProperty('box');
       expect(word?.borderw).toBe('6');
       expect(said).toMatchObject({
@@ -916,7 +918,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
       });
       expect(filters[0]).not.toHaveProperty('borderw');
       expect(step?.textFiles[0]?.content).toBe('ONE BIG TRICK');
-      expect(filters[1]).not.toHaveProperty('box');
+      expect(filters[4]).not.toHaveProperty('box');
     });
 
     it('lines the words up from the anchor', () => {
@@ -924,13 +926,14 @@ describe('compileTimeline — text over the picture (captions)', () => {
         drawtexts(drawn(timed({ anchor, highlight: { color: 'yellow' } }))[0]?.args)
           .slice(0, 2)
           .map((f) => [f.x, f.y]);
+      // Each word's top sits its own ascent above the line's one baseline.
       expect(at('top-left')).toEqual([
-        ['100+0', '200'],
-        ['100+205', '200'],
+        ['100+0', '200+80-ascent'],
+        ['100+205', '200+80-ascent'],
       ]);
       expect(at('center-right')).toEqual([
-        ['w-100-710+0', '(h-ascent-20)/2'],
-        ['w-100-710+205', '(h-ascent-20)/2'],
+        ['w-100-710+0', '(h+80-20)/2-ascent'],
+        ['w-100-710+205', '(h+80-20)/2-ascent'],
       ]);
     });
 
@@ -948,19 +951,39 @@ describe('compileTimeline — text over the picture (captions)', () => {
         ),
       );
       expect(drawtexts(steps[0]?.args).map((f) => f.enable)).toEqual([
+        'gte(t,3.5)*lt(t,3.8)',
+        'gte(t,3.8)*lt(t,4)',
         'gte(t,3.5)*lt(t,4)*not(gte(t,3.5)*lt(t,3.8))',
         'gte(t,3.5)*lt(t,4)*not(gte(t,3.8)*lt(t,4))',
         'gte(t,3.5)*lt(t,4)',
-        'gte(t,3.5)*lt(t,3.8)',
-        'gte(t,3.8)*lt(t,4)',
       ]);
       expect(drawtexts(steps[1]?.args).map((f) => f.enable)).toEqual([
+        'gte(t,0)*lt(t,0.1)',
+        'gte(t,0.1)*lt(t,0.5)',
         'gte(t,0)*lt(t,0.5)',
         'gte(t,0)*lt(t,0.5)*not(gte(t,0)*lt(t,0.1))',
         'gte(t,0)*lt(t,0.5)*not(gte(t,0.1)*lt(t,0.5))',
-        'gte(t,0)*lt(t,0.1)',
-        'gte(t,0.1)*lt(t,0.5)',
       ]);
+    });
+
+    it('asks for a font file it can measure for timed text on the main track too', () => {
+      const asked: boolean[] = [];
+      const recording = (_text: string, always: boolean) => {
+        asked.push(always);
+        return always ? font : undefined;
+      };
+      const title = (style: Partial<TextStyle>) =>
+        applyOps(emptyComposition(), [
+          { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+          { op: 'addClip', trackId: 'v0', clip: timed(style, spoken, { startSec: 0 }) },
+        ]);
+      const plan = compileTimeline(
+        title({ highlight: { color: 'yellow' } }),
+        ctx({ fontFor: recording }),
+      );
+      expect(drawtexts(plan.steps[0]?.args)).toHaveLength(6);
+      compileTimeline(title({}), ctx({ fontFor: recording }));
+      expect(asked).toEqual([true, false]);
     });
 
     it('draws the line whole when it cannot lay it out word by word', () => {

@@ -724,9 +724,9 @@ function readGlyphWidths(path: string): GlyphWidths | null {
   });
 }
 
-/** How far below the baseline a font's descender line sits, in em, from its
- *  `hhea` table; null when the file can't be read. */
-export function fontDescentOf(path: string): number | null {
+/** How far above and below the baseline a font's ascender and descender
+ *  lines sit, in em, from its `hhea` table; null when the file can't be read. */
+export function fontLineMetricsOf(path: string): { ascent: number; descent: number } | null {
   try {
     return withFontFile(path, (font) => {
       const head = font.table('head');
@@ -734,7 +734,11 @@ export function fontDescentOf(path: string): number | null {
       if (!head || !hhea) return null;
       const unitsPerEm = font.read(head, 18, 2).readUInt16BE(0);
       if (unitsPerEm === 0) return null;
-      return -font.read(hhea, 6, 2).readInt16BE(0) / unitsPerEm;
+      const lines = font.read(hhea, 4, 4);
+      return {
+        ascent: lines.readInt16BE(0) / unitsPerEm,
+        descent: -lines.readInt16BE(2) / unitsPerEm,
+      };
     });
   } catch {
     return null;

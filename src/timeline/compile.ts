@@ -3,8 +3,8 @@ import { buildPreviewFrameArgs } from '../ffmpeg/args/preview.js';
 import { quoteFilterArg } from '../ffmpeg/escape.js';
 import {
   type FontChoice,
-  fontDescentOf,
   fontFileFor,
+  fontLineMetricsOf,
   glyphWidthsOf,
   MissingFontError,
 } from '../ffmpeg/font.js';
@@ -570,7 +570,10 @@ function clipChains(
 
   if (clip.kind === 'text') {
     const base = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}`);
-    const drawn = textDrawing(clip, fontFor(ctx, clip, false), base, segment);
+    // Words drawn one at a time are placed by the font's measurements, so
+    // they need its file even in Latin.
+    const isTimed = Boolean(clip.style.highlight && clip.words?.length);
+    const drawn = textDrawing(clip, fontFor(ctx, clip, isTimed), base, segment);
     textFiles.push(...drawn.files);
     fx.unshift(...drawn.filters);
   }
@@ -930,7 +933,7 @@ function fontFor(ctx: CompileContext, clip: TextClip, always: boolean): string |
 }
 
 /** How a pop grows text as it appears: by this much, settling over `POP_SEC`. */
-const POP_SCALE = 0.14;
+export const POP_SCALE = 0.14;
 const POP_SEC = 0.1;
 
 /**
@@ -970,7 +973,7 @@ function textDrawing(
   const from = window?.from ?? clip.startSec;
   const to = window?.to ?? clipEndSec(clip);
   const filters: string[] = [];
-  const spoken: string[] = [];
+  const unspoken: string[] = [];
   const files: StepSideFile[] = [];
   if (clip.style.background) {
     // The line's box, under the words: the whole line, its letters see-through.
@@ -990,23 +993,24 @@ function textDrawing(
     const start = Math.max(from, clip.startSec + piece.startSec);
     const end = Math.min(to, next ? clip.startSec + next.startSec : clipEndSec(clip));
     const isSpoken = end - start > ABUT_EPSILON;
-    filters.push(
-      drawtextFilter(path, clip, fontFile, {
-        enable: isSpoken ? `${during(from, to)}*not(${during(start, end)})` : during(from, to),
-        place: { x: piece.x, y: words.y, look: 'word' },
-      }),
-    );
     if (isSpoken) {
-      // Drawn after every word, so a highlight box covers the words beside it.
-      spoken.push(
+      filters.push(
         drawtextFilter(path, clip, fontFile, {
           enable: during(start, end),
           place: { x: piece.x, y: words.y, look: 'highlight' },
         }),
       );
     }
+    unspoken.push(
+      drawtextFilter(path, clip, fontFile, {
+        enable: isSpoken ? `${during(from, to)}*not(${during(start, end)})` : during(from, to),
+        place: { x: piece.x, y: words.y, look: 'word' },
+      }),
+    );
   });
-  return { filters: [...filters, ...spoken], files };
+  // The words not being spoken go on top, so a highlight box wider than the
+  // space beside its word never covers their letters.
+  return { filters: [...filters, ...unspoken], files };
 }
 
 /**
@@ -1024,8 +1028,8 @@ function wordLayout(
   const { style, words } = clip;
   if (!words?.length || !style.highlight || !fontFile) return null;
   const widths = glyphWidthsOf(fontFile);
-  const descent = fontDescentOf(fontFile);
-  if (!widths || descent === null) return null;
+  const metrics = fontLineMetricsOf(fontFile);
+  if (!widths || !metrics) return null;
   const em = (text: string): number | null => {
     let sum = 0;
     for (const ch of text) {
@@ -1038,7 +1042,7 @@ function wordLayout(
   const line = drawnText(clip.text, style);
   // FFmpeg orders a right-to-left line itself; laid out a word at a time, its
   // words would read in the wrong order.
-  if (RIGHT_TO_LEFT.test(line)) return null;
+  if (isRightToLeft(line)) return null;
   const found: { text: string; at: number; startSec: number }[] = [];
   let cursor = 0;
   for (const word of words) {
@@ -1066,14 +1070,17 @@ function wordLayout(
     : style.anchor.endsWith('right')
       ? `w-${margin.x}-${px(width)}`
       : `(w-${px(width)})/2`;
-  // drawtext's `ascent` is the font's, the same for every word; its `descent`
-  // is the drawn letters', so the font's own descender stands in for it.
-  const below = px(descent * style.fontSize);
-  const y = style.anchor.startsWith('top')
-    ? `${margin.y}`
+  // One baseline for the line, from the font's ascender and descender lines,
+  // so words of different heights line up; drawtext places a word by its top,
+  // `ascent` above its baseline.
+  const above = px(metrics.ascent * style.fontSize);
+  const below = px(metrics.descent * style.fontSize);
+  const baseline = style.anchor.startsWith('top')
+    ? `${margin.y}+${above}`
     : style.anchor.startsWith('bottom')
-      ? `h-${margin.y}-${below}-ascent`
-      : `(h-ascent-${below})/2`;
+      ? `h-${margin.y}-${below}`
+      : `(h+${above}-${below})/2`;
+  const y = `${baseline}-ascent`;
   return {
     pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })),
     lineX,
@@ -1081,8 +1088,11 @@ function wordLayout(
   };
 }
 
-/** Hebrew, Arabic and the scripts written like them. */
-const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
+/** Whether text has Hebrew, Arabic or a script written like them, which
+ *  export draws without a word highlight. */
+export function isRightToLeft(text: string): boolean {
+  return /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u.test(text);
+}
 
 /** A pixel length for a filter expression, to a hundredth. */
 function px(value: number): string {

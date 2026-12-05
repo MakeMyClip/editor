@@ -6,7 +6,15 @@ import {
   type GlyphWidths,
   glyphWidthsOf,
 } from '../ffmpeg/font.js';
-import { BOX_PADDING_PX, speedFactor, TEXT_EDGE_PX, videoLayers, wordGapPx } from './compile.js';
+import {
+  BOX_PADDING_PX,
+  isRightToLeft,
+  POP_SCALE,
+  speedFactor,
+  TEXT_EDGE_PX,
+  videoLayers,
+  wordGapPx,
+} from './compile.js';
 import {
   type Anchor,
   type Clip,
@@ -243,9 +251,11 @@ export async function planCaptions(
   const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
   // The margins are made for what is drawn, the options included.
   const style = defaultCaptionStyle(comp, { ...look?.style, ...request.style });
-  // A highlight box widens the gaps between words, which the line must fit too.
+  // A highlight box widens the gaps between words, which the line must fit
+  // too, and a pop draws the line larger at first.
   const maxWidth =
-    captionWidthBudget(comp, style) - ((maxWords - 1) * wordGapPx(style)) / style.fontSize;
+    (captionWidthBudget(comp, style) - ((maxWords - 1) * wordGapPx(style)) / style.fontSize) /
+    popGrowth(style);
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor = captionFonts(face);
   const drawn = (text: string): string => drawnText(text, style);
@@ -305,18 +315,28 @@ export async function planCaptions(
       .filter((c) => !kept.includes(c))
       .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id }));
   }
+  const lines = added.flatMap((op) =>
+    op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
+  );
   return {
     ops: added.length > 0 || removed > 0 || lift ? [...trackOps, ...added] : [],
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
-    warnings: fontFamilyNotes(
-      face,
-      added.flatMap((op) =>
-        op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
-      ),
-    ),
+    warnings: [
+      ...fontFamilyNotes(face, lines),
+      ...(style.highlight && lines.some(isRightToLeft)
+        ? [
+            'Captions in a right-to-left script are drawn without the word highlight, since FFmpeg orders their words itself; pick a style without one (bold-yellow, clean-box or one-word) for these.',
+          ]
+        : []),
+    ],
   };
+}
+
+/** How much larger than its size a style draws text at first. */
+function popGrowth(style: Pick<TextStyle, 'pop'>): number {
+  return style.pop ? 1 + POP_SCALE : 1;
 }
 
 /**
@@ -481,7 +501,8 @@ export function fitCaptionStyle(
   widths?: GlyphWidths,
   gapsPx = 0,
 ): TextStyle {
-  const width = textWidthEm(text, widths);
+  // Fitted at the size a pop draws it at first.
+  const width = textWidthEm(text, widths) * popGrowth(style);
   const room = Math.max(1, captionRoomPx(comp, style) - gapsPx);
   if (width * style.fontSize <= room) return style;
   return { ...style, fontSize: Math.max(1, Math.floor(room / width)) };

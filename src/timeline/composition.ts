@@ -177,7 +177,8 @@ export const TextStyleSchema = z.object({
       padding: z.number().int().nonnegative().max(200).optional(),
     })
     .optional(),
-  /** Draw the text 14% larger as it appears, settling to its size over 0.1 s. */
+  /** Draw the text 14% larger as it appears, settling to its size over 0.1 s.
+   *  A line drawn a word at a time, for a highlight, doesn't pop. */
   pop: z.boolean().optional(),
 });
 export type TextStyle = z.infer<typeof TextStyleSchema>;

@@ -2,9 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
-import ffmpegStatic from 'ffmpeg-static';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { listFilters } from '../../src/ffmpeg/run.js';
+import { listFilters, resolveFfmpeg } from '../../src/ffmpeg/run.js';
 import { buildFrameAtPlan, compileTimeline } from '../../src/timeline/compile.js';
 import {
   type Composition,
@@ -21,7 +20,6 @@ import { runPlan } from '../../src/timeline/run-plan.js';
 // build can't).
 const IS_CI = process.env.CI === 'true';
 const HAS_DRAWTEXT = IS_CI && (await listFilters()).has('drawtext');
-const ffmpegPath = (): string => process.env.MAKEMYCLIP_FFMPEG_PATH ?? ffmpegStatic ?? 'ffmpeg';
 
 const W = 1080;
 const H = 1920;
@@ -45,7 +43,8 @@ interface Box {
 async function pixels(file: string, frame?: number): Promise<Buffer> {
   const select = frame === undefined ? [] : ['-vf', `select=eq(n\\,${frame})`, '-frames:v', '1'];
   const { stdout } = await execa(
-    ffmpegPath(),
+    // The FFmpeg export resolves, so frames are read by the one that drew them.
+    resolveFfmpeg().path,
     ['-v', 'error', '-i', file, ...select, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
     { encoding: 'buffer' },
   );
@@ -150,22 +149,24 @@ describe.skipIf(!HAS_DRAWTEXT)('word-timed captions drawn by real FFmpeg', () =>
     expect(Math.abs(line.x1 - (W - 1 - line.x2))).toBeLessThanOrEqual(12);
   }, 60_000);
 
-  it('keeps a short word on the baseline of a tall one', async () => {
+  it('keeps a short word on the baseline of a tall one, at every anchor', async () => {
     // "Hot" is cap height, "ace" x-height; neither has a descender, so both
     // end on one row however tall they are.
-    const mixed = captioned(
-      'Hot ace',
-      { fontSize: 120, color: 'white', highlight: { color: '#FFE600' } },
-      [
-        { text: 'Hot', startSec: 0 },
-        { text: 'ace', startSec: 1 },
-      ],
-    );
-    const tall = boxOf(await frameAt(mixed, 0.5, 'tall'), isYellow);
-    const short = boxOf(await frameAt(mixed, 1.5, 'short'), isYellow);
-    if (!tall || !short) throw new Error('a spoken word has no highlight');
-    expect(short.y1 - tall.y1).toBeGreaterThan(20);
-    expect(Math.abs(short.y2 - tall.y2)).toBeLessThanOrEqual(1);
+    for (const anchor of ['bottom-center', 'top-center', 'center'] as const) {
+      const mixed = captioned(
+        'Hot ace',
+        { fontSize: 120, color: 'white', anchor, highlight: { color: '#FFE600' } },
+        [
+          { text: 'Hot', startSec: 0 },
+          { text: 'ace', startSec: 1 },
+        ],
+      );
+      const tall = boxOf(await frameAt(mixed, 0.5, `tall-${anchor}`), isYellow);
+      const short = boxOf(await frameAt(mixed, 1.5, `short-${anchor}`), isYellow);
+      if (!tall || !short) throw new Error(`a spoken word has no highlight (${anchor})`);
+      expect(short.y1 - tall.y1, anchor).toBeGreaterThan(20);
+      expect(Math.abs(short.y2 - tall.y2), anchor).toBeLessThanOrEqual(1);
+    }
   }, 60_000);
 
   it('matches the export on each side of a word change', async () => {

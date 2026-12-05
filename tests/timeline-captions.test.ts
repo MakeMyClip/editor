@@ -721,6 +721,42 @@ describe('caption_speech verb', () => {
     expect((await captionsOf(cutRecording(), 'one-word'))[0]?.style.anchor).toBe('center');
   });
 
+  it('fits a popping word at the size it pops to', () => {
+    const vertical = emptyComposition({ width: 1080, height: 1920 });
+    const style = defaultCaptionStyle(vertical, captionLook('one-word', vertical).style);
+    const word = 'UNBELIEVABLY';
+    const popped = fitCaptionStyle(word, style, vertical);
+    const still = fitCaptionStyle(word, { ...style, pop: false }, vertical);
+    expect(still.fontSize).toBeLessThan(style.fontSize);
+    // The still fit is the room over the word's width, rounded down; the
+    // popped one is that over 1.14, rounded down.
+    expect(popped.fontSize).toBeGreaterThanOrEqual(Math.floor(still.fontSize / 1.14));
+    expect(popped.fontSize).toBeLessThanOrEqual(Math.floor((still.fontSize + 1) / 1.14));
+  });
+
+  it('warns that right-to-left captions are drawn without the word highlight', async () => {
+    currentDoc = cutRecording();
+    const hebrew = lookup(new Map([[M, transcriptOf(M, spoken('שלום עולם'))]]));
+    const highlighted = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      hebrew,
+      counter(),
+    );
+    expect(highlighted.warnings).toContainEqual(
+      expect.stringMatching(/right-to-left script are drawn without the word highlight/),
+    );
+    const plain = await planCaptions(currentDoc, { preset: 'bold-yellow' }, hebrew, counter());
+    expect(plain.warnings.join(' ')).not.toMatch(/right-to-left/);
+    const latin = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      lookup(new Map([[M, RECORDING]])),
+      counter(),
+    );
+    expect(latin.warnings.join(' ')).not.toMatch(/right-to-left/);
+  });
+
   it('spreads word-box words by the box padding, so fewer may fit a line', async () => {
     const vertical = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
     const lines = async (verb: Record<string, unknown>) =>
