@@ -669,6 +669,24 @@ describe('interchange — refusals', () => {
     refuse(transformed({ opacity: 0.5 }), /rotated or partly transparent/);
   });
 
+  it('refuses a moving zoom, naming the fix', () => {
+    const moving = doc([
+      {
+        id: 'v0',
+        clips: [
+          mediaClip({
+            id: 'a',
+            mediaId: A,
+            startSec: 0,
+            sourceOutSec: 3,
+            transform: { fit: 'cover', motion: { scale: 1.2, fromSec: 0, toSec: 3 } },
+          }),
+        ],
+      },
+    ]);
+    refuse(moving, /zooms over time \(from 1 to 1\.2\).*framing a --reset/);
+  });
+
   it('refuses framing that crops or moves a clip of another shape', () => {
     const one = (canvas: Partial<Composition>, transform?: Record<string, number>): Composition =>
       doc(

@@ -477,3 +477,35 @@ describe('applyVerbs (op-aware + undoable)', () => {
     expect((await readDocOpLog()).entries).toHaveLength(N + 1);
   });
 });
+
+describe('apply_preset', () => {
+  const shot = applyOps(emptyComposition({ fit: 'cover' }), [
+    { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+    {
+      op: 'addClip',
+      trackId: 'v0',
+      clip: mediaClip({ id: 'a', mediaId: M, sourceOutSec: 10, startSec: 0 }),
+    },
+  ]);
+
+  it('lowers a preset to its cuts and framing, passing its warnings on', async () => {
+    const warnings: string[] = [];
+    const ops = await lowerVerb(
+      shot,
+      { verb: 'apply_preset', preset: 'punch-in', fromSec: 2, toSec: 5 },
+      { ...ctx(), warn: (w) => warnings.push(w) },
+    );
+    expect(ops.map((o) => o.op)).toEqual(['splitClip', 'splitClip', 'setTransform']);
+    expect(ops[2]).toMatchObject({ transform: { scale: 1.3 } });
+    expect(warnings).toEqual([]);
+  });
+
+  it('is in the MCP vocabulary for ready presets only', () => {
+    const verb = { verb: 'apply_preset', fromSec: 1, toSec: 4 };
+    expect(EditableVerbSchema.safeParse({ ...verb, preset: 'pull-back' }).success).toBe(true);
+    expect(EditableVerbSchema.safeParse({ ...verb, preset: 'split-edit' }).success).toBe(false);
+    expect(EditableVerbSchema.safeParse({ ...verb, preset: 'push-in', scale: 1 }).success).toBe(
+      false,
+    );
+  });
+});

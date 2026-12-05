@@ -146,6 +146,26 @@ describe('trim, duration, split', () => {
     }
   });
 
+  it('splitClip keeps a moving zoom where it was in the source, on both halves', () => {
+    const motion = { scale: 1.5, fromSec: 1, toSec: 4 };
+    const comp = applyOps(oneClip(), [
+      { op: 'setTransform', clipId: 'c1', transform: { fit: 'cover', motion } },
+      { op: 'splitClip', clipId: 'c1', atSec: 2, newClipId: 'c1b' },
+    ]);
+    expect(findClip(comp, 'c1')?.clip.transform?.motion).toEqual(motion);
+    expect(findClip(comp, 'c1b')?.clip.transform?.motion).toEqual(motion);
+  });
+
+  it('refuses a move that ends before it starts', () => {
+    expect(() =>
+      applyOp(oneClip(), {
+        op: 'setTransform',
+        clipId: 'c1',
+        transform: { motion: { scale: 1.5, fromSec: 3, toSec: 3 } },
+      }),
+    ).toThrow(/end after it starts/);
+  });
+
   it('splitClip rejects a cut outside the clip', () => {
     expect(() =>
       applyOp(oneClip(), { op: 'splitClip', clipId: 'c1', atSec: 9, newClipId: 'x' }),

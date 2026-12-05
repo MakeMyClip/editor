@@ -13,8 +13,10 @@ import {
   type EffectType,
   type Fit,
   type MediaClip,
+  type Motion,
   type TextClip,
   type Track,
+  zoomAt,
 } from './composition.js';
 import type { MediaId } from './schema.js';
 
@@ -143,6 +145,8 @@ export interface Framing {
   /** Alignment in [0,1]: 0 = left/top edges together, 1 = right/bottom. */
   x: number;
   y: number;
+  /** A zoom from `scale` to the move's own, over a stretch of the source. */
+  motion?: Motion;
 }
 
 /**
@@ -153,17 +157,21 @@ export interface Framing {
  */
 export function clipFraming(comp: Composition, clip: Clip): Framing {
   const t = clip.transform;
-  return {
+  const framing: Framing = {
     fit: clip.kind === 'media' ? (t?.fit ?? comp.fit) : 'contain',
     scale: t?.scale ?? 1,
     x: t?.x ?? 0.5,
     y: t?.y ?? 0.5,
   };
+  if (t?.motion) framing.motion = t.motion;
+  return framing;
 }
 
 /** Whole picture, centered, unzoomed: the plain fit-and-pad export has always used. */
 export function isDefaultFraming(f: Framing): boolean {
-  return f.fit === 'contain' && f.scale === 1 && f.x === 0.5 && f.y === 0.5;
+  return (
+    f.fit === 'contain' && f.scale === 1 && f.x === 0.5 && f.y === 0.5 && f.motion === undefined
+  );
 }
 
 /** Net speed multiplier from the effect stack (1 when none). */
@@ -374,7 +382,11 @@ function assertCompilable(clip: Clip): void {
       `Clip "${clip.id}" has position x=${t.x}, y=${t.y}; both must be between 0 and 1 (0 = left/top, 0.5 = center, 1 = right/bottom).`,
     );
   }
-  if (clip.kind !== 'media' && t && (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5)) {
+  if (
+    clip.kind !== 'media' &&
+    t &&
+    (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5 || t.motion !== undefined)
+  ) {
     throw new CompileError(
       `${clip.kind === 'text' ? 'Text' : 'Color'} clip "${clip.id}" has a zoom or position — export frames media clips only. ` +
         'Place text with its anchor.',
@@ -524,7 +536,8 @@ function segPath(dir: string, index: number, clipId: string, tag?: string): stri
  * A clip's segment filters after its input: the video chain (framing onto the
  * canvas, a text clip's own text, effects, then the text over it) and the audio
  * effects. Shared by export and the frame preview, so a preview can't drift
- * from what export draws.
+ * from what export draws. The preview passes `stillAtSourceSec`, the source
+ * second of its one frame, to frame a moving zoom as it stands then.
  */
 function clipChains(
   comp: Composition,
@@ -533,9 +546,10 @@ function clipChains(
   ctx: CompileContext,
   overlays: TextClip[],
   fadeSuppress: FadeSuppression = { in: false, out: false },
+  stillAtSourceSec?: number,
 ): { chain: string; audio: string[]; textFiles: StepSideFile[] } {
   const outDur = outputDuration(clip);
-  const { width, height, fps, background } = comp;
+  const { fps } = comp;
   const { video: fx, audio } = effectFilters(clip, outDur, fps, fadeSuppress);
   const textFiles: StepSideFile[] = [];
 
@@ -565,7 +579,7 @@ function clipChains(
   // Geometry first: frame onto the canvas, square pixels, lock fps. (No-op-ish
   // for generated sources that are already canvas-sized, but keeps the chain uniform.)
   const geometry = [
-    ...framingFilters(clipFraming(comp, clip), width, height, background),
+    ...clipFramingFilters(comp, clip, stillAtSourceSec),
     'setsar=1',
     `fps=${fps}`,
     'format=yuv420p',
@@ -693,6 +707,86 @@ function buildSegmentStep(
   return { label: `segment:${clip.id}`, args, output: out, textFiles };
 }
 
+/** A clip's framing filters: a still frame, or a zoom that moves over the
+ *  source unless `stillAtSourceSec` asks for the frame at one source second. */
+function clipFramingFilters(comp: Composition, clip: Clip, stillAtSourceSec?: number): string[] {
+  const { width, height, fps, background } = comp;
+  const { motion, ...still } = clipFraming(comp, clip);
+  if (!motion || clip.kind !== 'media') return framingFilters(still, width, height, background);
+  assertMotionFills(clip.id, still, motion);
+  if (stillAtSourceSec !== undefined) {
+    const scale = zoomAt(still.scale, motion, stillAtSourceSec);
+    return framingFilters({ ...still, scale }, width, height, background);
+  }
+  return motionFramingFilters(still, motion, clip.sourceInSec, width, height, fps);
+}
+
+/** A moving zoom is drawn by picking a window out of a picture that covers the
+ *  frame, so it can't show bars: refuse one that would, with the fix. */
+function assertMotionFills(clipId: string, framing: Framing, motion: Motion): void {
+  if (framing.fit !== 'cover') {
+    throw new CompileError(
+      `Clip "${clipId}" zooms over time but shows the whole picture (fit contain), and a moving zoom needs the picture to fill the frame. ` +
+        `Set it to cover (clip timeline framing ${clipId} --fit cover) or remove the move (--reset).`,
+    );
+  }
+  const wide = Math.min(framing.scale, motion.scale);
+  if (wide < 1) {
+    throw new CompileError(
+      `Clip "${clipId}" zooms over time down to ${wide}, below the frame-filling size 1, which a moving zoom can't show. ` +
+        `Start and end the move at 1 or tighter (clip timeline framing ${clipId} --scale 1).`,
+    );
+  }
+}
+
+/**
+ * A zoom that moves from `framing.scale` to `motion.scale`, eased in and out
+ * over the move's source seconds. The picture is scaled once to cover the
+ * canvas at the move's tightest zoom and cropped to what its widest frame
+ * shows; `perspective` then picks each frame's window out of that, at the
+ * alignment, and the window is scaled to the canvas. `perspective` keeps
+ * sub-pixel positions, so a slow push doesn't step a pixel at a time, and keeps
+ * the frames' timestamps. Its `in` counts frames from 1 at the clip's
+ * in-point, at the canvas rate (hence the `fps` before it), so a frame's source
+ * second is the in-point plus (in-1)/fps; the curve is `motionProgress`'s.
+ */
+function motionFramingFilters(
+  framing: Framing,
+  motion: Motion,
+  sourceInSec: number,
+  width: number,
+  height: number,
+  fps: number,
+): string[] {
+  const { x, y } = framing;
+  const from = framing.scale;
+  const tight = Math.max(from, motion.scale);
+  const wide = Math.min(from, motion.scale);
+  const span = motion.toSec - motion.fromSec;
+  const progress = `clip((${seconds(sourceInSec)}+(in-1)/${fps}-${seconds(motion.fromSec)})/${seconds(span)},0,1)`;
+  // Register 0 holds the progress, register 1 the window's share of the
+  // cropped picture (1 at the widest zoom); each corner expression sets both.
+  const share =
+    `st(0,${progress});` +
+    `st(1,${wide}/(${from}+${decimal(motion.scale - from)}*ld(0)*ld(0)*(3-2*ld(0))));`;
+  const left = `W*(1-ld(1))*${x}`;
+  const top = `H*(1-ld(1))*${y}`;
+  const right = `${left}+W*ld(1)`;
+  const bottom = `${top}+H*ld(1)`;
+  const corner = (expr: string): string => quoteFilterArg(share + expr);
+  return [
+    `scale=${even(width * tight)}:${even(height * tight)}:force_original_aspect_ratio=increase:force_divisible_by=2`,
+    `crop=w=${quoteFilterArg(`min(iw,${even((width * tight) / wide)})`)}` +
+      `:h=${quoteFilterArg(`min(ih,${even((height * tight) / wide)})`)}` +
+      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
+    `fps=${fps}`,
+    `perspective=x0=${corner(left)}:y0=${corner(top)}:x1=${corner(right)}:y1=${corner(top)}` +
+      `:x2=${corner(left)}:y2=${corner(bottom)}:x3=${corner(right)}:y3=${corner(bottom)}` +
+      ':interpolation=linear:eval=frame',
+    `scale=${width}:${height}`,
+  ];
+}
+
 /**
  * A segment whose picture and sound cover different stretches of the timeline
  * (a clip at a split edit): its sound window, and the picture `picture` covers,
@@ -790,6 +884,11 @@ function framingFilters(
 /** Nearest even size of at least 2: x264 needs even sides, and scale=0 means "keep". */
 function even(size: number): number {
   return Math.max(2, Math.round(size / 2) * 2);
+}
+
+/** A number for a filter expression, without float noise (0.2, not 0.19999999999999996). */
+function decimal(value: number): string {
+  return String(Math.round(value * 1e6) / 1e6);
 }
 
 /** Seconds for a filter expression: millisecond precision, no float noise. */
@@ -1038,7 +1137,22 @@ export function buildFrameAtPlan(
     // keeps round(length x fps) frames.
     const lastIndex = Math.max(0, Math.round(outDur * comp.fps) - 1);
     const firstFrame = Math.min(Math.ceil(clamped * comp.fps - 1e-6), lastIndex) / comp.fps;
-    const { chain, textFiles } = clipChains(comp, clip, index, ctx, overlays);
+    const { chain, textFiles } = clipChains(
+      comp,
+      clip,
+      index,
+      ctx,
+      overlays,
+      undefined,
+      // A moving zoom is framed as it stands on the source frame export shows
+      // at `firstFrame`: the chain locks the source to the canvas rate before
+      // the speed change, whose `setpts` truncates each frame's retimed
+      // timestamp to a whole frame and whose `fps` keeps the last frame on it.
+      clip.sourceInSec +
+        (Math.ceil((Math.round(firstFrame * comp.fps) + 1) * speedFactor(clip.effects) - 1e-9) -
+          1) /
+          comp.fps,
+    );
     const frameStep: FfmpegStep = {
       label,
       args: [
