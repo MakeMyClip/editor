@@ -259,15 +259,26 @@ function lookFlags(
     }
     return n;
   };
-  if (flags.outline) {
-    const [width, color] = flags.outline.split(',');
+  const fields = (flag: string, count: number, usage: string): string[] => {
+    const parts = (flags[flag] ?? '').split(',');
+    if (!flags[flag]?.trim() || parts.length < count || parts.length > count + 1) {
+      throw new Error(`--${flag} takes ${usage}, got "${flags[flag]}".`);
+    }
+    return parts;
+  };
+  if (flags.outline !== undefined) {
+    const [width, color] = fields('outline', 1, 'a width and an optional color (6 or 6,black)');
     look.outline = {
       width: whole('outline', width, 1, 40),
       color: colorFlag('outline', color) ?? 'black',
     };
   }
-  if (flags.shadow) {
-    const [x, y, color] = flags.shadow.split(',');
+  if (flags.shadow !== undefined) {
+    const [x, y, color] = fields(
+      'shadow',
+      2,
+      'x,y offsets and an optional color (4,4 or 4,4,black)',
+    );
     look.shadow = {
       x: whole('shadow', x, -100, 100),
       y: whole('shadow', y, -100, 100),
