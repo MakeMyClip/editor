@@ -70,7 +70,7 @@ import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/spli
 import {
   clipWords,
   findRetakes,
-  planWordCut,
+  planWordCutInPauses,
   storedTranscriptForClip,
   timelineOutline,
   transcribeClip,
@@ -760,7 +760,7 @@ export async function runTimeline(args: string[]): Promise<void> {
         : findRetakes(clipWords(transcript, clip));
       const info = media.get(clip.mediaId);
       const warnings: string[] = [];
-      const op = await planWordCut(comp, clip, transcript, ranges, {
+      const op = await planWordCutInPauses(comp, clip, transcript, ranges, {
         media,
         levels: async (atSec) => (info?.hasAudio ? measureSpeechLevels(info.path, atSec) : null),
         warn: (message) => warnings.push(message),

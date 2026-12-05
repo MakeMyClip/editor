@@ -36,7 +36,7 @@ import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
 import {
   clipWords,
   findRetakes,
-  planWordCut,
+  planWordCutInPauses,
   type Transcript,
   TranscriptError,
 } from './transcript.js';
@@ -633,7 +633,7 @@ export async function lowerVerb(
         verb.clipId,
         verb.transcriptId,
       );
-      const op = await planWordCut(
+      const op = await planWordCutInPauses(
         comp,
         clip,
         transcript,
@@ -653,7 +653,7 @@ export async function lowerVerb(
         verb.clipId,
         verb.transcriptId,
       );
-      const op = await planWordCut(
+      const op = await planWordCutInPauses(
         comp,
         clip,
         transcript,

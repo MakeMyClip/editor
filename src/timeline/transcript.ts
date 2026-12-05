@@ -208,13 +208,19 @@ const inFlight = new Map<string, Promise<Transcript>>();
  *  before the clip counts only when most of it is inside: whisper.cpp stretches
  *  a word over the pause after it, and a cut in that pause leaves that tail on
  *  the next clip, so the word would show again there, or come back after a word
- *  cut removed it. */
-export function clipWords(transcript: Transcript, clip: MediaClip): ClipWord[] {
+ *  cut removed it. `anyOverlap` lists it anyway, for checks that mustn't miss
+ *  speech. */
+export function clipWords(
+  transcript: Transcript,
+  clip: MediaClip,
+  opts: { anyOverlap?: boolean } = {},
+): ClipWord[] {
   const toTimeline = (sec: number): number => roundMs(clip.startSec + sec - clip.sourceInSec);
   return transcript.words.flatMap((w, index) => {
     if (w.endSec <= clip.sourceInSec || w.startSec >= clip.sourceOutSec) return [];
     const inside = Math.min(w.endSec, clip.sourceOutSec) - clip.sourceInSec;
-    if (w.startSec < clip.sourceInSec && inside < clip.sourceInSec - w.startSec) return [];
+    const isMostlyBefore = w.startSec < clip.sourceInSec && inside < clip.sourceInSec - w.startSec;
+    if (isMostlyBefore && !opts.anyOverlap) return [];
     return [
       {
         index,
@@ -601,16 +607,36 @@ const MIN_KEEP_SEC = 0.05;
 export type SourceLevels = (aroundSec: number) => Promise<SpeechLevels | null>;
 
 /**
- * The `silenceCut` op that removes the given words from a media clip, clipped
- * to the clip. Given `levels`, each cut edge goes in the pause the audio shows
- * there (see `cutInPauses`); without it, a range runs from its first word's
- * start to its last word's end. Overlapping and touching ranges merge, and the
- * rest of the clip is kept, so later clips ripple left and one undo restores
- * everything. Null when none of the words fall inside the clip; throws when
- * they cover all of it, or when the cut would stop an exportable timeline from
- * exporting (a sub-clip left shorter than a transition into or out of it).
+ * The `silenceCut` op that removes the given words from a media clip: each
+ * range runs from its first word's start to its last word's end in source time,
+ * clipped to the clip. Overlapping ranges merge, and the rest of the clip is
+ * kept, so later clips ripple left and one undo restores everything. Null when
+ * none of the words fall inside the clip; throws when they cover all of it, or
+ * when the cut would stop an exportable timeline from exporting (a sub-clip
+ * left shorter than a transition into or out of it). `planWordCutInPauses`
+ * places the edges by the audio instead.
  */
-export async function planWordCut(
+export function planWordCut(
+  comp: Composition,
+  clip: MediaClip,
+  transcript: Transcript,
+  ranges: WordRange[],
+  opts: { media: Map<MediaId, MediaInfo>; mintId?: () => string },
+): CompositionOp | null {
+  const cuts = checkedRanges(transcript, ranges, clip).map(({ first, last }) => ({
+    start: first.startSec,
+    end: last.endSec,
+  }));
+  return wordCutOp(comp, clip, cuts, opts);
+}
+
+/**
+ * `planWordCut` with each cut edge in the pause the audio shows there (see
+ * `cutInPauses`), so a cut neither takes the next sentence's first syllable
+ * nor leaves its own. Touching ranges cut as one. `warn` hears each edge left
+ * where the transcript puts it for want of a clear pause.
+ */
+export async function planWordCutInPauses(
   comp: Composition,
   clip: MediaClip,
   transcript: Transcript,
@@ -618,20 +644,11 @@ export async function planWordCut(
   opts: {
     media: Map<MediaId, MediaInfo>;
     mintId?: () => string;
-    levels?: SourceLevels;
-    /** Hears an edge left where the transcript puts it for want of a pause. */
+    levels: SourceLevels;
     warn?: (message: string) => void;
   },
 ): Promise<CompositionOp | null> {
-  const mintId = opts.mintId ?? makeClipId;
-  for (const r of ranges) {
-    if (!transcript.words[r.fromIndex] || !transcript.words[r.toIndex] || r.toIndex < r.fromIndex) {
-      throw new TranscriptError(
-        `Words ${r.fromIndex}..${r.toIndex} aren't in the transcript of clip "${clip.id}".`,
-      );
-    }
-  }
-  // Touching ranges cut as one, so no edge is placed between two cut words.
+  checkedRanges(transcript, ranges, clip);
   const merged: WordRange[] = [];
   for (const r of [...ranges].sort((a, b) => a.fromIndex - b.fromIndex)) {
     const prev = merged[merged.length - 1];
@@ -639,19 +656,52 @@ export async function planWordCut(
     else merged.push({ fromIndex: r.fromIndex, toIndex: r.toIndex });
   }
   const cuts: { start: number; end: number }[] = [];
-  for (const r of merged) {
-    const from = transcript.words[r.fromIndex] as TranscriptWord;
-    const to = transcript.words[r.toIndex] as TranscriptWord;
-    if (Math.min(clip.sourceOutSec, to.endSec) <= Math.max(clip.sourceInSec, from.startSec))
+  for (const { range, first, last } of checkedRanges(transcript, merged, clip)) {
+    // Only words inside the clip are measured.
+    if (Math.min(clip.sourceOutSec, last.endSec) <= Math.max(clip.sourceInSec, first.startSec)) {
       continue;
-    const { start, end } = opts.levels
-      ? await cutInPauses(transcript.words, r, clip, opts.levels, opts.warn ?? (() => {}))
-      : { start: from.startSec, end: to.endSec };
-    const cut = { start: Math.max(clip.sourceInSec, start), end: Math.min(clip.sourceOutSec, end) };
-    if (cut.end > cut.start) cuts.push(cut);
+    }
+    cuts.push(
+      await cutInPauses(transcript.words, range, clip, opts.levels, opts.warn ?? (() => {})),
+    );
   }
+  return wordCutOp(comp, clip, cuts, opts);
+}
+
+/** Each range with its first and last word; throws on one the transcript doesn't hold. */
+function checkedRanges(
+  transcript: Transcript,
+  ranges: WordRange[],
+  clip: MediaClip,
+): { range: WordRange; first: TranscriptWord; last: TranscriptWord }[] {
+  return ranges.map((range) => {
+    const first = transcript.words[range.fromIndex];
+    const last = transcript.words[range.toIndex];
+    if (!first || !last || range.toIndex < range.fromIndex) {
+      throw new TranscriptError(
+        `Words ${range.fromIndex}..${range.toIndex} aren't in the transcript of clip "${clip.id}".`,
+      );
+    }
+    return { range, first, last };
+  });
+}
+
+/** The `silenceCut` op that removes source ranges from a clip (see `planWordCut`). */
+function wordCutOp(
+  comp: Composition,
+  clip: MediaClip,
+  sourceCuts: { start: number; end: number }[],
+  opts: { media: Map<MediaId, MediaInfo>; mintId?: () => string },
+): CompositionOp | null {
+  const mintId = opts.mintId ?? makeClipId;
+  const cuts = sourceCuts
+    .map((c) => ({
+      start: Math.max(clip.sourceInSec, c.start),
+      end: Math.min(clip.sourceOutSec, c.end),
+    }))
+    .filter((c) => c.end > c.start)
+    .sort((a, b) => a.start - b.start);
   if (cuts.length === 0) return null;
-  cuts.sort((a, b) => a.start - b.start);
 
   const keepRegions: SourceRange[] = [];
   let cursor = clip.sourceInSec;
@@ -716,10 +766,11 @@ async function cutInPauses(
   const last = words[range.toIndex] as TranscriptWord;
   const after = words[range.toIndex + 1];
   const label = `Words ${range.fromIndex}..${range.toIndex}`;
-  const restarts =
-    !!after &&
-    normalizeWord(first.text) !== '' &&
-    normalizeWord(after.text) === normalizeWord(first.text);
+  // The words after the cut say its first two again: the speaker restarted there.
+  const restarts = [0, 1].slice(0, range.toIndex - range.fromIndex + 1).every((k) => {
+    const said = normalizeWord(words[range.fromIndex + k]?.text ?? '');
+    return said !== '' && said === normalizeWord(words[range.toIndex + 1 + k]?.text ?? '');
+  });
   const measure = async (
     atSec: number,
     wordBeforeStartSec: number,
@@ -741,7 +792,8 @@ async function cutInPauses(
       : null;
   const endPause =
     last.endSec < clip.sourceOutSec && (!after || !midSentence(last, after) || restarts)
-      ? await measure(last.endSec, last.startSec)
+      ? // At the next word's start, so a gap the transcript shows is measured to its end.
+        await measure(Math.max(last.endSec, after?.startSec ?? 0), last.startSec)
       : null;
   const transcriptEdges = { start: first.startSec, end: last.endSec };
   if (startPause === 'silent' || endPause === 'silent') return transcriptEdges; // no sound
@@ -771,8 +823,15 @@ async function cutInPauses(
     // Past the middle of the last cut word as whisper times it, where the pause
     // allows: `clipWords` lists a word on the clip that holds most of it.
     const pastWord = Math.ceil(((last.startSec + last.endSec) / 2) * 1000 + 1e-6) / 1000;
-    const want = Math.max(endPause.endSec - PAUSE_KEEP_SEC, pastWord);
-    end = roundMs(Math.min(endPause.endSec - CUT_EDGE_SEC, Math.max(endPause.startSec, want)));
+    const hi = endPause.endSec - CUT_EDGE_SEC;
+    end = roundMs(
+      Math.min(hi, Math.max(endPause.startSec, endPause.endSec - PAUSE_KEEP_SEC, pastWord)),
+    );
+    if (pastWord > hi) {
+      warn(
+        `${label}: the cut ends in the pause after "${last.text}", but whisper times that word into the next words, so the transcript and captions of the clip after the cut may still show it.`,
+      );
+    }
   } else if (endPause) {
     warn(
       `${label}: ${missing(endPause, `after "${last.text}"`)}, so the cut ends where the transcript says and may leave the end of "${last.text}"${after ? ` or clip the start of "${after.text}"` : ''}. Check it (timeline check) or listen.`,

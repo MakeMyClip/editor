@@ -200,7 +200,7 @@ describe('cut_words / remove_retakes', () => {
     const warnings: string[] = [];
     const ops = await lowerVerb(
       emptyComposition(),
-      { verb: 'cut_words', clipId: 'c1', fromIndex: 1, toIndex: 2, transcriptId: 't1' },
+      { verb: 'cut_words', clipId: 'c1', fromIndex: 0, toIndex: 1, transcriptId: 't1' },
       {
         ...words(),
         speechLevels: async (_comp, clipId, atSec) => {
@@ -210,17 +210,13 @@ describe('cut_words / remove_retakes', () => {
         warn: (message) => warnings.push(message),
       },
     );
-    // "now go" is retaken right after, so only its end looks for a pause.
-    expect(calls).toEqual([['c1', 1.5]]);
+    // "go now" is said again right after, so its end looks for the pause
+    // before the restart; its start is the clip's own.
+    expect(calls).toEqual([['c1', 1]]);
     expect(warnings).toEqual([
-      expect.stringMatching(/^Words 1\.\.2: its audio couldn't be measured/),
+      expect.stringMatching(/^Words 0\.\.1: its audio couldn't be measured/),
     ]);
-    expect(ops[0]).toMatchObject({
-      keepRegions: [
-        { sourceInSec: 0, sourceOutSec: 0.5 },
-        { sourceInSec: 1.5, sourceOutSec: 3 },
-      ],
-    });
+    expect(ops[0]).toMatchObject({ keepRegions: [{ sourceInSec: 1, sourceOutSec: 3 }] });
   });
 
   it('cut_words refuses words outside the clip', async () => {

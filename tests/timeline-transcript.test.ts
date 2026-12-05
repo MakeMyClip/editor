@@ -11,6 +11,7 @@ import {
   clipWords,
   findRetakes,
   planWordCut,
+  planWordCutInPauses,
   type SourceLevels,
   storedTranscriptForClip,
   type Transcript,
@@ -229,8 +230,8 @@ describe('planWordCut', () => {
       { media: MEDIA, mintId: mint },
     );
 
-  it('keeps the rest of the clip around the cut words', async () => {
-    expect(await plan(clip, [{ fromIndex: 2, toIndex: 3 }])).toEqual({
+  it('keeps the rest of the clip around the cut words', () => {
+    expect(plan(clip, [{ fromIndex: 2, toIndex: 3 }])).toEqual({
       op: 'silenceCut',
       clipId: 'c',
       keepRegions: [
@@ -241,26 +242,26 @@ describe('planWordCut', () => {
     });
   });
 
-  it('merges overlapping ranges and clips them to the clip window', async () => {
+  it('merges overlapping ranges and clips them to the clip window', () => {
     const trimmed = { ...clip, sourceInSec: 0.4 };
     const ranges = [
       { fromIndex: 0, toIndex: 1 },
       { fromIndex: 1, toIndex: 2 },
     ];
-    expect(await plan(trimmed, ranges)).toMatchObject({
+    expect(plan(trimmed, ranges)).toMatchObject({
       keepRegions: [{ sourceInSec: 1, sourceOutSec: 2 }],
       newClipIds: [],
     });
   });
 
-  it('returns null for words outside the clip, and refuses to cut everything', async () => {
+  it('returns null for words outside the clip, and refuses to cut everything', () => {
     const early = { ...clip, sourceInSec: 1.4 };
-    expect(await plan(early, [{ fromIndex: 0, toIndex: 1 }])).toBeNull();
-    await expect(plan(clip, [{ fromIndex: 0, toIndex: 4 }])).rejects.toThrow(/remove the clip/);
-    await expect(plan(clip, [{ fromIndex: 3, toIndex: 9 }])).rejects.toThrow(TranscriptError);
+    expect(plan(early, [{ fromIndex: 0, toIndex: 1 }])).toBeNull();
+    expect(() => plan(clip, [{ fromIndex: 0, toIndex: 4 }])).toThrow(/remove the clip/);
+    expect(() => plan(clip, [{ fromIndex: 3, toIndex: 9 }])).toThrow(TranscriptError);
   });
 
-  it('refuses a cut that leaves the clip shorter than its incoming transition', async () => {
+  it('refuses a cut that leaves the clip shorter than its incoming transition', () => {
     const after = { ...clip, startSec: 2 };
     const comp = applyOps(emptyComposition(), [
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
@@ -278,12 +279,12 @@ describe('planWordCut', () => {
     ]);
     const cut = (fromIndex: number, toIndex: number) =>
       planWordCut(comp, after, t, [{ fromIndex, toIndex }], { media: MEDIA, mintId: mint });
-    await expect(cut(1, 4)).rejects.toThrow(/stop the timeline from exporting/);
-    expect(await cut(3, 3)).toMatchObject({ op: 'silenceCut', clipId: 'c' });
+    expect(() => cut(1, 4)).toThrow(/stop the timeline from exporting/);
+    expect(cut(3, 3)).toMatchObject({ op: 'silenceCut', clipId: 'c' });
   });
 });
 
-describe('planWordCut in pauses', () => {
+describe('planWordCutInPauses', () => {
   const MEDIA = new Map<MediaId, MediaInfo>([[M, { path: '/ws/talk.mp4', hasAudio: true }]]);
   /** A source whose voice runs over the given stretches and is room tone
    *  elsewhere, measured as `measureSpeechLevels` would around a time. */
@@ -311,7 +312,7 @@ describe('planWordCut in pauses', () => {
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
       { op: 'addClip', trackId: 'v0', clip: c },
     ]);
-    return planWordCut(comp, c, transcript(words), ranges, {
+    return planWordCutInPauses(comp, c, transcript(words), ranges, {
       media: MEDIA,
       mintId: () => 'n1',
       levels,
@@ -451,6 +452,72 @@ describe('planWordCut in pauses', () => {
     ]);
   });
 
+  it('ends a cut before the next voice across a gap the transcript shows', async () => {
+    const words = [
+      { text: 'One.', startSec: 0, endSec: 1 },
+      { text: 'Two.', startSec: 1, endSec: 2 },
+      { text: 'Three.', startSec: 6, endSec: 7 },
+    ];
+    const voice: [number, number][] = [
+      [0, 0.9],
+      [1.1, 1.9],
+      [5.8, 7],
+    ];
+    // Measured only around "Two."'s end, the pause would stop where the
+    // reading does, leaving 2.9 s of it.
+    expect(await cut(words, [{ fromIndex: 1, toIndex: 1 }], voiced(voice))).toMatchObject({
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 1 },
+        { sourceInSec: 5.7, sourceOutSec: 7.5 },
+      ],
+    });
+  });
+
+  it('treats only a repeated phrase as a restart', async () => {
+    const calls: number[] = [];
+    const words = ['Look', 'at', 'the', 'price', 'of', 'the', 'car.'].map((text, i) => ({
+      text,
+      startSec: i * 0.3,
+      endSec: (i + 1) * 0.3,
+    }));
+    const op = await cut(words, [{ fromIndex: 2, toIndex: 4 }], voiced([], calls));
+    expect(op).toMatchObject({
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 0.6 },
+        { sourceInSec: 1.5, sourceOutSec: 2.6 },
+      ],
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('warns when whisper times the last cut word too far into the next words to stay cut', async () => {
+    const words = [
+      { text: 'Hello', startSec: 0.5, endSec: 1 },
+      { text: 'there.', startSec: 1, endSec: 2.2 },
+      { text: 'Cut', startSec: 2.2, endSec: 2.8 },
+      { text: 'this.', startSec: 2.8, endSec: 3.4 },
+      { text: 'Next', startSec: 3.4, endSec: 3.7 },
+      { text: 'one.', startSec: 3.7, endSec: 4 },
+    ];
+    const voice: [number, number][] = [
+      [0.5, 1.5],
+      [2, 2.7],
+      [3, 4],
+    ];
+    const warnings: string[] = [];
+    expect(await cut(words, [{ fromIndex: 2, toIndex: 3 }], voiced(voice), warnings)).toMatchObject(
+      {
+        keepRegions: [
+          { sourceInSec: 0, sourceOutSec: 1.9 },
+          { sourceInSec: 2.94, sourceOutSec: 4.5 },
+        ],
+      },
+    );
+    expect(warnings).toEqual([
+      expect.stringMatching(/^Words 2\.\.3: the cut ends in the pause after "this\.", but whisper/),
+    ]);
+  });
+
   it('keeps the transcript edges of words the audio shows no voice under', async () => {
     const words = [
       { text: 'One.', startSec: 0, endSec: 1 },
@@ -525,6 +592,12 @@ describe('clipWords', () => {
     // leaves only its tail on this clip.
     const clip = mediaClip({ id: 'c', mediaId: M, sourceInSec: 1, sourceOutSec: 4, startSec: 10 });
     expect(clipWords(t, clip).map((w) => w.index)).toEqual([2, 3]);
+    expect(clipWords(t, clip, { anyOverlap: true })[0]).toEqual({
+      index: 1,
+      text: 'there,',
+      startSec: 10,
+      endSec: 10.08,
+    });
   });
 });
 

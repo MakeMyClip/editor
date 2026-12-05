@@ -250,9 +250,7 @@ describe('planCaptions', () => {
     const media = new Map([[M, { path: '/a.mp4', hasAudio: true }]]);
     // "here" ends clip b's speech; cutting it pulls the picture's end in under
     // the caption that held it.
-    const op = await planWordCut(currentDoc, b, RECORDING, [{ fromIndex: 6, toIndex: 6 }], {
-      media,
-    });
+    const op = planWordCut(currentDoc, b, RECORDING, [{ fromIndex: 6, toIndex: 6 }], { media });
     const after = applyOps(currentDoc, op ? [op] : []);
     expect(checkExportable(after, media, '.').blockers.join(' ')).toMatch(
       /make the captions again/,
