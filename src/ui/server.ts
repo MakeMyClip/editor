@@ -829,7 +829,10 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     try {
       path = confinedPlayablePathOf(entry);
     } catch (err) {
-      if (err instanceof WorkspaceBoundaryError) return c.text(err.message, 403);
+      if (err instanceof WorkspaceBoundaryError) {
+        // The op player says which reason, so it goes out as data.
+        return c.json({ error: err.message, reason: err.reason, detail: err.detail }, 403);
+      }
       throw err;
     }
     if (!path) return c.text(`Op ${opId} has no playable output`, 404);

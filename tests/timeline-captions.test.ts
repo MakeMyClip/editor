@@ -6,12 +6,12 @@ import { runTimeline } from '../src/cli-timeline.js';
 import { fontFileFor, type GlyphWidths } from '../src/ffmpeg/font.js';
 import {
   CaptionError,
+  captionFonts,
   captionFrameMs,
   captionLook,
   captionWidthBudget,
   defaultCaptionStyle,
   fitCaptionStyle,
-  glyphWidthsFor,
   groupCaptions,
   joinWords,
   planCaptions,
@@ -1038,7 +1038,7 @@ function wideFont(): Buffer {
   return Buffer.concat(parts);
 }
 
-describe('glyphWidthsFor', () => {
+describe('captionFonts', () => {
   let dir: string;
   let saved: string | undefined;
 
@@ -1056,14 +1056,14 @@ describe('glyphWidthsFor', () => {
   });
 
   it('reads the widths of the font the captions are drawn with', () => {
-    const widths = glyphWidthsFor('WOW');
+    const widths = captionFonts()('WOW');
     expect(widths?.(0x57)).toBeCloseTo(1.5, 6);
     expect(widths?.(0x4f)).toBeCloseTo(0.64, 6);
   });
 
   it('says when no font has the glyphs, so planning can break the line first', () => {
     // U+10FFFE is unassigned: no font on any system has a glyph for it.
-    expect(glyphWidthsFor('\u{10FFFE}')).toBeNull();
+    expect(captionFonts()('\u{10FFFE}')).toBeNull();
   });
 });
 

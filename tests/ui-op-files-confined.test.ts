@@ -102,6 +102,43 @@ describe.each(['/api/output', '/api/duration', '/api/preview'])('GET %s/:opId', 
     const { id } = await appendOp({ tool: 'trim', args: {}, result: { path } });
     const res = await fetch(`${server.url}${route}/${id}`);
     expect(res.status).toBe(403);
+    expect(await errorText(res)).toContain('it is outside the workspace');
+  });
+
+  it("says a recorded output it couldn't check couldn't be checked, and why", async () => {
+    // A link to itself: the check can't follow it to a file.
+    const path = join(workspace, 'out.mp4');
+    await symlink('out.mp4', path);
+    const { id } = await appendOp({ tool: 'trim', args: {}, result: { path } });
+    const res = await fetch(`${server.url}${route}/${id}`);
+    expect(res.status).toBe(403);
+    const error = await errorText(res);
+    expect(error).toContain("couldn't be checked");
+    expect(error).toContain('too many links');
+    expect(error).not.toContain('outside the workspace');
+  });
+});
+
+describe('GET /api/output/:opId refusals for the op player', () => {
+  it('says which reason as data', async () => {
+    const outsidePath = join(outside, 'private.mp4');
+    const outsideOp = await appendOp({ tool: 'trim', args: {}, result: { path: outsidePath } });
+    const outsideRes = await fetch(`${server.url}/api/output/${outsideOp.id}`);
+    expect(outsideRes.status).toBe(403);
+    expect(await outsideRes.json()).toMatchObject({ reason: 'outside' });
+
+    const loopPath = join(workspace, 'loop.mp4');
+    await symlink('loop.mp4', loopPath);
+    const loopOp = await appendOp({ tool: 'trim', args: {}, result: { path: loopPath } });
+    // The op player asks with a one-byte range.
+    const loopRes = await fetch(`${server.url}/api/output/${loopOp.id}`, {
+      headers: { Range: 'bytes=0-0' },
+    });
+    expect(loopRes.status).toBe(403);
+    expect(await loopRes.json()).toMatchObject({
+      reason: 'unchecked',
+      detail: expect.stringContaining('too many links'),
+    });
   });
 });
 

@@ -249,6 +249,24 @@ describe('MCP server', () => {
     }
   });
 
+  it("says an export target it couldn't check couldn't be checked, and why", async () => {
+    const { client, close } = await connect();
+    try {
+      // A link to itself: the check can't follow it to a file.
+      await symlink('loop.fcpxml', join(workspace, 'loop.fcpxml'));
+      const reply = payload(
+        await client.callTool({
+          name: 'timeline_export',
+          arguments: { format: 'fcpxml', output: 'loop.fcpxml' },
+        }),
+      );
+      expect(String(reply.error)).toMatch(/couldn't be checked against the workspace/);
+      expect(String(reply.error)).toMatch(/too many links/);
+    } finally {
+      await close();
+    }
+  });
+
   it('refuses to render media swapped for a link out of the workspace', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'mmc-mcp-outside-'));
     const { client, close } = await connect();

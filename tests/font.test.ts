@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   fontFileFor,
+  fontPicker,
   glyphWidthsOf,
   MissingFontError,
   parseCmap,
@@ -303,6 +304,87 @@ describe('fontFileFor', () => {
   });
 });
 
+describe('fontPicker', () => {
+  const candidates = () => [
+    join(dir, 'missing.ttf'),
+    paths.latin as string,
+    paths.cyrillic as string,
+    paths.cjk as string,
+  ];
+
+  it('picks what fontFileFor picks, with null where it throws', () => {
+    const texts = [
+      'PLAIN CAPTION',
+      'Café, “quoted” — fine',
+      'Жизнь',
+      'Жизнь A',
+      'A Жизнь',
+      'Жизнь 你好',
+      '你好 A Ж',
+      'Жизнь️',
+      'Жизнь あ',
+      'あ',
+      '   ',
+      '',
+    ];
+    const options = [{}, { always: true }, { weight: 700 }];
+    for (const opts of options) {
+      const pick = fontPicker({ ...opts, candidates: candidates() });
+      for (const text of [...texts, ...texts]) {
+        let expected: string | undefined | null;
+        try {
+          expected = fontFileFor(text, { ...opts, candidates: candidates() });
+        } catch (err) {
+          if (!(err instanceof MissingFontError)) throw err;
+          expected = null;
+        }
+        expect([opts, text, pick(text)]).toEqual([opts, text, expected]);
+      }
+    }
+  });
+
+  it('gives a line whose characters first appear in different fonts the first font with them all', () => {
+    const pick = fontPicker({ candidates: candidates() });
+    // A is in the Latin font, Ж only from the Cyrillic one, 你 only in the CJK one.
+    expect(pick('A Ж')).toBe(paths.cyrillic);
+    expect(pick('Ж 你')).toBe(paths.cjk);
+    expect(pick('A Ж あ')).toBeNull();
+  });
+
+  it('keeps its fonts for its lifetime, so a new picker sees a font installed since', async () => {
+    const later = join(dir, 'installed-for-picker.ttf');
+    const pick = fontPicker({ candidates: [later] });
+    expect(pick('あ')).toBeNull();
+    await writeFile(later, sfnt(3, 10, format12([[0x3040, 0x309f]])));
+    expect(pick('あ')).toBeNull();
+    expect(fontPicker({ candidates: [later] })('あ')).toBe(later);
+  });
+
+  it('skips a font whose format 4 map is damaged, whatever the characters', async () => {
+    // segCountX2 claims 32,767 segments in a 32-byte subtable: a lookup of a
+    // BMP character would read past it, one past the BMP wouldn't.
+    const sub = Buffer.alloc(32);
+    sub.writeUInt16BE(4, 0);
+    sub.writeUInt16BE(sub.length, 2);
+    sub.writeUInt16BE(0xfffe, 6);
+    const damaged = join(dir, 'picker-damaged-format4.ttf');
+    await writeFile(damaged, sfnt(3, 1, sub));
+    const emoji = join(dir, 'picker-ascii-emoji.ttf');
+    await writeFile(
+      emoji,
+      sfnt(
+        3,
+        10,
+        format12([
+          [0x20, 0x7e],
+          [0x1f600, 0x1f64f],
+        ]),
+      ),
+    );
+    expect(fontPicker({ candidates: [damaged, emoji] })('😀 A')).toBe(emoji);
+  });
+});
+
 describe('glyphWidthsOf', () => {
   it('reads advances in em from hmtx, reusing the last metric past its count', () => {
     const widths = glyphWidthsOf(paths.metrics as string);
@@ -442,6 +524,64 @@ describe('damaged fonts', () => {
     const candidates = [damaged, paths.cyrillic as string];
     expect(fontFileFor('Caption', { always: true, candidates })).toBe(paths.cyrillic);
     expect(fontFileFor('Жизнь', { candidates })).toBe(paths.cyrillic);
+  });
+
+  it('skips a font whose format 4 map claims more segments than it holds', async () => {
+    // 32 bytes of subtable, with segCountX2 claiming 32,767 segments.
+    const sub = Buffer.alloc(32);
+    sub.writeUInt16BE(4, 0);
+    sub.writeUInt16BE(sub.length, 2);
+    sub.writeUInt16BE(0xfffe, 6);
+    const coverageOnly = await written('format4-segments', sfnt(3, 1, sub));
+    expect(readCoverage(coverageOnly)).toBeNull();
+    expect(() => fontFileFor('Жизнь', { candidates: [coverageOnly] })).toThrow(MissingFontError);
+    expect(fontFileFor('Жизнь', { candidates: [coverageOnly, paths.cyrillic as string] })).toBe(
+      paths.cyrillic,
+    );
+    const tables = metricsTables().map(([tag, table]): [string, Buffer] =>
+      tag === 'cmap' ? [tag, cmapTable(sub, 3, 1)] : [tag, table],
+    );
+    expect(glyphWidthsOf(await written('format4-segments-metrics', sfntTables(tables)))).toBeNull();
+  });
+
+  /** A Windows Unicode cmap holding `first` (as UCS-4) and then `second` (as BMP). */
+  function twoSubtables(first: Buffer, second: Buffer): Buffer {
+    const records = Buffer.alloc(4 + 2 * 8);
+    records.writeUInt16BE(2, 2);
+    records.writeUInt16BE(3, 4);
+    records.writeUInt16BE(10, 6);
+    records.writeUInt32BE(records.length, 8);
+    records.writeUInt16BE(3, 12);
+    records.writeUInt16BE(1, 14);
+    records.writeUInt32BE(records.length + first.length, 16);
+    return Buffer.concat([records, first, second]);
+  }
+
+  it('reads the format 4 map when the format 12 one claims more groups than its length holds', () => {
+    // One group of Cyrillic, but a count of 2: the second "group" would be
+    // read from the format 4 subtable that follows.
+    const cyrillic = format12([[0x400, 0x4ff]]);
+    cyrillic.writeUInt32BE(2, 12);
+    const cmap = twoSubtables(cyrillic, format4());
+    expect(parseCmap(cmap)?.(0x41)).toBe(true);
+    expect(parseCmap(cmap)?.(0x416)).toBe(false);
+    expect(parseCmapGlyphIds(cmap)?.(0x41)).toBe(1);
+  });
+
+  it('skips a subtable whose header runs past the end of the cmap', () => {
+    const latin = format12([[0x20, 0x7e]]);
+    const records = Buffer.alloc(4 + 2 * 8);
+    records.writeUInt16BE(2, 2);
+    // First a BMP record pointing at a format 4 tag in the cmap's last 4 bytes…
+    records.writeUInt16BE(3, 4);
+    records.writeUInt16BE(1, 6);
+    records.writeUInt32BE(records.length + latin.length, 8);
+    // …then a UCS-4 record pointing at a sound format 12 map.
+    records.writeUInt16BE(3, 12);
+    records.writeUInt16BE(10, 14);
+    records.writeUInt32BE(records.length, 16);
+    const cmap = Buffer.concat([records, latin, Buffer.from([0, 4, 0, 0])]);
+    expect(parseCmap(cmap)?.(0x41)).toBe(true);
   });
 });
 

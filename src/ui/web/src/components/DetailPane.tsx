@@ -19,6 +19,13 @@ function extensionOf(path: string | null): string | null {
   return path.split('.').pop()?.toLowerCase() ?? null;
 }
 
+/** Why the server refused the op's file, from its 403. */
+interface Refusal {
+  url: string;
+  reason: 'outside' | 'unchecked';
+  detail: string | null;
+}
+
 export function DetailPane({ entry }: { entry: SessionEntry | null }) {
   const path = entry ? outputPath(entry) : null;
   const ext = extensionOf(path);
@@ -26,14 +33,28 @@ export function DetailPane({ entry }: { entry: SessionEntry | null }) {
   const isImage = ext === 'jpg' || ext === 'jpeg' || ext === 'png';
   const outputUrl = entry && (isVideo || isImage) ? `/api/output/${entry.id}` : null;
   // A `<video>` or `<img>` that fails can't say why, so on a failure the pane
-  // asks; the server refuses (403) a file outside the workspace.
-  const [refusedUrl, setRefusedUrl] = useState<string | null>(null);
-  const isOutside = outputUrl !== null && refusedUrl === outputUrl;
+  // asks; the server refuses (403) a file outside the workspace, or one it
+  // couldn't check is inside it.
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const shownRefusal = outputUrl !== null && refusal?.url === outputUrl ? refusal : null;
 
   function explainFailure(url: string): void {
-    fetch(url, { method: 'HEAD' })
-      .then((res) => {
-        if (res.status === 403) setRefusedUrl(url);
+    // GET, not HEAD: the 403 body says which reason. A playable file sends one
+    // byte for the range, and that body isn't read.
+    fetch(url, { headers: { Range: 'bytes=0-0' } })
+      .then(async (res) => {
+        if (res.status !== 403) {
+          await res.body?.cancel();
+          return;
+        }
+        const body = (await res.json()) as { reason?: unknown; detail?: unknown };
+        // Only a workspace refusal names a reason; another 403 leaves the player as is.
+        if (body.reason !== 'outside' && body.reason !== 'unchecked') return;
+        setRefusal({
+          url,
+          reason: body.reason,
+          detail: typeof body.detail === 'string' ? body.detail : null,
+        });
       })
       .catch(() => {
         // Unreachable server: the broken player is all there is to show.
@@ -55,7 +76,19 @@ export function DetailPane({ entry }: { entry: SessionEntry | null }) {
         {entry.id} · {new Date(entry.timestamp).toLocaleString()}
       </div>
 
-      {isOutside ? (
+      {shownRefusal?.reason === 'unchecked' ? (
+        <div className="no-preview outside-workspace" role="status">
+          <strong>This file couldn't be checked</strong>
+          <p>
+            <code>{path}</code> couldn't be checked against the workspace:{' '}
+            {shownRefusal.detail ?? 'the reason is unknown'}. clip ui plays only files it can check
+            are inside the workspace. Fix that, then try again.
+          </p>
+          <button type="button" className="btn-secondary" onClick={() => setRefusal(null)}>
+            Try again
+          </button>
+        </div>
+      ) : shownRefusal ? (
         <div className="no-preview outside-workspace" role="status">
           <strong>This file is outside the workspace</strong>
           <p>

@@ -2,10 +2,9 @@ import { z } from 'zod';
 import {
   type FontChoice,
   fontFamilyNotes,
-  fontFileFor,
+  fontPicker,
   type GlyphWidths,
   glyphWidthsOf,
-  MissingFontError,
 } from '../ffmpeg/font.js';
 import { BOX_PADDING_PX, speedFactor, TEXT_EDGE_PX, videoLayers, wordGapPx } from './compile.js';
 import {
@@ -248,7 +247,7 @@ export async function planCaptions(
   const maxWidth =
     captionWidthBudget(comp, style) - ((maxWords - 1) * wordGapPx(style)) / style.fontSize;
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
-  const widthsFor: CaptionFont = (text) => glyphWidthsFor(text, face);
+  const widthsFor = captionFonts(face);
   const drawn = (text: string): string => drawnText(text, style);
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
     groupCaptions(
@@ -695,25 +694,29 @@ export function textWidthEm(text: string, widths?: GlyphWidths): number {
 export type CaptionFont = (text: string) => GlyphWidths | undefined | null;
 
 /**
- * The advance widths of the font a caption line is drawn with, resolved for
- * the line's own text the way export picks a caption's font (the first font
- * covering every glyph), so in a transcript that mixes scripts each line is
- * fitted by its own font. Null when no font has every glyph of the line,
+ * The advance widths of the font each caption line is drawn with, resolved
+ * for the line's own text the way export picks a caption's font (the first
+ * font covering every glyph), so in a transcript that mixes scripts each line
+ * is fitted by its own font. Null when no font has every glyph of the line,
  * which planning avoids by breaking the line; undefined when no font file is
  * available, or one can't be read. A missing font is a planning fallback, not
- * an error: the export still reports it.
+ * an error: the export still reports it. Fonts are looked up once, so make
+ * one per plan.
  */
-export function glyphWidthsFor(
-  text: string,
-  face: FontChoice = {},
-): GlyphWidths | undefined | null {
-  let file: string | undefined;
-  try {
-    file = fontFileFor(text, { always: true, ...face });
-  } catch (err) {
-    return err instanceof MissingFontError ? null : undefined;
-  }
-  return file ? (glyphWidthsOf(file) ?? undefined) : undefined;
+export function captionFonts(face: FontChoice = {}): CaptionFont {
+  const pick = fontPicker({ always: true, ...face });
+  const widths = new Map<string, GlyphWidths | undefined>();
+  return (text) => {
+    let file: string | undefined | null;
+    try {
+      file = pick(text);
+    } catch {
+      return undefined;
+    }
+    if (file === undefined || file === null) return file;
+    if (!widths.has(file)) widths.set(file, glyphWidthsOf(file) ?? undefined);
+    return widths.get(file);
+  };
 }
 
 function roundMs(sec: number): number {

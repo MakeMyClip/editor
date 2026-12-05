@@ -1,0 +1,59 @@
+name: Fixed on next
+
+# A closing keyword (`Closes #12`) closes an issue only once it reaches main,
+# so a fix merged into next would leave its issue looking untouched until the
+# release. After each push to next, this labels the issues that the pushed
+# commits and the PRs they merged close "fixed on next". The release PR lists
+# `Closes #N` for each labeled issue, so GitHub closes them when it merges, and
+# closing an issue drops the label (RELEASING.md).
+
+on:
+  push:
+    branches: [next]
+  issues:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  label:
+    name: label the issues fixed on next
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Label each open issue the push closes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: pnpm exec tsx scripts/fixed-on-next.ts label "$BEFORE" "$AFTER"
+
+  unlabel:
+    name: drop the label from a closed issue
+    if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'fixed on next')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh issue edit "$ISSUE" --remove-label "fixed on next"
