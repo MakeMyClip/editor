@@ -195,7 +195,8 @@ describe.skipIf(!IS_CI || !filters.has('drawtext'))(
 
     it('renders a clip with hundreds of captions, its graph read from a file', async () => {
       await blackClip(join(workspace, 'talk.mp4'), 4);
-      await cli(['new', '--width', '320', '--height', '180', '--fps', '10']);
+      // 100 fps, so a caption 10 ms long still holds a frame.
+      await cli(['new', '--width', '320', '--height', '180', '--fps', '100']);
       await cli(['add-media', join(workspace, 'talk.mp4')]);
       await storeTranscript(
         Array.from({ length: 400 }, (_, i) => ({

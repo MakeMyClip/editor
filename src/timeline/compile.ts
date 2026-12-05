@@ -1,6 +1,5 @@
 import { resolve } from 'node:path';
 import { buildPreviewFrameArgs } from '../ffmpeg/args/preview.js';
-import { buildTransitionArgs } from '../ffmpeg/args/transition.js';
 import { quoteFilterArg } from '../ffmpeg/escape.js';
 import { type FontChoice, fontFileFor, MissingFontError } from '../ffmpeg/font.js';
 import { invalidColorMessage, isColor } from './color.js';
@@ -17,6 +16,7 @@ import {
   type Motion,
   type TextClip,
   type Track,
+  type Transition,
   zoomAt,
 } from './composition.js';
 import type { MediaId } from './schema.js';
@@ -997,40 +997,91 @@ function quoteColor(color: string, what: string): string {
   return color.startsWith('#') ? `0x${color.slice(1)}` : color;
 }
 
-/** Hard-cut concat of two normalized segments via the concat filter (both have
- *  v+a in the same format, so n=2:v=1:a=1 is safe). */
-function buildHardCutArgs(a: string, b: string, output: string): string[] {
-  return [
-    '-y',
-    '-i',
-    a,
-    '-i',
-    b,
-    '-filter_complex',
-    '[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][a]',
-    '-map',
-    '[v]',
-    '-map',
-    '[a]',
-    ...VIDEO_ENCODE,
-    ...AUDIO_ENCODE,
-    output,
-  ];
+/** A point on the timeline for each stream, in timeline seconds: where the
+ *  picture and the sound start or end. They differ only at a split edit. */
+interface StreamTimes {
+  pictureSec: number;
+  soundSec: number;
 }
 
-/** Hard cut of two segments whose picture and sound cuts may differ (a
- *  timeline with split edits): picture joined to picture, sound to sound.
- *  Joined separately, the streams no longer line up again at each cut, and every
- *  segment's AAC frame padding (up to 21 ms) would push the sound later at each
- *  join; so the part folded so far is first brought to its timeline lengths,
- *  holding the last frame or adding silence where a source ran out early. */
-function buildSplitCutArgs(
+/**
+ * Join the part folded so far (`a`, which ends at `aEnd`) and the next segment
+ * (`b`, which runs from `bStart` to `bEnd`) with a cut, or with `transition`
+ * over the stretch where they overlap: picture to picture, sound to sound.
+ * A segment's picture comes out up to a frame longer than its clip and its AAC
+ * sound up to a 1024-sample block longer, and joined as they come those
+ * round-ups add up, about 20 ms a cut. So each side is first cut to its stretch
+ * of the timeline: the picture at the nearest frame, which carries the rounding
+ * into the next segment instead of adding it up, and the sound at the exact
+ * sample. A side that comes up short holds its last frame or adds silence.
+ */
+function buildFoldArgs(
   a: string,
   b: string,
   output: string,
-  folded: { pictureSec: number; soundSec: number },
+  span: { aEnd: StreamTimes; bStart: StreamTimes; bEnd: StreamTimes },
+  fps: number,
+  transition?: Transition,
 ): string[] {
-  const { pictureSec, soundSec } = folded;
+  const frame = (sec: number): number => Math.round(sec * fps);
+  const sample = (sec: number): number => Math.round(sec * SAMPLE_RATE);
+  // A picture that starts late (FFmpeg 7 keeps a source's late video start in
+  // the segment) holds its first frame from zero first, so that frames count
+  // time; the same goes for the sound, whose late start or gap becomes silence.
+  // aresample closes a gap under 0.1 s by default, which would put the sound
+  // after it early, so it fills anything over a millisecond.
+  const picture = (input: number, frames: number): string =>
+    `[${input}:v]fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
+  const sound = (input: number, samples: number): string =>
+    `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
+  const { aEnd, bStart, bEnd } = span;
+  const start = frame(bStart.pictureSec);
+  const end = frame(bEnd.pictureSec);
+  let aFrames = frame(aEnd.pictureSec);
+  let bFrames = end - start;
+  // At least a sample, so a first clip shorter than half a sample still joins.
+  const aSamples = Math.max(1, sample(aEnd.soundSec));
+  const bSamples = Math.max(1, sample(bEnd.soundSec) - sample(bStart.soundSec));
+  const soundCut = '[a0][a1]concat=n=2:v=0:a=1[a]';
+  let graph: string[];
+  if (transition) {
+    // The blend starts on a frame, and each side keeps enough picture to last
+    // through it (the blend drops the rest of `a`); what it adds past the
+    // timeline end comes off again. The sound overlaps by exactly the samples
+    // the two sides share, if any.
+    const blendFrames = Math.ceil(transition.durationSec * fps);
+    aFrames = Math.max(aFrames, start + blendFrames);
+    bFrames = Math.max(bFrames, blendFrames);
+    const overlap = aSamples - sample(bStart.soundSec);
+    graph = [
+      picture(0, aFrames),
+      sound(0, aSamples),
+      picture(1, bFrames),
+      sound(1, bSamples),
+      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps},trim=end_frame=${Math.max(1, end)}[v]`,
+      overlap > 0 ? `[a0][a1]acrossfade=ns=${overlap}[a]` : soundCut,
+    ];
+  } else {
+    // A side shorter than half a frame gets no frame of its own; its sound
+    // still joins. When neither side has a frame, one stays, so there is a
+    // picture, and the next join's count from the timeline start corrects it.
+    const hasA = aFrames > 0 || bFrames < 1;
+    const hasB = bFrames > 0;
+    const pictures = hasA && hasB ? '[v0][v1]concat=n=2:v=1:a=0,' : hasA ? '[v0]' : '[v1]';
+    // Frame-numbered timestamps, so a one-frame side can't leave two frames on
+    // one time. Rounded, because at some fractional rates the time base is a
+    // hair over 1/fps and truncating puts a frame on the tick before. `fps`
+    // then gives each frame its length, without which FFmpeg 7 ends the file
+    // at the last frame's start and players drop that frame.
+    graph = [
+      ...(hasA ? [picture(0, Math.max(1, aFrames))] : []),
+      sound(0, aSamples),
+      ...(hasB ? [picture(1, bFrames)] : []),
+      sound(1, bSamples),
+      `${pictures}setpts=round(N/(${fps}*TB)),fps=${fps}[v]`,
+      soundCut,
+    ];
+  }
   return [
     '-y',
     '-i',
@@ -1038,9 +1089,7 @@ function buildSplitCutArgs(
     '-i',
     b,
     '-filter_complex',
-    `[0:v]tpad=stop_mode=clone:stop_duration=${pictureSec},trim=end=${pictureSec}[v0];` +
-      `[0:a]apad=whole_dur=${soundSec},atrim=end=${soundSec}[a0];` +
-      '[v0][1:v]concat=n=2:v=1:a=0[v];[a0][1:a]concat=n=2:v=0:a=1[a]',
+    graph.join(';'),
     '-map',
     '[v]',
     '-map',
@@ -1240,7 +1289,6 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
   assertAbutting(clips);
   assertSplitEdits(clips, transitionAfter, ctx.media, comp.fps);
   const pictures = pictureClips(clips);
-  const hasSplitEdits = clips.some((c, i) => isMoved(c, pictures[i] as Clip));
 
   const steps: FfmpegStep[] = [];
 
@@ -1304,6 +1352,13 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
       ? ctx.output
       : resolve(ctx.dir, `${FOLD_PREFIX}-${tagInfix(ctx.tag)}${i}.mp4`);
 
+    const aEnd = { pictureSec: accDur + (segments[i - 1]?.pictureTailSec ?? 0), soundSec: accDur };
+    // Where the segment ends on the timeline when it starts at `startSec`.
+    const ends = (startSec: number): StreamTimes => ({
+      pictureSec: startSec + seg.durationSec + seg.pictureTailSec,
+      soundSec: startSec + seg.durationSec,
+    });
+
     if (transition) {
       // A transition must fit inside BOTH sides: the accumulated A (offset ≥ 0)
       // and the next segment B. An over-long xfade/acrossfade otherwise produces
@@ -1319,31 +1374,32 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
             `Shorten the transition or lengthen the clips.`,
         );
       }
-      const offset = accDur - transition.durationSec; // > 0 by the guard above
+      const startSec = accDur - transition.durationSec; // > 0 by the guard above
+      const bStart = { pictureSec: startSec, soundSec: startSec };
       steps.push({
         label: `fold:xfade:${i}`,
-        args: buildTransitionArgs({
-          inputA: accPath,
-          inputB: seg.output,
-          output: out,
-          kind: transition.kind,
-          durationSec: transition.durationSec,
-          offsetSec: offset,
-          hasAudio: true,
-        }),
+        args: buildFoldArgs(
+          accPath,
+          seg.output,
+          out,
+          { aEnd, bStart, bEnd: ends(startSec) },
+          comp.fps,
+          transition,
+        ),
         output: out,
         textFiles: [],
       });
-      accDur = accDur + seg.durationSec - transition.durationSec;
+      accDur = startSec + seg.durationSec;
     } else {
       steps.push({
         label: `fold:cut:${i}`,
-        args: hasSplitEdits
-          ? buildSplitCutArgs(accPath, seg.output, out, {
-              pictureSec: accDur + (segments[i - 1]?.pictureTailSec ?? 0),
-              soundSec: accDur,
-            })
-          : buildHardCutArgs(accPath, seg.output, out),
+        args: buildFoldArgs(
+          accPath,
+          seg.output,
+          out,
+          { aEnd, bStart: aEnd, bEnd: ends(accDur) },
+          comp.fps,
+        ),
         output: out,
         textFiles: [],
       });

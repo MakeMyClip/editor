@@ -270,7 +270,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .max(12)
       .optional()
       .describe(
-        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}, or the style's); 1 shows one word at a time. A pause or a sentence end also starts a new caption.`,
+        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}, or the style's); 1 shows one word at a time. A pause or a sentence end also starts a new caption. Words that start within a frame of each other share one.`,
       ),
     track: z
       .string()
@@ -457,7 +457,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .max(12)
       .optional()
       .describe(
-        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}); 1 shows one word at a time.`,
+        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}); 1 shows one word at a time. Words that start within a frame of each other share one.`,
       ),
     targetLufs: TargetLufsSchema.nullable()
       .optional()

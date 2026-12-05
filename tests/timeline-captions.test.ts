@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fontFileFor, type GlyphWidths } from '../src/ffmpeg/font.js';
 import {
   CaptionError,
+  captionFrameMs,
   captionLook,
   captionWidthBudget,
   defaultCaptionStyle,
@@ -18,13 +19,19 @@ import {
   textWidthEm,
 } from '../src/timeline/captions.js';
 import { checkExportable } from '../src/timeline/compile.js';
-import { type Composition, emptyComposition, findClip } from '../src/timeline/composition.js';
+import {
+  type Composition,
+  type Effect,
+  emptyComposition,
+  findClip,
+} from '../src/timeline/composition.js';
 import {
   applyVerbs,
   readComposition,
   undoLastDocOp,
   writeComposition,
 } from '../src/timeline/document-store.js';
+import { buildLayout } from '../src/timeline/interchange-layout.js';
 import { applyOps, colorClip, mediaClip, videoTrack } from '../src/timeline/ops.js';
 import { hardCuts } from '../src/timeline/review.js';
 import type { MediaId } from '../src/timeline/schema.js';
@@ -112,17 +119,79 @@ describe('groupCaptions', () => {
     expect(textWidthEm('CAB CAB')).toBeLessThan(room);
     expect(groupCaptions(words, 10, 7, room).map((c) => c.text)).toEqual(['cab cab cab']);
     const upper = (text: string): string => text.toUpperCase();
-    expect(groupCaptions(words, 10, 7, room, () => undefined, upper).map((c) => c.text)).toEqual([
-      'cab cab',
-      'cab',
-    ]);
+    expect(groupCaptions(words, 10, 7, room, () => undefined, 1, upper).map((c) => c.text)).toEqual(
+      ['cab cab', 'cab'],
+    );
   });
 
   it('gives a zero-length word a short caption instead of dropping it', () => {
     const cues = groupCaptions([{ index: 0, text: 'hm', startSec: 1, endSec: 1 }], 5, 7);
     expect(cues).toEqual([{ text: 'hm', startSec: 1, endSec: 1.4 }]);
   });
+
+  it('keeps words that start together in one caption, even one word at a time', () => {
+    // A break between them would leave the first caption no time on screen.
+    const together = [word(0, 'over', 1, 1.3), word(1, 'lap', 1, 1.6), word(2, 'next', 2, 2.3)];
+    expect(groupCaptions(together, 5, 1).map((c) => c.text)).toEqual(['over lap', 'next']);
+    // The same after a sentence end.
+    const sentence = [word(0, 'Done.', 1, 1.3), word(1, 'Next', 1, 1.6)];
+    expect(groupCaptions(sentence, 5, 7)).toEqual([{ text: 'Done. Next', startSec: 1, endSec: 2 }]);
+    // Starts 1.1 ms apart that round to the same millisecond: no
+    // zero-length caption either.
+    const rounded = groupCaptions([word(0, 'a', 1.0006, 1.3), word(1, 'b', 1.0017, 1.6)], 5, 1);
+    expect(rounded).toEqual([{ text: 'a b', startSec: 1.001, endSec: 2 }]);
+    // A millisecond apart is time on screen, so the words split.
+    const apart = groupCaptions([word(0, 'a', 1, 1.3), word(1, 'b', 1.001, 1.6)], 5, 1);
+    expect(apart.map((c) => c.text)).toEqual(['a', 'b']);
+  });
+
+  it('gives each caption at least a frame at the given rate', () => {
+    const textsAt = (words: ClipWord[], maxWords: number, fps: number): string[] =>
+      groupCaptions(
+        words,
+        5,
+        maxWords,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        captionFrameMs(fps),
+      ).map((c) => c.text);
+    // 10 ms apart is under a frame at 30 fps: the words share a caption, past maxWords.
+    const close = [word(0, 'Done.', 0, 0.3), word(1, 'And', 0, 0.4), word(2, 'then', 0.01, 0.5)];
+    expect(textsAt(close, 2, 30)).toEqual(['Done. And then']);
+    // A frame at 29.97 fps is 33.4 ms.
+    const gap = (sec: number): ClipWord[] => [word(0, 'a', 1, 1.3), word(1, 'b', 1 + sec, 1.6)];
+    expect(textsAt(gap(0.034), 1, 29.97)).toEqual(['a', 'b']);
+    expect(textsAt(gap(0.033), 1, 29.97)).toEqual(['a b']);
+    // A caption whose word starts in the clip's last frame starts a frame early.
+    const end = [word(0, 'Done.', 0, 0.3), word(1, 'And', 0, 0.4), word(2, 'then', 0.503, 0.51)];
+    expect(
+      groupCaptions(end, 0.51, 2, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
+    ).toEqual([
+      { text: 'Done. And', startSec: 0, endSec: 0.476 },
+      { text: 'then', startSec: 0.476, endSec: 0.51 },
+    ]);
+    const last = [word(0, 'a', 1, 1.3), word(1, 'b', 4.98, 5)];
+    expect(
+      groupCaptions(last, 5, 1, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
+    ).toEqual([
+      { text: 'a', startSec: 1, endSec: 1.7 },
+      { text: 'b', startSec: 4.966, endSec: 5 },
+    ]);
+  });
 });
+
+describe('captionFrameMs', () => {
+  it('is a frame in whole milliseconds, of playback over a clip with a speed', () => {
+    expect([24, 25, 29.97, 30, 60].map((fps) => captionFrameMs(fps))).toEqual([42, 40, 34, 34, 17]);
+    // Export rounds a sped-up or slowed caption's times to the millisecond.
+    expect(captionFrameMs(30, 2)).toBe(70);
+    expect(captionFrameMs(30, 0.5)).toBe(18);
+  });
+});
+
+function word(index: number, text: string, startSec: number, endSec: number): ClipWord {
+  return { index, text, startSec, endSec };
+}
 
 describe('joinWords', () => {
   it('spaces Latin and Cyrillic words, glues Chinese and Japanese, and closes punctuation', () => {
@@ -224,6 +293,124 @@ describe('planCaptions', () => {
     });
     // Caption joins aren't cuts.
     expect(hardCuts(doc).map((c) => c.trackId)).toEqual(['v0']);
+  });
+
+  it('keeps both words a cut lands inside, though they now start together', async () => {
+    // whisper.cpp overlaps "over" and "lap", and the clip starts at 2 s, inside both.
+    const overlapping: Transcript = {
+      ...transcriptOf(M, []),
+      words: [
+        { text: 'over', startSec: 1.9, endSec: 2.3 },
+        { text: 'lap', startSec: 1.95, endSec: 2.5 },
+        { text: 'next', startSec: 3, endSec: 3.3 },
+      ],
+    };
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 2, sourceOutSec: 6, startSec: 0 }),
+      },
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { maxWords: 1 },
+      lookup(new Map([[M, overlapping]])),
+      counter(),
+    );
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    expect(captions.map((c) => (c.kind === 'text' ? [c.text, c.startSec] : []))).toEqual([
+      ['over lap', 0],
+      ['next', 1],
+    ]);
+  });
+
+  it('plans captions an XML export can lay out, a frame or more each', async () => {
+    const close: Transcript = {
+      ...transcriptOf(M, []),
+      words: [
+        { text: 'Done.', startSec: 0, endSec: 0.3 },
+        { text: 'And', startSec: 0, endSec: 0.4 },
+        { text: 'then', startSec: 0.01, endSec: 0.5 },
+        { text: 'more', startSec: 1, endSec: 1.3 },
+      ],
+    };
+    const media = new Map([
+      [
+        M,
+        {
+          path: '/footage/take.mov',
+          durationSec: 10,
+          video: { codec: 'h264', width: 1920, height: 1080, fps: 30 },
+          audio: null,
+        },
+      ],
+    ]);
+    for (const fps of [30, 29.97]) {
+      currentDoc = applyOps(emptyComposition({ fps }), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 5, startSec: 0 }),
+        },
+      ]);
+      const plan = await planCaptions(
+        currentDoc,
+        { maxWords: 2 },
+        lookup(new Map([[M, close]])),
+        counter(),
+      );
+      const captioned = applyOps(currentDoc, plan.ops);
+      expect(captioned.tracks[1]?.clips.map((c) => (c.kind === 'text' ? c.text : ''))).toEqual([
+        'Done. And then',
+        'more',
+      ]);
+      expect(() => buildLayout(captioned, media)).not.toThrow();
+    }
+  });
+
+  it('gives captions over a sped-up clip a frame of its playback', async () => {
+    const quick: Transcript = {
+      ...transcriptOf(M, []),
+      words: [
+        { text: 'one', startSec: 1, endSec: 1.02 },
+        { text: 'two', startSec: 1.02, endSec: 1.06 },
+        { text: 'three', startSec: 1.06, endSec: 1.3 },
+      ],
+    };
+    const texts = async (effects: Effect[]): Promise<string[]> => {
+      currentDoc = applyOps(emptyComposition(), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({
+            id: 'a',
+            mediaId: M,
+            sourceInSec: 0,
+            sourceOutSec: 4,
+            startSec: 0,
+            effects,
+          }),
+        },
+      ]);
+      const plan = await planCaptions(
+        currentDoc,
+        { maxWords: 1 },
+        lookup(new Map([[M, quick]])),
+        counter(),
+      );
+      return (applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? []).map((c) =>
+        c.kind === 'text' ? c.text : '',
+      );
+    };
+    // 20 ms is under a frame at 30 fps, and 60 ms over one; at 0.5x the 20 ms
+    // play in 40, and at 2x the 60 ms in 30.
+    expect(await texts([])).toEqual(['one two', 'three']);
+    expect(await texts([{ type: 'speed', factor: 0.5 }])).toEqual(['one', 'two', 'three']);
+    expect(await texts([{ type: 'speed', factor: 2 }])).toEqual(['one two three']);
   });
 
   it('replaces the whole caption track, or only the captions over one clip', async () => {
@@ -745,9 +932,9 @@ describe('glyphWidthsFor', () => {
     expect(widths?.(0x4f)).toBeCloseTo(0.64, 6);
   });
 
-  it('falls back to the estimate when no font has the glyphs', () => {
+  it('says when no font has the glyphs, so planning can break the line first', () => {
     // U+10FFFE is unassigned: no font on any system has a glyph for it.
-    expect(glyphWidthsFor('\u{10FFFE}')).toBeUndefined();
+    expect(glyphWidthsFor('\u{10FFFE}')).toBeNull();
   });
 });
 
@@ -800,5 +987,105 @@ describe('captions in a transcript that mixes scripts', () => {
       const room = 1080 - 2 * (style.margin?.x ?? 0);
       expect(textWidthEm(text, drawnWidths(text)) * style.fontSize).toBeLessThanOrEqual(room);
     }
+  });
+});
+
+describe('captions no single font can draw', () => {
+  let dir: string;
+  let saved: string | undefined;
+  /** A private-use character only the fallback font has: no system font maps it. */
+  const ONLY_FALLBACK = '\u{100000}';
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-caption-coverage-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    process.env.MAKEMYCLIP_FALLBACK_FONT = join(dir, 'private-use.ttf');
+    await writeFile(process.env.MAKEMYCLIP_FALLBACK_FONT, metricFont([[0x100000, 0x100000, 1]]));
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('start a new caption where no font could draw the longer line', () => {
+    // A font for Latin and 😀, another for Cyrillic, none for both.
+    const fontFor = (text: string): null | undefined =>
+      /😀/u.test(text) && /\p{Script=Cyrillic}/u.test(text) ? null : undefined;
+    const words = spoken('hello 😀 Москва дом');
+    expect(
+      groupCaptions(words, 10, 7, Number.POSITIVE_INFINITY, fontFor).map((c) => c.text),
+    ).toEqual(['hello 😀', 'Москва дом']);
+    // A line no font draws even alone isn't split further: export refuses it either way.
+    const none = (text: string): null | undefined => (/😀/u.test(text) ? null : undefined);
+    expect(groupCaptions(words, 10, 7, Number.POSITIVE_INFINITY, none).map((c) => c.text)).toEqual([
+      'hello',
+      '😀 Москва дом',
+    ]);
+  });
+
+  it('start a frame later when the words start within one', () => {
+    const fontFor = (text: string): null | undefined =>
+      /😀/u.test(text) && /\p{Script=Cyrillic}/u.test(text) ? null : undefined;
+    const words = [word(0, '😀', 1, 1.3), word(1, 'дом', 1, 1.6), word(2, '😀', 1.01, 1.5)];
+    expect(
+      groupCaptions(words, 5, 7, Number.POSITIVE_INFINITY, fontFor, captionFrameMs(30)),
+    ).toEqual([
+      { text: '😀', startSec: 1, endSec: 1.034 },
+      { text: 'дом', startSec: 1.034, endSec: 1.068 },
+      { text: '😀', startSec: 1.068, endSec: 1.9 },
+    ]);
+    // Too near the clip's end for a frame each, the break falls at the word,
+    // since no font could draw the two together.
+    const late = [word(0, '😀', 4.933, 4.96), word(1, 'дом', 4.96, 5)];
+    expect(
+      groupCaptions(late, 5, 1, Number.POSITIVE_INFINITY, fontFor, captionFrameMs(30)),
+    ).toEqual([
+      { text: '😀', startSec: 4.933, endSec: 4.96 },
+      { text: 'дом', startSec: 4.96, endSec: 5 },
+    ]);
+    // A millisecond after the caption before, for words that start together
+    // or behind a caption a frame later.
+    const frame = captionFrameMs(30);
+    const together = [word(0, '😀', 4.99, 5), word(1, 'дом', 4.99, 5)];
+    expect(groupCaptions(together, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toEqual([
+      { text: '😀', startSec: 4.99, endSec: 4.991 },
+      { text: 'дом', startSec: 4.991, endSec: 5 },
+    ]);
+    const chain = [word(0, 'hi', 4, 4.01), word(1, '😀', 4.01, 4.034), word(2, 'дом', 4.034, 4.09)];
+    const scripts = (text: string): null | undefined =>
+      [/[a-z]/u, /😀/u, /\p{Script=Cyrillic}/u].filter((re) => re.test(text)).length > 1
+        ? null
+        : undefined;
+    expect(groupCaptions(chain, 4.09, 7, Number.POSITIVE_INFINITY, scripts, frame)).toEqual([
+      { text: 'hi', startSec: 4, endSec: 4.034 },
+      { text: '😀', startSec: 4.034, endSec: 4.035 },
+      { text: 'дом', startSec: 4.035, endSec: 4.09 },
+    ]);
+    // Within 2 ms of the clip's end, the words stay together, and export
+    // names the caption it has no font for.
+    const last = [word(0, '😀', 4.999, 5), word(1, 'дом', 4.999, 5)];
+    expect(groupCaptions(last, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toEqual([
+      { text: '😀 дом', startSec: 4.999, endSec: 5 },
+    ]);
+  });
+
+  it('are planned so export finds a font for every caption', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 10, startSec: 0 }),
+      },
+    ]);
+    const words = transcriptOf(M, spoken(`hello ${ONLY_FALLBACK} there`));
+    const plan = await planCaptions(currentDoc, {}, lookup(new Map([[M, words]])), counter());
+    const texts = (applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? []).flatMap((c) =>
+      c.kind === 'text' ? [c.text] : [],
+    );
+    expect(texts).toEqual(['hello', ONLY_FALLBACK, 'there']);
+    for (const text of texts) expect(() => fontFileFor(text, { always: true })).not.toThrow();
   });
 });
