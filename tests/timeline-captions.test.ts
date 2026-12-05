@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { GlyphWidths } from '../src/ffmpeg/font.js';
+import { fontFileFor, type GlyphWidths } from '../src/ffmpeg/font.js';
 import {
   CaptionError,
   captionWidthBudget,
@@ -35,6 +35,7 @@ import {
   TranscriptError,
 } from '../src/timeline/transcript.js';
 import { EditableVerbSchema, lowerVerb, type VerbContext } from '../src/timeline/verbs.js';
+import { drawnWidths, metricFont } from './font-fixtures.js';
 
 const M = 'm_aaaaaaaaaaaa' as MediaId;
 const N = 'm_bbbbbbbbbbbb' as MediaId;
@@ -497,7 +498,7 @@ describe('captions on a vertical canvas', () => {
     ]);
     // At 1.5 em per W, 7 fit (12.42 em) and the 8th would pass the budget.
     const wide: GlyphWidths = (cp) => (cp === 0x57 ? 1.5 : undefined);
-    expect(groupCaptions(words, 30, 20, budget, wide).map((c) => c.text)).toEqual([
+    expect(groupCaptions(words, 30, 20, budget, () => wide).map((c) => c.text)).toEqual([
       'W W W W W W W',
       'W W W W W W W',
       'W W W W W W',
@@ -592,5 +593,57 @@ describe('glyphWidthsFor', () => {
   it('falls back to the estimate when no font has the glyphs', () => {
     // U+10FFFE is unassigned: no font on any system has a glyph for it.
     expect(glyphWidthsFor('\u{10FFFE}')).toBeUndefined();
+  });
+});
+
+describe('captions in a transcript that mixes scripts', () => {
+  let dir: string;
+  let saved: string | undefined;
+  let wideLatin: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-caption-mixed-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    // Latin only, and wider than the estimate for every character: a line the
+    // estimate (or a CJK font's narrower Latin) lets through overflows in it.
+    wideLatin = join(dir, 'wide-latin.ttf');
+    await writeFile(wideLatin, metricFont([[0x20, 0x7e, 0.9]]));
+    process.env.MAKEMYCLIP_FALLBACK_FONT = wideLatin;
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('fit each line by the font export draws it with, so none leaves the safe area', async () => {
+    currentDoc = applyOps(emptyComposition({ width: 1080, height: 1920 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 30, startSec: 0 }),
+      },
+    ]);
+    const mixed = transcriptOf(M, [
+      ...spoken('these words make a caption that runs much longer than it should.'),
+      ...spoken('今日は 晴れ です。', 6),
+      ...spoken('and then more words follow after the japanese line here', 8),
+    ]);
+    const plan = await planCaptions(currentDoc, {}, lookup(new Map([[M, mixed]])), counter());
+    const captions = (applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? []).flatMap((c) =>
+      c.kind === 'text' ? [c] : [],
+    );
+    expect(captions.filter((c) => c.text.includes('晴れ')).map((c) => c.text)).toEqual([
+      '今日は晴れです。',
+    ]);
+    for (const { text, style } of captions) {
+      // The Latin lines are drawn in the wide font; the Japanese one in
+      // whatever font has its glyphs on this system.
+      if (/^[\x20-\x7e]+$/.test(text)) expect(fontFileFor(text, { always: true })).toBe(wideLatin);
+      const room = 1080 - 2 * (style.margin?.x ?? 0);
+      expect(textWidthEm(text, drawnWidths(text)) * style.fontSize).toBeLessThanOrEqual(room);
+    }
   });
 });
