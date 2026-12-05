@@ -321,8 +321,10 @@ function removeFades(
 /** Refuse a cut through a fade, which would end it early on one side and drop it on the other. */
 function assertOutsideFades(piece: MediaClip, sec: number): void {
   for (const e of piece.effects) {
-    const into = sec - piece.startSec;
-    const before = clipEndSec(piece) - sec;
+    // Fades last output seconds; a speed change scales the clip's timeline span to them.
+    const speed = speedFactor(piece.effects);
+    const into = (sec - piece.startSec) / speed;
+    const before = (clipEndSec(piece) - sec) / speed;
     if (
       (e.type === 'fadeIn' && into < e.durationSec) ||
       (e.type === 'fadeOut' && before < e.durationSec)
@@ -449,11 +451,25 @@ async function placeCut(
   const edges = run.flatMap((c) => [c.startSec, clipEndSec(c)]);
   const nearEdge = edges.find((edge) => Math.abs(edge - sec) <= EDGE_SNAP_SEC);
   if (nearEdge !== undefined) return nearEdge;
-  // A new cut goes on the canvas frame grid: export renders each clip as
-  // whole frames, so a cut between frames lengthens the picture by one.
-  const onFrame = (at: number): number => Math.round(at * comp.fps) / comp.fps;
   const piece = run.find((c) => c.startSec <= sec && sec < clipEndSec(c));
-  if (!piece || !levels) return onFrame(sec);
+  if (!piece) return sec;
+  // A new cut goes on the canvas frame grid, since export renders each clip as
+  // whole frames and a cut between frames lengthens the picture by one; but not
+  // past the clip's edges or across either end of a move on it, where the cut
+  // would frame another shot or split the move.
+  const motion = piece.transform?.motion;
+  const inMove = (at: number): boolean => {
+    const source = piece.sourceInSec + (at - piece.startSec);
+    return (
+      !!motion && source > motion.fromSec + ABUT_EPSILON && source < motion.toSec - ABUT_EPSILON
+    );
+  };
+  const onFrame = (at: number): number => {
+    const frame = Math.round(at * comp.fps) / comp.fps;
+    const inClip = frame > piece.startSec && frame < clipEndSec(piece);
+    return inClip && inMove(frame) === inMove(at) ? frame : at;
+  };
+  if (!levels) return onFrame(sec);
   const sourceSec = piece.sourceInSec + (sec - piece.startSec);
   let measured: Awaited<ReturnType<SpeechLevelsLookup>>;
   try {

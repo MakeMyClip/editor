@@ -1146,10 +1146,10 @@ export function buildFrameAtPlan(
       undefined,
       // A moving zoom is framed as it stands on the source frame export shows
       // at `firstFrame`: the chain locks the source to the canvas rate before
-      // the speed change, whose `fps` keeps, for each output frame, the last
-      // source frame whose retimed timestamp rounds to it.
+      // the speed change, whose `setpts` truncates each frame's retimed
+      // timestamp to a whole frame and whose `fps` keeps the last frame on it.
       clip.sourceInSec +
-        (Math.ceil((Math.round(firstFrame * comp.fps) + 0.5) * speedFactor(clip.effects) - 1e-9) -
+        (Math.ceil((Math.round(firstFrame * comp.fps) + 1) * speedFactor(clip.effects) - 1e-9) -
           1) /
           comp.fps,
     );

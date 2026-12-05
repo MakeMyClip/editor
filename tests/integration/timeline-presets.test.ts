@@ -97,7 +97,7 @@ describe.skipIf(!IS_CI)('push-in preset against real FFmpeg', () => {
     // must frame the zoom on the source frame export shows. Half a frame off
     // moves the marker about 10 px here.
     const fast = await planPreset(doc, { preset: 'push-in', fromSec: 1, toSec: 1.5, scale: 2 });
-    for (const factor of [0.5, 1.5]) {
+    for (const factor of [0.5, 1.5, 2]) {
       const retimed = applyOps(applyOps(doc, fast.ops), [
         { op: 'addEffect', clipId: 'c1', effect: { type: 'speed', factor } },
       ]);
@@ -105,7 +105,7 @@ describe.skipIf(!IS_CI)('push-in preset against real FFmpeg', () => {
       await runPlan(compileTimeline(retimed, { media, dir: workspace, output: out }));
       // Output frames inside the move; the timeline second is the frame's
       // output second times the speed.
-      const frames = factor < 1 ? [67, 75, 83] : [23, 25, 27];
+      const frames = { 0.5: [67, 75, 83], 1.5: [23, 25, 27], 2: [17, 19, 21] }[factor] ?? [];
       for (const n of frames) {
         const frame = join(workspace, `fast-${factor}x-export-${n}.png`);
         await runFfmpeg(buildPreviewFrameArgs({ input: out, output: frame, atSec: n / 30 }));

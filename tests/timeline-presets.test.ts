@@ -119,6 +119,27 @@ describe('planPreset — punch-in', () => {
     expect(splits.map((sec) => sec * 30)).toEqual([89, 180]);
   });
 
+  it('keeps a cut off the frame grid rather than past the start of its shot', async () => {
+    // At 2 fps the frame nearest 1.24 s is 1 s, inside the shot before.
+    const comp = timeline(
+      [
+        { id: 'a', mediaId: B, sourceOutSec: 1.003, startSec: 0 },
+        { id: 'b', mediaId: A, sourceOutSec: 8, startSec: 1.003 },
+      ],
+      { fps: 2 },
+    );
+    const plan = await planPreset(
+      comp,
+      { preset: 'punch-in', fromSec: 1.24, toSec: 5 },
+      undefined,
+      ids(),
+    );
+    expect(plan.ops.filter((op) => op.op === 'splitClip')).toEqual([
+      { op: 'splitClip', clipId: 'b', atSec: 1.24, newClipId: 'new1' },
+      { op: 'splitClip', clipId: 'new1', atSec: 5, newClipId: 'new2' },
+    ]);
+  });
+
   it('cuts at the time given, with a warning, where no pause is in reach', async () => {
     const plan = await planPreset(
       oneShot(),
@@ -358,6 +379,24 @@ describe('planPreset — one after another', () => {
     ]);
   });
 
+  it('starts a push-in at the off-frame end of an earlier pull-back', async () => {
+    const comp = oneShot({ fit: 'cover' });
+    const pull = await planPreset(
+      comp,
+      { preset: 'pull-back', fromSec: 0, toSec: 3.01 },
+      undefined,
+      ids(),
+    );
+    const pulled = applyOps(comp, pull.ops);
+    const push = await planPreset(
+      pulled,
+      { preset: 'push-in', fromSec: 3.01, toSec: 7 },
+      undefined,
+      ids(),
+    );
+    expect(push.cuts).toEqual([3.01, 7]);
+  });
+
   it('starts a push-in right where an earlier pull-back on the clip ends', async () => {
     const comp = oneShot({ fit: 'cover' });
     const pull = await planPreset(
@@ -485,6 +524,27 @@ describe('planPreset — refusals', () => {
       faded,
       { preset: 'punch-in', fromSec: 4, toSec: 9.5 },
       /inside the 1 s fade at the end of clip/,
+    );
+  });
+
+  it('measures a fade on a retimed clip in output seconds', async () => {
+    // At 2x, timeline second 3 of the clip is 1.5 s into its 2 s fade-in.
+    const fast = timeline([
+      {
+        id: 'a',
+        mediaId: A,
+        sourceOutSec: 10,
+        startSec: 0,
+        effects: [
+          { type: 'speed', factor: 2 },
+          { type: 'fadeIn', durationSec: 2 },
+        ],
+      },
+    ]);
+    await refuses(
+      fast,
+      { preset: 'punch-in', fromSec: 3, toSec: 6 },
+      /inside the 2 s fade at the start/,
     );
   });
 
