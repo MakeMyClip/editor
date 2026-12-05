@@ -283,15 +283,6 @@ export async function planShort(
     const built = applyOps(target, ops);
     const style = defaultCaptionStyle(built);
     const maxWidth = captionWidthBudget(built, style);
-    const widths = glyphWidthsFor(
-      placed
-        .flatMap(({ piece }) =>
-          piece.asked.flatMap((r) =>
-            piece.transcript.words.slice(r.fromIndex, r.toIndex + 1).map((w) => w.text),
-          ),
-        )
-        .join(' '),
-    );
     const cues = placed.flatMap(({ piece, clip }) => {
       const words = piece.asked.flatMap((r) =>
         wordsInside(piece.transcript.words.slice(r.fromIndex, r.toIndex + 1), r.start, r.end),
@@ -301,7 +292,7 @@ export async function planShort(
         clipEndSec(clip),
         request.maxWords ?? DEFAULT_CAPTION_WORDS,
         maxWidth,
-        widths,
+        glyphWidthsFor,
       );
     });
     if (cues.length > 0) {
@@ -315,7 +306,7 @@ export async function planShort(
             text: cue.text,
             startSec: cue.startSec,
             durationSec: roundMs(cue.endSec - cue.startSec),
-            style: fitCaptionStyle(cue.text, style, built, widths),
+            style: fitCaptionStyle(cue.text, style, built, glyphWidthsFor(cue.text)),
           }),
         });
       }

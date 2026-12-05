@@ -116,13 +116,14 @@ export async function planCaptions(
 
   const style = { ...defaultCaptionStyle(comp), ...request.style };
   const maxWidth = captionWidthBudget(comp, style);
-  const widths = glyphWidthsFor(
-    sources
-      .flatMap(({ clip, transcript }) => clipWords(transcript, clip).map((w) => w.text))
-      .join(' '),
-  );
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
-    groupCaptions(clipWords(transcript, clip), clipEndSec(clip), maxWords, maxWidth, widths).map(
+    groupCaptions(
+      clipWords(transcript, clip),
+      clipEndSec(clip),
+      maxWords,
+      maxWidth,
+      glyphWidthsFor,
+    ).map(
       (cue): CompositionOp => ({
         op: 'addClip',
         trackId,
@@ -131,7 +132,7 @@ export async function planCaptions(
           text: cue.text,
           startSec: cue.startSec,
           durationSec: roundMs(cue.endSec - cue.startSec),
-          style: fitCaptionStyle(cue.text, style, comp, widths),
+          style: fitCaptionStyle(cue.text, style, comp, glyphWidthsFor(cue.text)),
         }),
       }),
     ),
@@ -278,14 +279,16 @@ export function fitCaptionStyle(
  * Group a clip's words (timeline times) into captions: a new one starts after
  * `maxWords` words, past 32 characters or `maxWidthEm` em of estimated width,
  * after a pause, or after a sentence ends. Each stays up a moment after its
- * last word, but never into the next one or past `endSec`.
+ * last word, but never into the next one or past `endSec`. `widthsFor` gives
+ * the widths of the font a line is drawn with; it is asked for each candidate
+ * line, since export picks the font per caption by its text.
  */
 export function groupCaptions(
   words: ClipWord[],
   endSec: number,
   maxWords: number,
   maxWidthEm: number = Number.POSITIVE_INFINITY,
-  widths?: GlyphWidths,
+  widthsFor: (text: string) => GlyphWidths | undefined = () => undefined,
 ): CaptionCue[] {
   const groups: ClipWord[][] = [];
   let current: ClipWord[] = [];
@@ -296,7 +299,7 @@ export function groupCaptions(
       (current.length >= maxWords ||
         word.startSec - prev.endSec > PAUSE_SEC ||
         endsSentence(prev.text) ||
-        tooWide(joinWords([...current, word].map((w) => w.text)), maxWidthEm, widths))
+        tooWide(joinWords([...current, word].map((w) => w.text)), maxWidthEm, widthsFor))
     ) {
       groups.push(current);
       current = [];
@@ -359,8 +362,12 @@ function displayWidth(text: string): number {
   return width;
 }
 
-function tooWide(text: string, maxWidthEm: number, widths?: GlyphWidths): boolean {
-  return displayWidth(text) > MAX_CAPTION_WIDTH || textWidthEm(text, widths) > maxWidthEm;
+function tooWide(
+  text: string,
+  maxWidthEm: number,
+  widthsFor: (text: string) => GlyphWidths | undefined,
+): boolean {
+  return displayWidth(text) > MAX_CAPTION_WIDTH || textWidthEm(text, widthsFor(text)) > maxWidthEm;
 }
 
 const WIDEST = /[WMmw@%#&ÆŒæœ]/u;
@@ -399,12 +406,12 @@ export function textWidthEm(text: string, widths?: GlyphWidths): number {
 }
 
 /**
- * The advance widths of the font `text` is drawn with, or undefined when no
- * font file is available: fitting then uses the per-class estimate. Resolved
- * once for a whole transcript — the first font covering every glyph — so the
- * cues are fitted by the font they are drawn with in the common case. A
- * missing font is a planning fallback, not an error: the export still
- * reports it.
+ * The advance widths of the font a caption line is drawn with, or undefined
+ * when no font file is available: fitting then uses the per-class estimate.
+ * Resolved for the line's own text, the way export picks a caption's font
+ * (the first font covering every glyph), so in a transcript that mixes
+ * scripts each line is fitted by its own font. A missing font is a planning
+ * fallback, not an error: the export still reports it.
  */
 export function glyphWidthsFor(text: string): GlyphWidths | undefined {
   try {
