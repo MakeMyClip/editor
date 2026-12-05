@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readlinkSync, statSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { envSetting } from './system-binary.js';
 
 const WORKSPACE_ENV = 'MAKEMYCLIP_WORKSPACE';
@@ -48,46 +48,112 @@ export class WorkspaceBoundaryError extends Error {
 }
 
 const MAX_SYMLINK_HOPS = 40;
+const SEPARATORS = sep === '\\' ? /[\\/]/ : /\//;
+// `\\?\UNC\server\share\` is one root, as `\\server\share\` is, but `parse` stops at
+// `\\?\UNC\`, which the filesystem can't look into.
+const EXTENDED_UNC_ROOT = /^[\\/]{2}[?.][\\/]UNC[\\/][^\\/]+[\\/][^\\/]+(?:[\\/]|$)/i;
+
+function rootOf(path: string): string {
+  return (sep === '\\' && EXTENDED_UNC_ROOT.exec(path)?.[0]) || parse(path).root;
+}
+
+/** `path`'s components after its root, without empty or `.` ones; `..` is kept. */
+function componentsOf(path: string): string[] {
+  return path
+    .slice(rootOf(path).length)
+    .split(SEPARATORS)
+    .filter((part) => part !== '' && part !== '.');
+}
 
 /**
- * Canonicalize `p` for the workspace containment check: resolve symlinks on the
- * existing prefix so the comparison runs on REAL targets, while tolerating a
- * not-yet-created trailing path (a tool may be about to create it). Symlinks are
- * followed explicitly — including a DANGLING one, whose (possibly out-of-tree)
- * target is resolved so it can't be mistaken for an in-workspace leaf. Only a
- * genuine `ENOENT` is treated as a missing tail; any other error (`EACCES`,
- * `ELOOP`, a symlink cycle) throws so the caller can fail closed rather than
- * decide containment on a path it could not fully resolve.
+ * Canonicalize `p` for the workspace containment check the way the filesystem
+ * resolves it: one component at a time from the root, following every symlink
+ * and taking a `..` from the real folder reached so far. (`path.resolve` on a
+ * link target would collapse `sub/..` before `sub` is followed, and so check a
+ * different path from the one that opens.) A DANGLING symlink is followed too,
+ * so an out-of-tree target can't pass as an in-workspace leaf, and a
+ * not-yet-created tail is kept as given (a tool may be about to create it).
+ * Only a genuine `ENOENT` counts as a missing tail; any other error (`EACCES`,
+ * `ELOOP`, too many hops) throws so the caller can fail closed rather than
+ * decide containment on a path it could not fully resolve. So does a path the
+ * filesystem can't open either: one that goes on past a file, or a `..` after a
+ * missing folder.
  */
 function canonicalizeForCheck(p: string): string {
-  let current = resolve(p);
-  const tail: string[] = [];
+  const absolute = resolve(p);
+  // The walk reads each link itself, so first let the filesystem traverse (and
+  // follow) the whole path: an error only that raises (`ELOOP` on a
+  // `nosymfollow` mount, say) still fails closed.
+  try {
+    statSync(absolute);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  let root = rootOf(absolute);
+  // The real folders walked so far below `root`; a `..` at the root stays there.
+  let walked: string[] = [];
+  // The components still to walk, the next one last.
+  const pending = componentsOf(absolute).reverse();
   let hops = 0;
-  for (;;) {
+  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    const real = join(root, ...walked);
+    if (name === '..') {
+      // Stepping back out of a folder still needs search permission on it.
+      accessSync(real, constants.X_OK);
+      walked.pop();
+      continue;
+    }
+    const next = join(real, name);
     let stats: ReturnType<typeof lstatSync>;
     try {
-      stats = lstatSync(current);
+      stats = lstatSync(next);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-      const parent = dirname(current);
-      if (parent === current) return resolve(p);
-      tail.unshift(basename(current));
-      current = parent;
-      continue;
+      if (pending.includes('..')) {
+        throw new Error(`"${p}" steps back out of a folder that does not exist.`);
+      }
+      return join(next, ...pending.reverse());
     }
     if (stats.isSymbolicLink()) {
       if (++hops > MAX_SYMLINK_HOPS) {
         throw new Error(`Too many symlink hops resolving "${p}".`);
       }
-      // Follow one hop toward the target (keeping the not-yet-resolved tail) so a
-      // dangling or outward link is canonicalized to its real destination.
-      current = resolve(dirname(current), readlinkSync(current));
+      const bytes = readlinkSync(next, { encoding: 'buffer' });
+      const target = bytes.toString('utf8');
+      // A target that isn't UTF-8 would be checked under a lossy name, not the
+      // one the filesystem follows.
+      if (!Buffer.from(target, 'utf8').equals(bytes)) {
+        throw new Error(`"${next}" links to a target that isn't valid UTF-8.`);
+      }
+      const parts = componentsOf(target);
+      // Windows may collapse `sub\..` in a link target before it follows `sub`,
+      // where POSIX follows `sub` first. Either way a leading `..` steps out of
+      // the link's own folder, so only a `..` after a name is refused there.
+      if (
+        sep === '\\' &&
+        parts.some((part, i) => part === '..' && i > 0 && parts[i - 1] !== '..')
+      ) {
+        throw new Error(
+          `"${next}" links to "${target}", whose \`..\` Windows may resolve differently.`,
+        );
+      }
+      if (isAbsolute(target)) {
+        const targetRoot = rootOf(target);
+        // A lone separator: on Windows a `\folder` target stays on the volume the
+        // link is on, the one being walked.
+        if (targetRoot.length > 1) root = targetRoot;
+        walked = [];
+      }
+      pending.push(...parts.reverse());
       continue;
     }
-    // A real, non-symlink entry: realpath collapses any symlinks in ITS prefix.
-    const real = realpathSync(current);
-    return tail.length > 0 ? resolve(real, ...tail) : real;
+    if (!stats.isDirectory() && pending.length > 0) {
+      // The filesystem can't go on past a file, `..` included (ENOTDIR).
+      throw new Error(`"${p}" goes on past "${next}", which isn't a folder.`);
+    }
+    walked.push(name);
   }
+  return join(root, ...walked);
 }
 
 /**
@@ -99,9 +165,10 @@ function canonicalizeForCheck(p: string): string {
  *
  * Containment is checked on the REAL (symlink-collapsed) paths, so an in-workspace
  * symlink — existing-target OR dangling — cannot smuggle a read outside the tree:
- * each side is canonicalized via `canonicalizeForCheck` before comparing (a
- * symlinked workspace root, e.g. macOS `/var` -> `/private/var`, is collapsed too
- * so legit paths aren't falsely rejected). If a path can't be fully canonicalized
+ * each side is canonicalized via `canonicalizeForCheck` before comparing, which
+ * takes a `..` in a link target only after following the folders before it, as
+ * the filesystem does (a symlinked workspace root, e.g. macOS `/var` ->
+ * `/private/var`, is collapsed too so legit paths aren't falsely rejected). If a path can't be fully canonicalized
  * (permission error, symlink loop) it fails closed. The lexical resolved path is
  * returned, so an in-workspace symlink to an in-workspace target still works.
  *

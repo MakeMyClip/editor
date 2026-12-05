@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -83,6 +83,18 @@ describe.each(['/api/output', '/api/duration', '/api/preview'])('GET %s/:opId', 
     const res = await fetch(`${server.url}${route}/${id}`);
     expect(res.status).toBe(403);
     expect(await errorText(res)).toContain('outside the workspace');
+  });
+
+  it('refuses a recorded output whose link target climbs out through a linked folder', async () => {
+    await mkdir(join(outside, 'nest'));
+    await symlink(join(outside, 'nest'), join(workspace, 'sub'));
+    // A raw target: the filesystem takes `..` after following `sub`, out to private.mp4.
+    await symlink('sub/../private.mp4', join(workspace, 'out.mp4'));
+    const path = join(workspace, 'out.mp4');
+    const { id } = await appendOp({ tool: 'trim', args: {}, result: { path } });
+    const res = await fetch(`${server.url}${route}/${id}`);
+    expect(res.status).toBe(403);
+    expect(await errorText(res)).not.toContain(SECRET);
   });
 
   it('refuses a missing outside file the same way, so it reveals nothing', async () => {
