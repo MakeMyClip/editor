@@ -130,7 +130,10 @@ describe('GET /api/output/:opId refusals for the op player', () => {
     const loopPath = join(workspace, 'loop.mp4');
     await symlink('loop.mp4', loopPath);
     const loopOp = await appendOp({ tool: 'trim', args: {}, result: { path: loopPath } });
-    const loopRes = await fetch(`${server.url}/api/output/${loopOp.id}`);
+    // The op player asks with a one-byte range.
+    const loopRes = await fetch(`${server.url}/api/output/${loopOp.id}`, {
+      headers: { Range: 'bytes=0-0' },
+    });
     expect(loopRes.status).toBe(403);
     expect(await loopRes.json()).toMatchObject({
       reason: 'unchecked',

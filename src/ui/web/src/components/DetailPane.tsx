@@ -39,8 +39,9 @@ export function DetailPane({ entry }: { entry: SessionEntry | null }) {
   const shownRefusal = outputUrl !== null && refusal?.url === outputUrl ? refusal : null;
 
   function explainFailure(url: string): void {
-    // GET, not HEAD: the 403 body says which reason. Any other body isn't read.
-    fetch(url)
+    // GET, not HEAD: the 403 body says which reason. A playable file sends one
+    // byte for the range, and that body isn't read.
+    fetch(url, { headers: { Range: 'bytes=0-0' } })
       .then(async (res) => {
         if (res.status !== 403) {
           await res.body?.cancel();
@@ -79,8 +80,11 @@ export function DetailPane({ entry }: { entry: SessionEntry | null }) {
           <p>
             <code>{path}</code> couldn't be checked against the workspace:{' '}
             {shownRefusal.detail ?? 'the reason is unknown'}. clip ui plays only files it can check
-            are inside the workspace. Fix that, then select the op again.
+            are inside the workspace. Fix that, then try again.
           </p>
+          <button type="button" className="btn-secondary" onClick={() => setRefusal(null)}>
+            Try again
+          </button>
         </div>
       ) : shownRefusal ? (
         <div className="no-preview outside-workspace" role="status">

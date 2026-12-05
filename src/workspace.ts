@@ -57,11 +57,12 @@ export class WorkspaceBoundaryError extends Error {
 }
 
 /** A path the check couldn't follow to its end. `at` is the real path the walk
- *  had reached, so the caller can tell a failure inside the workspace from one
- *  outside it; the message is the cause and names no path. */
+ *  had reached (null when that isn't known), so the caller can tell a failure
+ *  inside the workspace from one outside it; the message is the cause and names
+ *  no path. */
 class UncheckedPathError extends Error {
-  readonly at: string;
-  constructor(at: string, cause: string) {
+  readonly at: string | null;
+  constructor(at: string | null, cause: string) {
     super(cause);
     this.name = 'UncheckedPathError';
     this.at = at;
@@ -133,7 +134,9 @@ function canonicalizeForCheck(p: string): string {
     statSync(absolute);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw new UncheckedPathError(real, causeOf(err));
+      // The filesystem doesn't say where on the path it stopped, so it can't be
+      // placed inside the workspace.
+      throw new UncheckedPathError(null, causeOf(err));
     }
   }
   return real;
@@ -256,7 +259,8 @@ export function resolveInWorkspace(path: string): string {
     // Couldn't canonicalize (EACCES / symlink loop / …) — don't decide on a
     // partially-resolved path; refuse. Say why only when the walk stood in the
     // workspace, so a refusal reveals nothing about a path outside it.
-    const isInside = err instanceof UncheckedPathError && isAtOrBelow(realWorkspace, err.at);
+    const isInside =
+      err instanceof UncheckedPathError && err.at !== null && isAtOrBelow(realWorkspace, err.at);
     throw new WorkspaceBoundaryError(path, workspace, isInside ? causeOfUnchecked(err) : undefined);
   }
   const rel = relative(realWorkspace, realResolved);

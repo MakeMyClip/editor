@@ -425,7 +425,8 @@ describe('resolveInWorkspace says why a path inside it could not be checked', ()
 
   it('a link whose `..` steps out of a folder that does not exist', async () => {
     await symlink('missing/../clip.mp4', join(workspace, 'l'));
-    expectUnchecked('l', "doesn't exist");
+    // Windows refuses a `..` after a name in a link target before looking it up.
+    expectUnchecked('l', process.platform === 'win32' ? 'Windows' : "doesn't exist");
   });
 
   it.skipIf(process.platform === 'win32')('a link target that is not valid UTF-8', async () => {
@@ -437,7 +438,9 @@ describe('resolveInWorkspace says why a path inside it could not be checked', ()
     await mkdir(join(outside, 'a', 'b'), { recursive: true });
     await symlink(join(outside, 'a', 'b'), join(workspace, 'sub'));
     await symlink('sub/../x', join(workspace, 'out.mp4'));
-    expectOutside('out.mp4');
+    // Windows refuses this `..` after a name in the workspace, before following it.
+    if (process.platform === 'win32') expectUnchecked('out.mp4', 'Windows');
+    else expectOutside('out.mp4');
     await mkdir(join(outside, 'd'));
     await symlink(join(outside, 'd'), join(workspace, 'd'));
     await symlink('../x', join(outside, 'd', 'l'));
