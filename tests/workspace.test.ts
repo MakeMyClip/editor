@@ -289,20 +289,41 @@ describe('resolveInWorkspace resolves `..` in a link target the way the filesyst
     },
   );
 
-  it('allows a link whose `..` target stays inside the workspace', async () => {
-    await mkdir(join(workspace, 'a', 'b'), { recursive: true });
-    await symlink('a/b/../clip.mp4', join(workspace, 'l'));
-    expect(resolveInWorkspace('l')).toBe(resolve(workspace, 'l'));
-  });
+  // Windows refuses a `..` after a name in a link target (see the next test).
+  it.skipIf(process.platform === 'win32')(
+    'allows a link whose `..` target stays inside the workspace',
+    async () => {
+      await mkdir(join(workspace, 'a', 'b'), { recursive: true });
+      await symlink('a/b/../clip.mp4', join(workspace, 'l'));
+      expect(resolveInWorkspace('l')).toBe(resolve(workspace, 'l'));
+    },
+  );
 
-  it('allows a `..` target that climbs out of an in-workspace linked folder into the workspace', async () => {
-    await mkdir(join(workspace, 'real', 'sub'), { recursive: true });
-    await symlink(join(workspace, 'real', 'sub'), join(workspace, 'rl'));
-    await writeFile(join(workspace, 'real', 'clip.mp4'), 'inside');
-    await symlink('rl/../clip.mp4', join(workspace, 'l'));
-    expect(await readFile(join(workspace, 'l'), 'utf8')).toBe('inside');
-    expect(resolveInWorkspace('l')).toBe(resolve(workspace, 'l'));
-  });
+  it.skipIf(process.platform === 'win32')(
+    'allows a `..` target that climbs out of an in-workspace linked folder into the workspace',
+    async () => {
+      await mkdir(join(workspace, 'real', 'sub'), { recursive: true });
+      await symlink(join(workspace, 'real', 'sub'), join(workspace, 'rl'));
+      await writeFile(join(workspace, 'real', 'clip.mp4'), 'inside');
+      await symlink('rl/../clip.mp4', join(workspace, 'l'));
+      expect(await readFile(join(workspace, 'l'), 'utf8')).toBe('inside');
+      expect(resolveInWorkspace('l')).toBe(resolve(workspace, 'l'));
+    },
+  );
+
+  // Windows may collapse `sub\..` before following `sub`, so the check can't
+  // know which file opens; a leading `..` means the same on every platform.
+  it.runIf(process.platform === 'win32')(
+    'refuses a `..` after a name in a link target on Windows',
+    async () => {
+      await mkdir(join(workspace, 'a'));
+      await symlink('a\\..\\clip.mp4', join(workspace, 'l'));
+      expect(() => resolveInWorkspace('l')).toThrow(WorkspaceBoundaryError);
+      await mkdir(join(workspace, 'd'));
+      await symlink('..\\clip.mp4', join(workspace, 'd', 'up'));
+      expect(resolveInWorkspace('d/up')).toBe(resolve(workspace, 'd/up'));
+    },
+  );
 
   it('rejects a link loop', async () => {
     await symlink('b', join(workspace, 'a'));

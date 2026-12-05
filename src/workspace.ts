@@ -117,6 +117,18 @@ function canonicalizeForCheck(p: string): string {
       if (!Buffer.from(target, 'utf8').equals(bytes)) {
         throw new Error(`"${next}" links to a target that isn't valid UTF-8.`);
       }
+      const parts = componentsOf(target);
+      // Windows may collapse `sub\..` in a link target before it follows `sub`,
+      // where POSIX follows `sub` first. Either way a leading `..` steps out of
+      // the link's own folder, so only a `..` after a name is refused there.
+      if (
+        sep === '\\' &&
+        parts.some((part, i) => part === '..' && i > 0 && parts[i - 1] !== '..')
+      ) {
+        throw new Error(
+          `"${next}" links to "${target}", whose \`..\` Windows may resolve differently.`,
+        );
+      }
       if (isAbsolute(target)) {
         const targetRoot = rootOf(target);
         // A lone separator: on Windows a `\folder` target leaves out the drive,
@@ -124,7 +136,7 @@ function canonicalizeForCheck(p: string): string {
         root = targetRoot.length === 1 ? parse(resolve(targetRoot)).root : targetRoot;
         walked = [];
       }
-      pending.push(...componentsOf(target).reverse());
+      pending.push(...parts.reverse());
       continue;
     }
     if (!stats.isDirectory() && pending.length > 0) {
