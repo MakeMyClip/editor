@@ -219,7 +219,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     expect(plan.durationSec).toBe(6);
     const cut = plan.steps.find((s) => s.label === 'fold:cut:1')?.args ?? [];
     expect(cut.join(' ')).toContain(
-      '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
+      '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
     );
   });
 
@@ -239,7 +239,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
       `[${input}:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}];` +
       `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
     const join =
-      '[v0][v1]concat=n=2:v=1:a=0,setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]';
+      '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]';
     expect(graphs).toEqual([
       `${side(0, 30, 48480)};${side(1, 31, 48480)};${join}`,
       `${side(0, 61, 96960)};${side(1, 30, 48480)};${join}`,
@@ -267,7 +267,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
     expect(fc).toContain('trim=end_frame=30[v0]');
     expect(fc).not.toContain('[1:v]');
-    expect(fc).toContain('[v0]setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
+    expect(fc).toContain('[v0]setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
   });
 
   it('starts the picture with the second clip when the first is too short for a frame', () => {
@@ -294,7 +294,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     expect(fc).toContain(
       '[1:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[v1]',
     );
-    expect(fc).toContain('[v1]setpts=N/(30*TB),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
+    expect(fc).toContain('[v1]setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
   });
 
   it('xfades where a transition follows a clip and accounts for overlap in duration', () => {

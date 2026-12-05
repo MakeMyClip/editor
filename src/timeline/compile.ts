@@ -1049,14 +1049,16 @@ function buildFoldArgs(
     const hasB = bFrames > 0;
     const pictures = hasA && hasB ? '[v0][v1]concat=n=2:v=1:a=0,' : hasA ? '[v0]' : '[v1]';
     // Frame-numbered timestamps, so a one-frame side can't leave two frames on
-    // one time; `fps` then gives each frame its length, without which FFmpeg 7
-    // ends the file at the last frame's start and players drop that frame.
+    // one time. Rounded, because at some fractional rates the time base is a
+    // hair over 1/fps and truncating puts a frame on the tick before. `fps`
+    // then gives each frame its length, without which FFmpeg 7 ends the file
+    // at the last frame's start and players drop that frame.
     graph = [
       ...(hasA ? [picture(0, Math.max(1, aFrames))] : []),
       sound(0, aSamples),
       ...(hasB ? [picture(1, bFrames)] : []),
       sound(1, bSamples),
-      `${pictures}setpts=N/(${fps}*TB),fps=${fps}[v]`,
+      `${pictures}setpts=round(N/(${fps}*TB)),fps=${fps}[v]`,
       soundCut,
     ];
   }

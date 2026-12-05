@@ -312,4 +312,45 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     expect(Math.abs((await flashSec(output)) - 0.8)).toBeLessThanOrEqual(0.5 / FPS + 1e-6);
     expect(Math.abs((await beepSec(output)) - 0.8)).toBeLessThan(0.005);
   }, 120_000);
+
+  it('keeps every frame at a fractional rate when one side has no picture', async () => {
+    // At 23.976023976024 fps the frame time base is a hair over 1/fps, so a
+    // frame number recomputed from a timestamp can land on the tick before.
+    const rate = 23.976023976024;
+    const source = join(dir, 'fractional.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `testsrc=size=160x120:rate=${rate}:duration=5`],
+      ...['-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=${RATE}:duration=5`],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source],
+    ]);
+    // The first clip is too short for a frame, so the second one's picture
+    // joins on its own: 90 frames.
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: rate }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 0.02, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'b',
+          mediaId: M,
+          sourceInSec: 1,
+          sourceOutSec: 4.754,
+          startSec: 0.02,
+        }),
+      },
+    ]);
+    const output = join(dir, 'fractional-cut.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    const plan = compileTimeline(doc, { media, dir, output });
+    await runPlan(plan);
+
+    expect(Math.round(plan.durationSec * rate)).toBe(90);
+    expect(await frameLuma(output)).toHaveLength(90);
+  }, 120_000);
 });
