@@ -20,6 +20,7 @@ import {
   TransitionKindSchema,
 } from './composition.js';
 import { applyOps, type CompositionOp, colorClip, mediaClip, textClip, videoTrack } from './ops.js';
+import { PRESET_CATALOG, PresetNameSchema, planPreset } from './presets.js';
 import {
   AspectSchema,
   FramingFitSchema,
@@ -305,6 +306,39 @@ const EDITABLE_VERB_SCHEMAS = [
       .boolean()
       .optional()
       .describe('Start from the canvas default (its fit, centered, unzoomed) before the rest.'),
+  }),
+  z.object({
+    verb: z.literal('apply_preset'),
+    preset: PresetNameSchema.describe(
+      `Editing preset to apply over a timeline range:\n${PRESET_CATALOG.filter(
+        (p) => p.status === 'ready',
+      )
+        .map(
+          (p) =>
+            `- ${p.name}: ${p.summary} When: ${p.when} Rule: ${p.rule} Default scale ${p.defaults.scale}.`,
+        )
+        .join('\n')}`,
+    ),
+    fromSec: z
+      .number()
+      .nonnegative()
+      .describe(
+        'Timeline second the preset starts at, e.g. a sentence start from timeline_transcript. A cut there moves into the nearest pause.',
+      ),
+    toSec: z
+      .number()
+      .positive()
+      .describe(
+        'Timeline second it ends at. The range must lie on one source: one clip, or the pieces a silence or word cut left of it.',
+      ),
+    scale: z
+      .number()
+      .gt(1)
+      .max(MAX_ZOOM)
+      .optional()
+      .describe(
+        "How tight: punch-in's zoom, push-in's end zoom, pull-back's start zoom (defaults 1.3, 1.15, 1.4).",
+      ),
   }),
   z.object({
     verb: z.literal('set_loudness'),
@@ -648,6 +682,11 @@ export async function lowerVerb(
       return planReframe(comp, verb).ops;
     case 'set_framing':
       return planFraming(comp, verb);
+    case 'apply_preset': {
+      const plan = await planPreset(comp, verb, ctx.speechLevels);
+      for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
     case 'set_loudness':
       return (comp.loudness?.targetLufs ?? null) === verb.targetLufs
         ? []

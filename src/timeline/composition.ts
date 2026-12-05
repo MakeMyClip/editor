@@ -22,8 +22,9 @@ import { MediaIdSchema } from './schema.js';
  *
  * Time is in seconds (floats) everywhere — the document is machine-edited, so
  * numeric seconds beat timecodes for arithmetic in the reducer and compiler.
- * Keyframed/animated parameters are intentionally OUT of v1 (a large surface the
- * design deferred); the schema leaves room to add them per-effect later.
+ * Keyframes are out of v1 (a large surface the design deferred). The one
+ * animated parameter is a transform's `motion`: a zoom from one scale to another
+ * over a stretch of the clip's source.
  */
 
 const COMPOSITION_VERSION = 1 as const;
@@ -67,20 +68,38 @@ export const FitSchema = z.enum(['contain', 'cover']);
 export type Fit = z.infer<typeof FitSchema>;
 
 /**
+ * A zoom that moves: from the transform's `scale` at source second `fromSec`
+ * to this `scale` at `toSec`, eased in and out, holding each end outside that
+ * stretch. Its times are in the clip's SOURCE, not on the timeline, so a split,
+ * a trim or a silence cut leaves the move where it was in the footage, the way
+ * an editor's keyframes stay on their frames.
+ */
+export const MotionSchema = z
+  .object({
+    scale: z.number().positive(),
+    fromSec: z.number().nonnegative(),
+    toSec: z.number().positive(),
+  })
+  .refine((m) => m.toSec > m.fromSec, { message: 'A move must end after it starts.' });
+export type Motion = z.infer<typeof MotionSchema>;
+
+/**
  * Placement of a visual clip on the canvas. `fit` overrides the composition's
  * fit for this clip (absent = use the canvas's). `scale` multiplies the fitted
  * (contain) or covering (cover) size. `x`/`y` ALIGN the picture with the canvas,
  * as CSS `object-position` does: 0 puts the left/top edges together, 0.5
  * centers, 1 puts the right/bottom edges together — for a picture larger than
  * the canvas that picks the part that shows, for a smaller one where it sits.
- * The same values hold when the canvas changes shape. `rotationDeg` rotates
- * clockwise; `opacity` is [0,1].
+ * The same values hold when the canvas changes shape. `motion` animates the
+ * zoom from `scale` to its own. `rotationDeg` rotates clockwise; `opacity` is
+ * [0,1].
  */
 export const TransformSchema = z.object({
   fit: FitSchema.optional(),
   scale: z.number().positive().default(1),
   x: z.number().default(0.5),
   y: z.number().default(0.5),
+  motion: MotionSchema.optional(),
   rotationDeg: z.number().default(0),
   opacity: z.number().min(0).max(1).default(1),
 });
@@ -271,6 +290,23 @@ export function clipDuration(clip: Clip): number {
 /** Timeline time at which a clip ends (exclusive). */
 export function clipEndSec(clip: Clip): number {
   return clip.startSec + clipDuration(clip);
+}
+
+/** How far a move is at source second `sourceSec`, eased in and out: 0 before
+ *  it starts, 1 once it ends. Export's frame-by-frame expression computes the
+ *  same curve. */
+export function motionProgress(motion: Motion, sourceSec: number): number {
+  const p = Math.min(
+    1,
+    Math.max(0, (sourceSec - motion.fromSec) / (motion.toSec - motion.fromSec)),
+  );
+  return p * p * (3 - 2 * p);
+}
+
+/** The zoom a clip shows at source second `sourceSec`: its transform's scale,
+ *  moved toward `motion.scale` by the move's progress. */
+export function zoomAt(scale: number, motion: Motion | undefined, sourceSec: number): number {
+  return motion ? scale + (motion.scale - scale) * motionProgress(motion, sourceSec) : scale;
 }
 
 /** Latest end time across every clip on every track — the composition length. */

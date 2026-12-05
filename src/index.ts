@@ -142,8 +142,11 @@ export {
   LOUDNESS_MIN_LUFS,
   type MediaClip,
   MediaClipSchema,
+  type Motion,
+  MotionSchema,
   makeClipId,
   makeTrackId,
+  motionProgress,
   TargetLufsSchema,
   type TextClip,
   TextClipSchema,
@@ -158,6 +161,7 @@ export {
   type Transition,
   TransitionKindSchema,
   TransitionSchema,
+  zoomAt,
 } from './timeline/composition.js';
 export {
   type DocOpLogEntry,
@@ -216,6 +220,17 @@ export {
   type SpeechLevels,
   startInPause,
 } from './timeline/pauses.js';
+export {
+  PRESET_CATALOG,
+  type PresetEntry,
+  PresetError,
+  type PresetName,
+  PresetNameSchema,
+  type PresetPlan,
+  type PresetRequest,
+  planPreset,
+  presetEntry,
+} from './timeline/presets.js';
 export {
   type Aspect,
   AspectSchema,

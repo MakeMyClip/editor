@@ -1,0 +1,405 @@
+import { z } from 'zod';
+import { clipFraming, videoLayers } from './compile.js';
+import {
+  type Clip,
+  type Composition,
+  clipEndSec,
+  type MediaClip,
+  makeClipId,
+  type Transform,
+} from './composition.js';
+import { applyOps, type CompositionOp } from './ops.js';
+import { findPauses } from './pauses.js';
+import { MAX_ZOOM } from './reframe.js';
+import type { SpeechLevelsLookup } from './shorts.js';
+
+/**
+ * The editing-preset catalog: named editing moves with the know-how to use
+ * them (when, the rule, good defaults), so an agent asks for a punch-in on a
+ * stretch of the timeline instead of working out cuts and zoom values. Each
+ * ready preset applies to a timeline range and plans ordinary, undoable ops
+ * (splits and framing), so presets can be laid one after another to script a
+ * whole video.
+ */
+
+export const PresetNameSchema = z.enum(['punch-in', 'push-in', 'pull-back']);
+export type PresetName = z.infer<typeof PresetNameSchema>;
+
+export interface PresetEntry {
+  name: string;
+  /** `planned` entries are listed so the catalog shows what's coming; they can't be applied. */
+  status: 'ready' | 'planned';
+  /** What it looks like, in one line. */
+  summary: string;
+  when: string;
+  /** The editing rule behind it: how much, how long, where to cut. */
+  rule: string;
+  defaults: Record<string, number>;
+  /** The edits it makes on the timeline. */
+  lowersTo: string;
+}
+
+export const PRESET_CATALOG: readonly PresetEntry[] = [
+  {
+    name: 'punch-in',
+    status: 'ready',
+    summary:
+      'Cut to a tighter frame of the same shot for a stretch, then cut back to the wide frame.',
+    when: 'To stress a key line, or to hide a jump cut inside one continuous shot. Use it on some lines, not every one, so the cuts still read as emphasis.',
+    rule: 'Cut in a pause: each edge moves into the longest pause within 0.5 s. Zoom 1.2–1.35 when the source and the export are the same size, since more softens the picture; up to 2 from a 4K source in a 1080p export. Keep the eyes in the top third of the frame (set_framing y).',
+    defaults: { scale: 1.3 },
+    lowersTo:
+      'Splits at fromSec and toSec, then sets the zoom (set_framing scale) of the pieces between.',
+  },
+  {
+    name: 'push-in',
+    status: 'ready',
+    summary: 'A slow, smooth zoom in over a stretch, then a cut back to the wide frame.',
+    when: 'To build toward a line that should land, or to give a static talking shot some life.',
+    rule: 'Keep it slow and slight: 1.1–1.2 over 3–8 s reads as a camera move, while faster or tighter reads as an effect. It starts from the current framing with no cut, and cuts back to the wide frame at toSec, in a pause. Avoid two in a row.',
+    defaults: { scale: 1.15 },
+    lowersTo:
+      'Splits at toSec, then gives the pieces in the range a moving zoom (transform.motion) from their zoom to scale. A moving zoom fills the frame (fit cover).',
+  },
+  {
+    name: 'pull-back',
+    status: 'ready',
+    summary: 'Cut in tight, then zoom out smoothly to the wide frame.',
+    when: 'To open on a detail (a face, an object, a screen) and widen as the explanation starts, revealing the context.',
+    rule: 'Start tight, at 1.3–1.5, and widen over 2–5 s, ending on the current framing so the shot carries on without a cut. The cut in at fromSec lands in a pause.',
+    defaults: { scale: 1.4 },
+    lowersTo:
+      'Splits at fromSec, then gives the pieces in the range a moving zoom (transform.motion) from scale back to their zoom. A moving zoom fills the frame (fit cover).',
+  },
+  {
+    name: 'split-edit',
+    status: 'planned',
+    summary:
+      "J-cut or L-cut: the next shot's sound starts under the current picture, or the current sound runs on under the next shot.",
+    when: 'To smooth a cut between speakers, scenes or topics.',
+    rule: 'Not built yet.',
+    defaults: {},
+    lowersTo: 'Not available yet.',
+  },
+];
+
+export interface PresetRequest {
+  preset: PresetName;
+  /** Timeline second the preset starts at. */
+  fromSec: number;
+  /** Timeline second it ends at. */
+  toSec: number;
+  /** How tight: punch-in's zoom, push-in's end zoom, pull-back's start zoom. */
+  scale?: number;
+}
+
+export interface PresetPlan {
+  ops: CompositionOp[];
+  preset: PresetName;
+  /** The range after its cuts moved into pauses. */
+  fromSec: number;
+  toSec: number;
+  scale: number;
+  /** Timeline seconds where the preset cuts. */
+  cuts: number[];
+  /** Clips whose framing it sets. */
+  clipIds: string[];
+  warnings: string[];
+}
+
+/** Thrown when a preset can't apply to the range it was given. */
+export class PresetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PresetError';
+  }
+}
+
+/** The shortest range a preset applies to. */
+const MIN_RANGE_SEC = 0.5;
+/** How far a cut looks for a pause, either side. */
+const PAUSE_REACH_SEC = 0.5;
+/** A cut this close to an existing one uses it instead of leaving a sliver of a clip. */
+const EDGE_SNAP_SEC = 0.2;
+/** Tolerance for clips that abut. */
+const ABUT_EPSILON = 1e-3;
+
+/** A catalog entry by name, or undefined. */
+export function presetEntry(name: string): PresetEntry | undefined {
+  return PRESET_CATALOG.find((p) => p.name === name);
+}
+
+/**
+ * Plan a preset over a timeline range of the picture track. The range must lie
+ * on one source: one media clip, or the back-to-back pieces a silence or word
+ * cut left of it. Cuts move into the nearest pause the source's audio shows;
+ * `levels` measures it (absent, or a silent source, cuts at the times given).
+ */
+export async function planPreset(
+  comp: Composition,
+  request: PresetRequest,
+  levels?: SpeechLevelsLookup,
+  mintId: () => string = makeClipId,
+): Promise<PresetPlan> {
+  const { preset, fromSec, toSec } = request;
+  const entry = presetEntry(preset);
+  if (entry?.status !== 'ready') throw new PresetError(`No preset "${preset}".`);
+  if (!(fromSec >= 0 && toSec - fromSec >= MIN_RANGE_SEC)) {
+    throw new PresetError(
+      `A ${preset} needs a range of at least ${MIN_RANGE_SEC} s that starts at 0 or later, got ${fromSec}–${toSec} s.`,
+    );
+  }
+  const scale = request.scale ?? (entry.defaults.scale as number);
+  if (!(scale > 1 && scale <= MAX_ZOOM)) {
+    throw new PresetError(
+      `A ${preset}'s scale must be above 1 and at most ${MAX_ZOOM}, got ${scale}.`,
+    );
+  }
+
+  const run = runUnder(comp, fromSec, toSec);
+  const warnings: string[] = [];
+  const cutAt = (sec: number): Promise<number> => placeCut(comp, run, sec, levels, warnings);
+  const from = preset === 'push-in' ? fromSec : await cutAt(fromSec);
+  const to = preset === 'pull-back' ? toSec : await cutAt(toSec);
+  if (to - from < MIN_RANGE_SEC) {
+    throw new PresetError(
+      `Moved into pauses, the range is ${(to - from).toFixed(2)} s, under ${MIN_RANGE_SEC} s. Give it a longer range.`,
+    );
+  }
+
+  // Split at the cuts, then frame what lies between.
+  const ops: CompositionOp[] = [];
+  let doc = comp;
+  const cuts = preset === 'punch-in' ? [from, to] : preset === 'push-in' ? [to] : [from];
+  for (const sec of cuts) {
+    const piece = pieceAt(doc, sec);
+    if (!piece || sec - piece.startSec < ABUT_EPSILON || clipEndSec(piece) - sec < ABUT_EPSILON) {
+      continue; // already a cut there
+    }
+    const split: CompositionOp = {
+      op: 'splitClip',
+      clipId: piece.id,
+      atSec: sec,
+      newClipId: mintId(),
+    };
+    ops.push(split);
+    doc = applyOps(doc, [split]);
+  }
+
+  // A split can leave a piece of an earlier move wholly before or after it,
+  // where that piece only ever shows one end of the move: hold it still there,
+  // so the move doesn't override the framing set next.
+  const runStart = Math.min(...run.map((c) => c.startSec));
+  const runEnd = Math.max(...run.map(clipEndSec));
+  for (const piece of picturePieces(doc)) {
+    if (piece.startSec < runStart - ABUT_EPSILON || clipEndSec(piece) > runEnd + ABUT_EPSILON) {
+      continue;
+    }
+    const settle = settledFraming(piece);
+    ops.push(...settle);
+    doc = applyOps(doc, settle);
+  }
+
+  const pieces = picturePieces(doc).filter(
+    (c) => c.startSec < to - ABUT_EPSILON && clipEndSec(c) > from + ABUT_EPSILON,
+  );
+  const moving = pieces.find((c) => c.transform?.motion);
+  if (moving) {
+    throw new PresetError(
+      `The range overlaps the zoom move on clip "${moving.id}" (${moving.startSec.toFixed(2)}–${clipEndSec(moving).toFixed(2)} s). Pick a range outside it, or remove the move first (set_framing reset).`,
+    );
+  }
+  const current = sharedFraming(doc, pieces);
+  if (scale <= current.scale) {
+    throw new PresetError(
+      `The range is already at zoom ${current.scale}; a ${preset} needs a tighter scale than that (it's ${scale}).`,
+    );
+  }
+  const transform: Partial<Transform> = {};
+  if (preset === 'punch-in') {
+    transform.scale = scale;
+  } else {
+    if (current.fit !== 'cover') {
+      transform.fit = 'cover';
+      warnings.push(
+        'A moving zoom fills the frame, so the range is set to cover (fit cover). On a source the shape of the frame that changes nothing; on another shape it crops instead of showing bars.',
+      );
+    }
+    const motionFrom = sourceSecAt(doc, from);
+    const motionTo = sourceSecAt(doc, to);
+    if (preset === 'push-in') {
+      transform.motion = { scale, fromSec: motionFrom, toSec: motionTo };
+    } else {
+      transform.scale = scale;
+      transform.motion = { scale: current.scale, fromSec: motionFrom, toSec: motionTo };
+    }
+  }
+  for (const piece of pieces) {
+    ops.push({ op: 'setTransform', clipId: piece.id, transform: structuredClone(transform) });
+  }
+
+  return {
+    ops,
+    preset,
+    fromSec: round(from),
+    toSec: round(to),
+    scale,
+    cuts: cuts
+      .filter((sec) => ops.some((op) => op.op === 'splitClip' && op.atSec === sec))
+      .map(round),
+    clipIds: pieces.map((c) => c.id),
+    warnings,
+  };
+}
+
+/** The media clips on the picture track, in time order. */
+function picturePieces(comp: Composition): MediaClip[] {
+  const track = videoLayers(comp).picture;
+  if (!track) return [];
+  return track.clips
+    .filter((c): c is MediaClip => c.kind === 'media')
+    .sort((a, b) => a.startSec - b.startSec);
+}
+
+/** The picture clip playing at a timeline second (a cut belongs to the clip after it). */
+function pieceAt(comp: Composition, sec: number): MediaClip | undefined {
+  return picturePieces(comp).find(
+    (c) => c.startSec <= sec + ABUT_EPSILON && sec < clipEndSec(c) - ABUT_EPSILON,
+  );
+}
+
+/** Source second of a timeline second: the clip there, or the one ending there. */
+function sourceSecAt(comp: Composition, sec: number): number {
+  const pieces = picturePieces(comp);
+  const piece =
+    pieces.find((c) => c.startSec <= sec + ABUT_EPSILON && sec < clipEndSec(c) - ABUT_EPSILON) ??
+    pieces.find((c) => Math.abs(clipEndSec(c) - sec) < ABUT_EPSILON);
+  if (!piece) throw new PresetError(`No clip at ${sec} s.`);
+  return round(piece.sourceInSec + (sec - piece.startSec));
+}
+
+/**
+ * The picture clips the range plays over, refused unless they're one source
+ * played forward: one clip, or the pieces a silence or word cut left of it.
+ * A move is placed in source seconds, which only mean one thing on one source.
+ */
+function runUnder(comp: Composition, fromSec: number, toSec: number): MediaClip[] {
+  const track = videoLayers(comp).picture;
+  if (!track) throw new PresetError('The timeline has no picture track to apply a preset to.');
+  const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
+  const first = clips.find((c) => c.startSec <= fromSec && fromSec < clipEndSec(c));
+  if (!first) throw new PresetError(`No clip at ${fromSec} s on the picture track.`);
+  if (first.kind !== 'media') {
+    throw new PresetError(
+      `The clip at ${fromSec} s is a ${first.kind} clip; presets frame video clips.`,
+    );
+  }
+  const run: MediaClip[] = [first];
+  let last: MediaClip = first;
+  for (const next of clips.slice(clips.indexOf(first) + 1)) {
+    if (clipEndSec(last) >= toSec - ABUT_EPSILON) break;
+    const at = clipEndSec(last).toFixed(2);
+    if (next.kind !== 'media' || next.mediaId !== first.mediaId) {
+      throw new PresetError(
+        `The range crosses into another clip source at ${at} s. End it there, or apply the preset to each part.`,
+      );
+    }
+    if (Math.abs(next.startSec - clipEndSec(last)) > ABUT_EPSILON) {
+      throw new PresetError(`The range crosses a gap at ${at} s. End it there.`);
+    }
+    if (next.sourceInSec < last.sourceOutSec - ABUT_EPSILON) {
+      throw new PresetError(
+        `The range plays the source out of order at ${at} s (an earlier part follows a later one). End it there.`,
+      );
+    }
+    run.push(next);
+    last = next;
+  }
+  if (clipEndSec(last) < toSec - ABUT_EPSILON) {
+    throw new PresetError(
+      `The picture ends at ${clipEndSec(last).toFixed(2)} s, before the range does. End the range there.`,
+    );
+  }
+  return run;
+}
+
+/** Ops that hold a piece still at the end of its move it shows, when it lies
+ *  wholly before the move (its start zoom) or after it (its end zoom). */
+function settledFraming(piece: MediaClip): CompositionOp[] {
+  const t = piece.transform;
+  const motion = t?.motion;
+  if (!t || !motion) return [];
+  let scale: number;
+  if (piece.sourceOutSec <= motion.fromSec + ABUT_EPSILON) scale = t.scale;
+  else if (piece.sourceInSec >= motion.toSec - ABUT_EPSILON) scale = motion.scale;
+  else return [];
+  const { motion: _settled, ...still } = t;
+  // setTransform merges, so dropping the move takes a clear and a rewrite.
+  return [
+    { op: 'clearTransform', clipId: piece.id },
+    { op: 'setTransform', clipId: piece.id, transform: { ...still, scale } },
+  ];
+}
+
+/** The framing every clip in the run shares; a preset continues from it. */
+function sharedFraming(comp: Composition, run: Clip[]): ReturnType<typeof clipFraming> {
+  const framings = run.map((c) => clipFraming(comp, c));
+  const [first] = framings;
+  if (!first) throw new PresetError('No clip under the range.');
+  if (framings.some((f) => f.scale !== first.scale || f.x !== first.x || f.y !== first.y)) {
+    throw new PresetError(
+      'The clips under the range are framed differently (zoom or position). Frame them alike, or apply the preset to each part.',
+    );
+  }
+  return first;
+}
+
+/**
+ * Where a cut near `sec` goes: an existing cut within 0.2 s, else the middle of
+ * the longest pause within 0.5 s that the source's audio shows, else `sec`
+ * itself, with a warning that it may land in a word.
+ */
+async function placeCut(
+  comp: Composition,
+  run: MediaClip[],
+  sec: number,
+  levels: SpeechLevelsLookup | undefined,
+  warnings: string[],
+): Promise<number> {
+  const edges = run.flatMap((c) => [c.startSec, clipEndSec(c)]);
+  const nearEdge = edges.find((edge) => Math.abs(edge - sec) <= EDGE_SNAP_SEC);
+  if (nearEdge !== undefined) return nearEdge;
+  const piece = run.find((c) => c.startSec <= sec && sec < clipEndSec(c));
+  if (!piece || !levels) return sec;
+  const sourceSec = piece.sourceInSec + (sec - piece.startSec);
+  let measured: Awaited<ReturnType<SpeechLevelsLookup>>;
+  try {
+    measured = await levels(comp, piece.id, sourceSec);
+  } catch {
+    warnings.push(
+      `The audio at ${sec.toFixed(2)} s couldn't be measured, so the cut there is at the time given. Look at it or listen.`,
+    );
+    return sec;
+  }
+  if (!measured) return sec; // no sound: a cut anywhere is clean
+  const lo = Math.max(piece.sourceInSec, sourceSec - PAUSE_REACH_SEC);
+  const hi = Math.min(piece.sourceOutSec, sourceSec + PAUSE_REACH_SEC);
+  const pause = findPauses(measured)
+    .filter((p) => p.endSec > lo && p.startSec < hi)
+    .reduce<{ startSec: number; endSec: number } | undefined>(
+      (best, p) => (!best || p.endSec - p.startSec > best.endSec - best.startSec ? p : best),
+      undefined,
+    );
+  if (!pause) {
+    warnings.push(
+      `No pause within ${PAUSE_REACH_SEC} s of ${sec.toFixed(2)} s, so the cut there is at the time given and may land in a word. Look at it or listen (timeline check).`,
+    );
+    return sec;
+  }
+  const middle = (Math.max(pause.startSec, lo) + Math.min(pause.endSec, hi)) / 2;
+  return round(piece.startSec + (middle - piece.sourceInSec));
+}
+
+function round(sec: number): number {
+  return Math.round(sec * 1000) / 1000;
+}

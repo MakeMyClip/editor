@@ -50,7 +50,7 @@ const SAMPLES: Record<CompositionOpKind, CompositionOp> = {
   setTransform: {
     op: 'setTransform',
     clipId: 'c1',
-    transform: { fit: 'cover', scale: 2, x: 0.25 },
+    transform: { fit: 'cover', scale: 2, x: 0.25, motion: { scale: 1.2, fromSec: 0, toSec: 3 } },
   },
   clearTransform: { op: 'clearTransform', clipId: 'c1' },
   addTransition: {

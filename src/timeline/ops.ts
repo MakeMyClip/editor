@@ -15,6 +15,7 @@ import {
   MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   MediaClipSchema,
+  MotionSchema,
   makeClipId,
   makeTrackId,
   TargetLufsSchema,
@@ -102,6 +103,7 @@ const PartialTransformSchema = z.object({
   scale: z.number().positive().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
+  motion: MotionSchema.optional(),
   rotationDeg: z.number().optional(),
   opacity: z.number().min(0).max(1).optional(),
 });

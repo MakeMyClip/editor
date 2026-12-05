@@ -52,6 +52,7 @@ import {
 import { buildMediaMap, buildMediaRefs } from './timeline/media-registry.js';
 import { colorClip, mediaClip, textClip } from './timeline/ops.js';
 import { measureSpeechLevels } from './timeline/pauses.js';
+import { PRESET_CATALOG, PresetNameSchema, planPreset, presetEntry } from './timeline/presets.js';
 import {
   AspectSchema,
   type FramingFit,
@@ -101,6 +102,8 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline captions [<clipId>] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--dry-run]
   clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]
   clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
+  clip timeline presets [<name>]
+  clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run]
   clip timeline loudness <-14|-16|LUFS|off>
   clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
   clip timeline list
@@ -505,6 +508,60 @@ export async function runTimeline(args: string[]): Promise<void> {
         framing: framed ? clipFraming(doc, framed.clip) : undefined,
         rev: doc.rev,
       });
+      return;
+    }
+
+    case 'presets': {
+      const [name] = positional;
+      if (name === undefined) {
+        out({
+          presets: PRESET_CATALOG.map(({ name, status, summary }) => ({ name, status, summary })),
+          more: 'clip timeline presets <name> shows when to use one, its rule and defaults.',
+        });
+        return;
+      }
+      const entry = presetEntry(name);
+      if (!entry) {
+        throw new Error(
+          `No preset "${name}". Presets: ${PRESET_CATALOG.map((p) => p.name).join(', ')}.`,
+        );
+      }
+      out(entry);
+      return;
+    }
+
+    case 'preset': {
+      const [name, fromArg, toArg] = positional;
+      const usage =
+        'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run]';
+      const preset = PresetNameSchema.safeParse(name);
+      if (!preset.success || fromArg === undefined || toArg === undefined) {
+        throw new Error(usage);
+      }
+      const comp = await readComposition(timeline);
+      const media = await buildMediaMap();
+      const plan = await planPreset(
+        comp,
+        {
+          preset: preset.data,
+          fromSec: num(fromArg, Number.NaN),
+          toSec: num(toArg, Number.NaN),
+          scale: optionalNum('scale', flags.scale),
+        },
+        async (doc, clipId, aroundSec) => {
+          const clip = findClip(doc, clipId)?.clip;
+          const info = clip?.kind === 'media' ? media.get(clip.mediaId) : undefined;
+          return info?.hasAudio ? measureSpeechLevels(info.path, aroundSec) : null;
+        },
+      );
+      const { ops: _ops, ...report } = plan;
+      if (flags['dry-run']) {
+        out({ ...report, applied: false, dryRun: true });
+        return;
+      }
+      // The audio was measured outside the write lock; reject if the doc moved since.
+      const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
+      out({ ...report, applied: true, rev: doc.rev });
       return;
     }
 

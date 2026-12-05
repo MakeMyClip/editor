@@ -711,6 +711,111 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     expect(fc).toContain("pad=1080:1080:x='(ow-iw)*0':y='(oh-ih)*1':color=black");
   });
 
+  it('draws a moving zoom with perspective, from the picture cropped to its widest frame', () => {
+    const { fc } = framed(
+      { fit: 'cover' },
+      { x: 0.25, motion: { scale: 1.5, fromSec: 0.5, toSec: 1.5 } },
+    );
+    // Covered once at the tightest zoom, cropped to what the widest (1) shows.
+    expect(fc).toContain(
+      '[0:v]scale=2880:1620:force_original_aspect_ratio=increase:force_divisible_by=2,',
+    );
+    const crop = parseFilter(fc.slice(fc.indexOf('crop=')));
+    expect(crop.options).toMatchObject({
+      w: 'min(iw,2880)',
+      h: 'min(ih,1620)',
+      x: '(iw-ow)*0.25',
+      y: '(ih-oh)*0.5',
+    });
+    expect(crop.rest.startsWith(',fps=30,perspective=')).toBe(true);
+    // Each frame's window, eased from zoom 1 to 1.5 over source 0.5–1.5 s;
+    // `in` counts from 1 at the in-point.
+    const share = 'st(0,clip((0+(in-1)/30-0.5)/1,0,1));st(1,1/(1+0.5*ld(0)*ld(0)*(3-2*ld(0))));';
+    const persp = parseFilter(fc.slice(fc.indexOf('perspective=')));
+    expect(persp.options).toMatchObject({
+      x0: `${share}W*(1-ld(1))*0.25`,
+      y0: `${share}H*(1-ld(1))*0.5`,
+      x3: `${share}W*(1-ld(1))*0.25+W*ld(1)`,
+      y3: `${share}H*(1-ld(1))*0.5+H*ld(1)`,
+      interpolation: 'linear',
+      eval: 'frame',
+    });
+    expect(persp.rest.startsWith(',scale=1920:1080,setsar=1,fps=30,format=yuv420p[v]')).toBe(true);
+  });
+
+  it('crops a zoom-out to its widest frame and reads the move from the clip in-point', () => {
+    const comp = applyOps(emptyComposition({ fit: 'cover' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceInSec: 2, sourceOutSec: 5, startSec: 0 }),
+      },
+      {
+        op: 'setTransform',
+        clipId: 'a',
+        transform: { scale: 1.4, motion: { scale: 1.2, fromSec: 2.5, toSec: 4.5 } },
+      },
+    ]);
+    const args = compileTimeline(comp, ctx()).steps[0]?.args ?? [];
+    const fc = args[args.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain('scale=2688:1512:force_original_aspect_ratio=increase');
+    expect(parseFilter(fc.slice(fc.indexOf('crop='))).options).toMatchObject({
+      w: 'min(iw,2240)',
+      h: 'min(ih,1260)',
+    });
+    expect(parseFilter(fc.slice(fc.indexOf('perspective='))).options.x0).toBe(
+      'st(0,clip((2+(in-1)/30-2.5)/2,0,1));st(1,1.2/(1.4+-0.2*ld(0)*ld(0)*(3-2*ld(0))));W*(1-ld(1))*0.5',
+    );
+  });
+
+  it('frames a preview of a moving zoom at the zoom its frame shows', () => {
+    const comp = applyOps(emptyComposition({ fit: 'cover' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceInSec: 1, sourceOutSec: 5, startSec: 0 }),
+      },
+      {
+        op: 'setTransform',
+        clipId: 'a',
+        transform: { motion: { scale: 2, fromSec: 1, toSec: 5 } },
+      },
+    ]);
+    const graph = (atSec: number): string => {
+      const args = buildFrameAtPlan(comp, ctx({ output: '/ws/f.jpg' }), atSec).steps[0]?.args ?? [];
+      return args[args.indexOf('-filter_complex') + 1] ?? '';
+    };
+    // Halfway through the move (source 3 s) the eased zoom is 1.5: a still
+    // frame at that zoom, not the moving chain.
+    expect(graph(2)).toContain('scale=2880:1620:force_original_aspect_ratio=increase');
+    expect(graph(2)).not.toContain('perspective');
+    expect(graph(0)).toContain('scale=1920:1080:force_original_aspect_ratio=increase');
+    expect(graph(3.99)).toContain('scale=3840:2160:force_original_aspect_ratio=increase');
+  });
+
+  it('refuses a moving zoom that would show bars, and one on a text clip', () => {
+    const moving = (canvas: Partial<Composition>, transform: Record<string, unknown>) => () =>
+      framed(canvas, transform);
+    expect(moving({}, { motion: { scale: 1.2, fromSec: 0, toSec: 1 } })).toThrow(
+      /zooms over time but shows the whole picture \(fit contain\).*--fit cover/,
+    );
+    expect(
+      moving({ fit: 'cover' }, { scale: 0.8, motion: { scale: 1.2, fromSec: 0, toSec: 1 } }),
+    ).toThrow(/down to 0\.8, below the frame-filling size 1/);
+    const text = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      { op: 'addClip', trackId: 'v0', clip: colorClip({ id: 'k', durationSec: 2, startSec: 0 }) },
+      {
+        op: 'setTransform',
+        clipId: 'k',
+        transform: { motion: { scale: 2, fromSec: 0, toSec: 1 } },
+      },
+    ]);
+    expect(() => compileTimeline(text, ctx())).toThrow(CompileError);
+  });
+
   it('keeps captions and title cards at canvas size on a cover canvas', () => {
     const comp = applyOps(emptyComposition({ width: 1080, height: 1920, fit: 'cover' }), [
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },

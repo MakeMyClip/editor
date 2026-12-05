@@ -287,7 +287,11 @@ function assertCarried(clip: Clip): void {
         'Reset its transform, or export an mp4 instead.',
     );
   }
-  if (clip.kind !== 'media' && t && (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5)) {
+  if (
+    clip.kind !== 'media' &&
+    t &&
+    (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5 || t.motion !== undefined)
+  ) {
     throw new InterchangeError(
       `Clip "${clip.id}" has a zoom or position, which interchange export doesn't carry yet. ` +
         'Reset its transform, or export an mp4 instead.',
@@ -325,6 +329,12 @@ function assertCarried(clip: Clip): void {
 function assertFramingCarried(comp: Composition, clip: Clip): void {
   const f = clipFraming(comp, clip);
   if (isDefaultFraming(f)) return;
+  if (f.motion) {
+    throw new InterchangeError(
+      `Clip "${clip.id}" zooms over time (from ${f.scale} to ${f.motion.scale}), which interchange export doesn't carry yet. ` +
+        `Export an mp4, or remove the move (clip timeline framing ${clip.id} --reset) and zoom in the editor.`,
+    );
+  }
   throw new InterchangeError(
     `Clip "${clip.id}" is reframed (${f.fit}, zoom ${f.scale}, position ${f.x}/${f.y}), which interchange export doesn't carry yet: ` +
       'editors place each clip whole and centered. Export an mp4, or set the timeline to contain ' +
