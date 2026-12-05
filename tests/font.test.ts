@@ -1,7 +1,7 @@
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   fontFileFor,
   glyphWidthsOf,
@@ -353,6 +353,95 @@ describe('glyphWidthsOf', () => {
   it('returns null without metrics tables, and for a missing file', () => {
     expect(glyphWidthsOf(paths.noMetrics as string)).toBeNull();
     expect(glyphWidthsOf(join(dir, 'missing.ttf'))).toBeNull();
+  });
+});
+
+/** `font` with one directory field of `tag`'s entry changed: its offset (+8)
+ *  or its length (+12). */
+function withEntry(font: Buffer, tag: string, field: 'offset' | 'length', value: number): Buffer {
+  const out = Buffer.from(font);
+  for (let i = 0; i < out.readUInt16BE(4); i++) {
+    if (out.toString('latin1', 12 + i * 16, 16 + i * 16) === tag) {
+      out.writeUInt32BE(value, 12 + i * 16 + (field === 'offset' ? 8 : 12));
+    }
+  }
+  return out;
+}
+
+describe('damaged fonts', () => {
+  /** The sizes `Buffer.alloc` was asked for while `run` ran. */
+  function allocations(run: () => void): number[] {
+    const alloc = vi.spyOn(Buffer, 'alloc');
+    try {
+      run();
+      return alloc.mock.calls.map(([size]) => size);
+    } finally {
+      alloc.mockRestore();
+    }
+  }
+
+  /** Each damaged font gets a path of its own: the lookups are cached by path. */
+  async function written(name: string, font: Buffer): Promise<string> {
+    const path = join(dir, `damaged-${name}.ttf`);
+    await writeFile(path, font);
+    return path;
+  }
+
+  it('allocates no more than the file holds when the directory claims more', async () => {
+    const huge = 64 * 1024 * 1024;
+    const font = sfntTables(metricsTables());
+    const manyTables = Buffer.from(font);
+    // 65,535 directory entries claimed, a megabyte of them, in a 300-byte file.
+    manyTables.writeUInt16BE(0xffff, 4);
+    const farCollectionFont = ttc((base) => sfntTables(metricsTables(), base));
+    farCollectionFont.writeUInt32BE(huge, 12);
+    // Whether the damage reaches the cmap, which is all coverage reads.
+    const damaged: [Buffer, boolean][] = [
+      [withEntry(font, 'cmap', 'length', huge), true],
+      [withEntry(font, 'cmap', 'offset', huge), true],
+      [withEntry(font, 'hmtx', 'length', huge), false],
+      [withEntry(font, 'head', 'offset', huge), false],
+      [manyTables, true],
+      [farCollectionFont, true],
+    ];
+    const fonts = await Promise.all(
+      damaged.map(async ([buf, cmapDamaged], i) => ({
+        path: await written(`claims-${i}`, buf),
+        cmapDamaged,
+      })),
+    );
+    const sizes = allocations(() => {
+      for (const { path, cmapDamaged } of fonts) {
+        expect(glyphWidthsOf(path)).toBeNull();
+        if (cmapDamaged) expect(() => readCoverage(path)).toThrow(/damaged or truncated/i);
+        else expect(readCoverage(path)?.(0x41)).toBe(true);
+      }
+    });
+    const largestFile = Math.max(...damaged.map(([buf]) => buf.length));
+    expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(largestFile);
+  });
+
+  it('reads only the advances the metric count names', async () => {
+    // 2,000 advances in hmtx, but hhea counts 3 metrics.
+    const tables = metricsTables().map(([tag, table]): [string, Buffer] =>
+      tag === 'hmtx' ? [tag, hmtxTable([400, 600, 800, ...Array(1997).fill(999)])] : [tag, table],
+    );
+    const path = await written('long-hmtx-table', sfntTables(tables));
+    const sizes = allocations(() => {
+      const widths = glyphWidthsOf(path);
+      expect(widths?.(0x41)).toBeCloseTo(0.6, 6);
+      expect(widths?.(0x43)).toBeCloseTo(0.8, 6);
+    });
+    expect(Math.max(0, ...sizes)).toBeLessThan(2000 * 4);
+  });
+
+  it('skips a damaged font for the next candidate', async () => {
+    const latin = sfnt(3, 10, format12([[0x20, 0x7e]]));
+    const damaged = await written('cmap-past-end', withEntry(latin, 'cmap', 'offset', 1 << 20));
+    expect(glyphWidthsOf(damaged)).toBeNull();
+    const candidates = [damaged, paths.cyrillic as string];
+    expect(fontFileFor('Caption', { always: true, candidates })).toBe(paths.cyrillic);
+    expect(fontFileFor('Жизнь', { candidates })).toBe(paths.cyrillic);
   });
 });
 
