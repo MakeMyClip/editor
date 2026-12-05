@@ -684,7 +684,10 @@ export function parseCmapGlyphIds(cmap: Buffer): ((codePoint: number) => number)
 }
 
 /** The Unicode subtable to read: the full-Unicode one (format 12) when there
- *  is one, else the BMP one (format 4). */
+ *  is one, else the BMP one (format 4). One that FreeType (which drawtext
+ *  draws with) would drop as too short counts as missing: format 4 is read at
+ *  lookup time, so a damaged count would otherwise throw from the first
+ *  lookup rather than here. */
 function unicodeSubtable(cmap: Buffer): { format: 12 | 4; offset: number } | null {
   const count = cmap.readUInt16BE(2);
   let format4: number | null = null;
@@ -693,10 +696,22 @@ function unicodeSubtable(cmap: Buffer): { format: 12 | 4; offset: number } | nul
     const encoding = cmap.readUInt16BE(6 + i * 8);
     const offset = cmap.readUInt32BE(8 + i * 8);
     const isUnicode = platform === 0 || (platform === 3 && (encoding === 1 || encoding === 10));
-    if (!isUnicode) continue;
+    // Neither format is shorter than 16 bytes.
+    if (!isUnicode || offset + 16 > cmap.length) continue;
     const format = cmap.readUInt16BE(offset);
-    if (format === 12) return { format: 12, offset };
-    if (format === 4 && format4 === null) format4 = offset;
+    if (format === 12) {
+      // A 16-byte header, then 12 bytes per group, all inside the subtable's own length.
+      const length = cmap.readUInt32BE(offset + 4);
+      const groups = cmap.readUInt32BE(offset + 12);
+      if (length <= cmap.length - offset && 16 + groups * 12 <= length) {
+        return { format: 12, offset };
+      }
+    } else if (format === 4 && format4 === null) {
+      // 16 bytes of header and padding, then four arrays of 2 bytes per segment.
+      // FreeType reads these to the end of the cmap whatever the length field
+      // says, as some fonts' is too small, so they're checked against that.
+      if (offset + 16 + (cmap.readUInt16BE(offset + 6) / 2) * 8 <= cmap.length) format4 = offset;
+    }
   }
   return format4 === null ? null : { format: 4, offset: format4 };
 }

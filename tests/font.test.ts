@@ -443,6 +443,64 @@ describe('damaged fonts', () => {
     expect(fontFileFor('Caption', { always: true, candidates })).toBe(paths.cyrillic);
     expect(fontFileFor('Жизнь', { candidates })).toBe(paths.cyrillic);
   });
+
+  it('skips a font whose format 4 map claims more segments than it holds', async () => {
+    // 32 bytes of subtable, with segCountX2 claiming 32,767 segments.
+    const sub = Buffer.alloc(32);
+    sub.writeUInt16BE(4, 0);
+    sub.writeUInt16BE(sub.length, 2);
+    sub.writeUInt16BE(0xfffe, 6);
+    const coverageOnly = await written('format4-segments', sfnt(3, 1, sub));
+    expect(readCoverage(coverageOnly)).toBeNull();
+    expect(() => fontFileFor('Жизнь', { candidates: [coverageOnly] })).toThrow(MissingFontError);
+    expect(fontFileFor('Жизнь', { candidates: [coverageOnly, paths.cyrillic as string] })).toBe(
+      paths.cyrillic,
+    );
+    const tables = metricsTables().map(([tag, table]): [string, Buffer] =>
+      tag === 'cmap' ? [tag, cmapTable(sub, 3, 1)] : [tag, table],
+    );
+    expect(glyphWidthsOf(await written('format4-segments-metrics', sfntTables(tables)))).toBeNull();
+  });
+
+  /** A Windows Unicode cmap holding `first` (as UCS-4) and then `second` (as BMP). */
+  function twoSubtables(first: Buffer, second: Buffer): Buffer {
+    const records = Buffer.alloc(4 + 2 * 8);
+    records.writeUInt16BE(2, 2);
+    records.writeUInt16BE(3, 4);
+    records.writeUInt16BE(10, 6);
+    records.writeUInt32BE(records.length, 8);
+    records.writeUInt16BE(3, 12);
+    records.writeUInt16BE(1, 14);
+    records.writeUInt32BE(records.length + first.length, 16);
+    return Buffer.concat([records, first, second]);
+  }
+
+  it('reads the format 4 map when the format 12 one claims more groups than its length holds', () => {
+    // One group of Cyrillic, but a count of 2: the second "group" would be
+    // read from the format 4 subtable that follows.
+    const cyrillic = format12([[0x400, 0x4ff]]);
+    cyrillic.writeUInt32BE(2, 12);
+    const cmap = twoSubtables(cyrillic, format4());
+    expect(parseCmap(cmap)?.(0x41)).toBe(true);
+    expect(parseCmap(cmap)?.(0x416)).toBe(false);
+    expect(parseCmapGlyphIds(cmap)?.(0x41)).toBe(1);
+  });
+
+  it('skips a subtable whose header runs past the end of the cmap', () => {
+    const latin = format12([[0x20, 0x7e]]);
+    const records = Buffer.alloc(4 + 2 * 8);
+    records.writeUInt16BE(2, 2);
+    // First a BMP record pointing at a format 4 tag in the cmap's last 4 bytes…
+    records.writeUInt16BE(3, 4);
+    records.writeUInt16BE(1, 6);
+    records.writeUInt32BE(records.length + latin.length, 8);
+    // …then a UCS-4 record pointing at a sound format 12 map.
+    records.writeUInt16BE(3, 12);
+    records.writeUInt16BE(10, 14);
+    records.writeUInt32BE(records.length, 16);
+    const cmap = Buffer.concat([records, latin, Buffer.from([0, 4, 0, 0])]);
+    expect(parseCmap(cmap)?.(0x41)).toBe(true);
+  });
 });
 
 describe('many-group lookups', () => {
