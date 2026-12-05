@@ -17,6 +17,7 @@ import {
   type MediaClip,
   makeClipId,
   type TextStyle,
+  TextStyleSchema,
 } from './composition.js';
 import { type CompositionOp, textClip, videoTrack } from './ops.js';
 import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './transcript.js';
@@ -66,9 +67,14 @@ export type CaptionStyleName = z.infer<typeof CaptionStyleNameSchema>;
 interface CaptionLook {
   maxWords: number;
   /** The style in pixels of a canvas 1080 px on its short side; `px` scales
-   *  a size to the canvas. */
-  style: (px: (size: number) => number) => Partial<TextStyle>;
+   *  a size to the canvas, up to `max`. */
+  style: (px: (size: number, max?: number) => number) => Partial<TextStyle>;
 }
+
+// The style's limits, which a look scaled up for a big canvas would pass.
+const OUTLINE_MAX = TextStyleSchema.shape.outline.unwrap().shape.width.maxValue ?? undefined;
+const SHADOW_MAX = TextStyleSchema.shape.shadow.unwrap().shape.x.maxValue ?? undefined;
+const PADDING_MAX = TextStyleSchema.shape.padding.unwrap().maxValue ?? undefined;
 
 /** Montserrat where it is installed; elsewhere the system bold, and the
  *  reply says so. */
@@ -81,8 +87,8 @@ const CAPTION_LOOKS: Record<CaptionStyleName, CaptionLook> = {
       fontSize: px(74),
       color: '#FFE600',
       background: null,
-      outline: { width: px(6), color: 'black' },
-      shadow: { x: px(6), y: px(6), color: 'black' },
+      outline: { width: px(6, OUTLINE_MAX), color: 'black' },
+      shadow: { x: px(6, SHADOW_MAX), y: px(6, SHADOW_MAX), color: 'black' },
     }),
   },
   'clean-box': {
@@ -93,7 +99,7 @@ const CAPTION_LOOKS: Record<CaptionStyleName, CaptionLook> = {
       fontSize: px(54),
       color: 'white',
       background: 'black@0.6',
-      padding: px(18),
+      padding: px(18, PADDING_MAX),
     }),
   },
 };
@@ -107,7 +113,9 @@ export function captionLook(
   const look = CAPTION_LOOKS[name];
   return {
     maxWords: look.maxWords,
-    style: look.style((size) => Math.max(1, Math.round(size * scale))),
+    style: look.style((size, max = Number.POSITIVE_INFINITY) =>
+      Math.min(max, Math.max(1, Math.round(size * scale))),
+    ),
   };
 }
 
@@ -178,10 +186,8 @@ export async function planCaptions(
 
   const look = request.preset ? captionLook(request.preset, comp) : undefined;
   const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
-  // The margins are made for what is drawn, the options included; a margin
-  // asked for is kept.
-  const asked = { ...look?.style, ...request.style };
-  const style = { ...defaultCaptionStyle(comp, asked), ...request.style };
+  // The margins are made for what is drawn, the options included.
+  const style = defaultCaptionStyle(comp, { ...look?.style, ...request.style });
   const maxWidth = captionWidthBudget(comp, style);
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor: CaptionFont = (text) => glyphWidthsFor(text, face);
@@ -342,10 +348,11 @@ export function defaultCaptionStyle(comp: Composition, look: Partial<TextStyle> 
   };
   if (comp.height <= comp.width) return style;
   // A box, outline or shadow reaches past the text, so the text keeps that
-  // much further in for all of it to stay inside the safe area too.
+  // much further in for all of it to stay inside the safe area too. A margin
+  // asked for sets the distance from the bottom (or top) edge only.
   const reach = captionReach(style);
   const { side, bottom } = safeArea(comp);
-  return { ...style, margin: { x: side + reach, y: bottom + reach } };
+  return { ...style, margin: { x: side + reach, y: look.margin?.y ?? bottom + reach } };
 }
 
 /** How far caption text keeps from the side edges: inside the safe area with
@@ -354,12 +361,12 @@ export function captionSideMargin(comp: Composition): number {
   return comp.height <= comp.width ? TEXT_EDGE_PX : safeArea(comp).side + BOX_PADDING_PX;
 }
 
-/** How far a caption's drawing reaches past its text: its box, or else its
- *  outline and shadow. */
+/** How far a caption's drawing reaches past its text: its box, or its outline
+ *  and shadow, whichever reaches further. */
 function captionReach(style: TextStyle): number {
-  if (style.background) return style.padding ?? BOX_PADDING_PX;
+  const box = style.background ? (style.padding ?? BOX_PADDING_PX) : 0;
   const shadow = Math.max(Math.abs(style.shadow?.x ?? 0), Math.abs(style.shadow?.y ?? 0));
-  return (style.outline?.width ?? 0) + shadow;
+  return Math.max(box, (style.outline?.width ?? 0) + shadow);
 }
 
 /** Pixels a caption line's text may take between the style's side margins. */

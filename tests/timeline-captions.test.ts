@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runTimeline } from '../src/cli-timeline.js';
 import { fontFileFor, type GlyphWidths } from '../src/ffmpeg/font.js';
 import {
   CaptionError,
@@ -24,6 +25,7 @@ import {
   type Effect,
   emptyComposition,
   findClip,
+  TextStyleSchema,
 } from '../src/timeline/composition.js';
 import {
   applyVerbs,
@@ -661,6 +663,15 @@ describe('caption_speech verb', () => {
     expect(unboxed[0]?.style.margin).toEqual({ x: 151, y: 480 });
     const placed = await captionsOf({ style: 'bold-yellow', margin: 300 });
     expect(placed[0]?.style.margin).toEqual({ x: 163, y: 300 });
+    // A margin from the edge keeps the side inset of what is drawn.
+    const raised = await captionsOf({ style: 'clean-box', margin: 300 });
+    expect(raised[0]?.style.margin).toEqual({ x: 169, y: 300 });
+    // On a box, an outline and shadow that reach past it move the text in.
+    const shadowed = await captionsOf({
+      style: 'clean-box',
+      shadow: { x: 0, y: 50, color: 'black' },
+    });
+    expect(shadowed[0]?.style.margin).toEqual({ x: 201, y: 530 });
     expect(() => EditableVerbSchema.parse({ verb: 'caption_speech', style: 'neon' })).toThrow();
   });
 
@@ -707,6 +718,19 @@ describe('caption_speech verb', () => {
       const { doc } = await applyVerbs([{ verb: 'caption_speech' }], verbCtx());
       expect(doc.tracks.find((t) => t.id === 'captions')?.clips).toHaveLength(2);
       await undoLastDocOp();
+      expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
+    });
+
+    it('refuses a --style with no name before changing the captions', async () => {
+      await writeComposition(cutRecording());
+      for (const args of [
+        ['captions', '--style'],
+        ['captions', '--style', ''],
+      ]) {
+        await expect(runTimeline(args)).rejects.toThrow(
+          '--style must be one of bold-yellow, clean-box, got "".',
+        );
+      }
       expect((await readComposition()).tracks.map((t) => t.id)).toEqual(['v0']);
     });
   });
@@ -770,6 +794,12 @@ describe('captions on a vertical canvas', () => {
       shadow: { x: 4, y: 4 },
     });
     expect(captionLook('clean-box', landscape).style.fontSize).toBe(54);
+    // Scaled up for a big canvas, a look stays inside the style's limits.
+    const huge = emptyComposition({ width: 20000, height: 20000 });
+    const bold = captionLook('bold-yellow', huge).style;
+    expect(bold).toMatchObject({ outline: { width: 40 }, shadow: { x: 100, y: 100 } });
+    expect(captionLook('clean-box', huge).style.padding).toBe(200);
+    expect(() => TextStyleSchema.parse(bold)).not.toThrow();
   });
 
   it('fit their width to the room between the side margins, at the font size', () => {

@@ -904,7 +904,8 @@ export async function runTimeline(args: string[]): Promise<void> {
           `--words must be a whole number from 1 to 12, got "${flags.words}".`,
         );
       }
-      const preset = flags.style ? CaptionStyleNameSchema.safeParse(flags.style) : undefined;
+      const preset =
+        flags.style !== undefined ? CaptionStyleNameSchema.safeParse(flags.style) : undefined;
       if (preset && !preset.success) {
         throw new CaptionError(
           `--style must be one of ${CaptionStyleNameSchema.options.join(', ')}, got "${flags.style}".`,
