@@ -40,7 +40,7 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Captions** | Burned-in captions timed to the words, as short phrases or one word at a time | `clip timeline captions` |
 | **Caption styles** | Ready short-form looks: outlined yellow words, white on a box, the spoken word highlighted or on a box, or one big word that pops in; any installed font by name, with outline, shadow and capitals | `clip timeline captions --style` |
 | **Reframe** | Turns a landscape cut into 9:16, 1:1 or 4:5, filling the frame and choosing the part that shows; zoom and position per clip | `clip timeline reframe` |
-| **Blurred fill** | Shows a clip of another shape whole over a blurred, darkened copy of itself instead of bars: a landscape clip in 9:16, or a phone video in 16:9 | `clip timeline reframe --fit blur` |
+| **Blurred fill** | Shows a clip of another shape whole over a blurred, darkened copy of itself instead of bars: a landscape clip in 9:16, or a phone video in 16:9 | `clip timeline reframe 9:16 --fit blur` |
 | **Loudness** | Evens out the exported mp4's volume to a target (-14 LUFS for YouTube, Shorts, Reels and TikTok; -16 for podcasts), measured in two passes | `clip timeline loudness` |
 | **Shorts from a long recording** | Turns ranges of words from a long recording into a vertical short on a timeline of its own: captioned, at -14 LUFS, with the cuts already made on the recording; the long cut stays as it is | `clip timeline short` |
 | **Editing presets** | Named moves over a stretch of the timeline: punch-in, push-in and pull-back zooms with cuts moved into nearby pauses, a name tag that says who is talking, and an end card after the picture | `clip timeline preset` |

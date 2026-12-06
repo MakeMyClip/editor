@@ -77,7 +77,7 @@ export function FramingSection({
         {effectiveFit === 'cover'
           ? 'The clip fills the frame; position picks the part that shows (0% = its left or top edge).'
           : effectiveFit === 'blur'
-            ? 'The clip shows whole over a blurred copy of itself; position moves it inside the frame.'
+            ? 'Zoom and position adjust the sharp picture. The blurred background stays centered.'
             : 'The clip shows whole; position moves it inside the bars.'}
       </p>
       {note ? <p className="form-hint">{note}</p> : null}

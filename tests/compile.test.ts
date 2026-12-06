@@ -1635,13 +1635,13 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     expect(fc).toBe(
       '[0:v]split=2[blurbg][blurfg];' +
         // The background covers the canvas at a quarter size, centered, goes
-        // to 8-bit before the dimming's 8-bit black and gray points, and is
+        // to limited-range 8-bit for the dimming's black and gray points, and is
         // blurred, dimmed to 75% and scaled back up.
-        '[blurbg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,format=yuv420p,' +
+        '[blurbg]scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,format=yuv420p,' +
         "gblur=sigma=10,lutyuv=y='16+(val-16)*0.75':u='128+(val-128)*0.75':v='128+(val-128)*0.75'," +
         'scale=1080:1920[blurred];' +
         // The picture is framed as contain frames it, then laid over it.
-        '[blurfg]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,' +
+        '[blurfg]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,' +
         "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5'[sharp];" +
         "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5',setsar=1,fps=30,format=yuv420p[v];" +
         '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
@@ -1655,7 +1655,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
       return fc.slice(fc.indexOf('[blurbg]'), fc.indexOf('[blurred]'));
     };
     expect(background({ width: 1920, height: 1080 })).toContain(
-      'scale=480:270:force_original_aspect_ratio=increase,crop=480:270,format=yuv420p,gblur=sigma=10,',
+      'scale=480:270:force_original_aspect_ratio=increase:out_range=tv,crop=480:270,format=yuv420p,gblur=sigma=10,',
     );
     // 4:5 at a quarter is 270x337.5, rounded to even sides.
     expect(background({ width: 1080, height: 1350 })).toContain('crop=270:338,');
@@ -1666,10 +1666,10 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
   it("zooms and positions blur's sharp picture as contain does, over a centered background", () => {
     const { fc } = framed({ width: 1080, height: 1920, fit: 'blur' }, { scale: 1.3, x: 0.2 });
     expect(fc).toContain(
-      '[blurbg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,',
+      '[blurbg]scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,',
     );
     expect(fc).toContain(
-      '[blurfg]scale=1404:2496:force_original_aspect_ratio=decrease:force_divisible_by=2,',
+      '[blurfg]scale=1404:2496:force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,',
     );
     const crop = parseFilter(fc.slice(fc.indexOf('crop=w=')));
     expect(crop.options).toMatchObject({ x: '(iw-ow)*0.2', y: '(ih-oh)*0.5' });

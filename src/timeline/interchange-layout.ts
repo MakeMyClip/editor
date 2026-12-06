@@ -337,8 +337,9 @@ function assertFramingCarried(comp: Composition, clip: Clip): void {
     );
   }
   if (f.fit === 'blur') {
-    const fix =
-      clip.transform?.fit === 'blur'
+    const fix = !isDefaultFraming({ ...f, fit: 'contain' })
+      ? `reset the framing and set the clip to contain (clip timeline framing ${clip.id} --reset --fit contain)`
+      : clip.transform?.fit === 'blur'
         ? `set the clip to contain (clip timeline framing ${clip.id} --fit contain)`
         : 'set the timeline to contain (clip timeline reframe <shape> --fit contain)';
     throw new InterchangeError(

@@ -933,8 +933,8 @@ function framingFilters(
   height: number,
   background: string,
 ): string[] {
-  if (framing.fit === 'blur') return blurredFillFilters(framing, width, height);
   const pad = `color=${quoteColor(background, CANVAS_BACKGROUND)}`;
+  if (framing.fit === 'blur') return blurredFillFilters(framing, width, height);
   if (isDefaultFraming(framing)) {
     return [
       `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
@@ -966,8 +966,8 @@ const BLUR_DIM = 0.75;
  * what overflows at the alignment), laid at the alignment over a copy of
  * itself that covers the canvas, centered, blurred and dimmed. One labelled
  * subgraph that ends in the overlay, so the rest of the clip's chain carries on
- * after it with a comma. The background goes to 8-bit 4:2:0 first, since the
- * dimming's black and gray points are 8-bit values.
+ * after it with a comma. Both overlay inputs use limited range so they share
+ * a black point. The dimming assumes 8-bit luma black at 16 and chroma gray at 128.
  */
 function blurredFillFilters(framing: Framing, width: number, height: number): string[] {
   const { x, y } = framing;
@@ -976,7 +976,7 @@ function blurredFillFilters(framing: Framing, width: number, height: number): st
   const sigma = decimal(Math.min(smallW, smallH) * BLUR_SIGMA_SHARE);
   const dim = (neutral: number): string => `${neutral}+(val-${neutral})*${BLUR_DIM}`;
   const background = [
-    `scale=${smallW}:${smallH}:force_original_aspect_ratio=increase`,
+    `scale=${smallW}:${smallH}:force_original_aspect_ratio=increase:out_range=tv`,
     `crop=${smallW}:${smallH}`,
     'format=yuv420p',
     `gblur=sigma=${sigma}`,
@@ -984,7 +984,7 @@ function blurredFillFilters(framing: Framing, width: number, height: number): st
     `scale=${width}:${height}`,
   ];
   const picture = [
-    `scale=${even(width * framing.scale)}:${even(height * framing.scale)}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+    `scale=${even(width * framing.scale)}:${even(height * framing.scale)}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv`,
     `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
       `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
   ];

@@ -367,7 +367,9 @@ const EDITABLE_VERB_SCHEMAS = [
       .min(MIN_ZOOM)
       .max(MAX_ZOOM)
       .optional()
-      .describe('Zoom: 1 = fitted size, 1.3 = a punch-in, below 1 = smaller with bars.'),
+      .describe(
+        'Zoom: 1 = fitted size, 1.3 = a punch-in, below 1 = smaller, over the blurred copy with fit blur or with bars otherwise.',
+      ),
     x: z
       .number()
       .min(0)

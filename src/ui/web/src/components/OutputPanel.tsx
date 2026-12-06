@@ -9,10 +9,22 @@ const SHAPES = [
   { label: '1:1', ratio: 1 },
   { label: '4:5', ratio: 4 / 5 },
 ] as const;
-const FILLS = [
-  { label: 'Fill frame', fit: 'cover' },
-  { label: 'Show all', fit: 'contain' },
-  { label: 'Blurred fill', fit: 'blur' },
+export const OUTPUT_FILLS = [
+  {
+    label: 'Fill frame',
+    fit: 'cover',
+    hint: 'Clips fill the frame and the overflow is cropped. Pick the part that shows in each clip’s Framing.',
+  },
+  {
+    label: 'Show all',
+    fit: 'contain',
+    hint: 'Clips show whole, with bars where their shape differs.',
+  },
+  {
+    label: 'Blurred fill',
+    fit: 'blur',
+    hint: 'A blurred, darkened copy fills the space around the sharp picture.',
+  },
 ] as const;
 
 const LOUDNESS = [
@@ -22,7 +34,7 @@ const LOUDNESS = [
 ] as const;
 
 type ShapeLabel = (typeof SHAPES)[number]['label'];
-type FillLabel = (typeof FILLS)[number]['label'];
+type FillLabel = (typeof OUTPUT_FILLS)[number]['label'];
 
 /** The loudness choices, plus the timeline's own value when it was set to
  *  another one (CLI or agent), so Apply never turns it off by accident. */
@@ -40,7 +52,7 @@ function shapeOf(width: number, height: number): ShapeLabel | null {
 }
 
 function fillOf(fit: Composition['fit']): FillLabel {
-  return FILLS.find((f) => f.fit === fit)?.label ?? 'Show all';
+  return OUTPUT_FILLS.find((f) => f.fit === fit)?.label ?? 'Show all';
 }
 
 /**
@@ -77,6 +89,7 @@ export function OutputPanel({
   const [open, setOpen] = useState(false);
   const [shape, setShape] = useState(startShape);
   const [fill, setFill] = useState<FillLabel>(fillOf(composition.fit));
+  const selectedFill = OUTPUT_FILLS.find((option) => option.label === fill);
   const [loudness, setLoudness] = useState(labelOf(currentLufs));
   const [note, setNote] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -113,7 +126,7 @@ export function OutputPanel({
   const apply = async () => {
     setNote(null);
     setFailed(false);
-    const fit = FILLS.find((f) => f.label === fill)?.fit;
+    const fit = selectedFill?.fit;
     const targetLufs = loudnessChoices.find((o) => o.label === loudness)?.targetLufs ?? null;
     // Send only what was changed, so a loudness edit never touches the picture.
     const verbs: Verb[] = [];
@@ -149,7 +162,7 @@ export function OutputPanel({
       {open ? (
         <div className="cap-panel" role="dialog" aria-label="Output">
           <Choice label="Shape" options={shapeChoices} value={shape} onChange={setShape} />
-          <Choice label="Fill" options={FILLS} value={fill} onChange={setFill} />
+          <Choice label="Fill" options={OUTPUT_FILLS} value={fill} onChange={setFill} />
           <Choice
             label="Loudness"
             options={loudnessChoices}
@@ -157,11 +170,8 @@ export function OutputPanel({
             onChange={setLoudness}
           />
           <p className="form-hint">
-            {fill === 'Fill frame'
-              ? 'Clips fill the frame and the overflow is cropped. Pick the part that shows in each clip’s Framing.'
-              : 'Clips show whole, with bars where their shape differs.'}{' '}
-            Loudness evens out the mp4's volume: -14 suits YouTube, Shorts, Reels and TikTok, -16
-            podcasts. Undo restores the old settings.
+            {selectedFill?.hint} Loudness evens out the mp4's volume: -14 suits YouTube, Shorts,
+            Reels and TikTok, -16 podcasts. Undo restores the old settings.
           </p>
           {failed && error ? <div className="form-error">{error}</div> : null}
           {note ? <p className="form-hint">{note}</p> : null}

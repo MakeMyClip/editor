@@ -570,6 +570,20 @@ describe('reframe and set_framing', () => {
     ).toThrow();
     expect(() => EditableVerbSchema.parse({ verb: 'set_transform', clipId: 'c1' })).toThrow();
   });
+
+  it('describes the background revealed by zooming out with blurred fill', () => {
+    const { oneOf } = EditableVerbSchema.toJSONSchema();
+    expect(oneOf).toContainEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          verb: expect.objectContaining({ const: 'set_framing' }),
+          scale: expect.objectContaining({
+            description: expect.stringMatching(/below 1.*blurred/i),
+          }),
+        }),
+      }),
+    );
+  });
 });
 
 describe('set_loudness', () => {
