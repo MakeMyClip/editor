@@ -636,7 +636,7 @@ describe('recordedFrameRate', () => {
       [A, media('h264', 10, 24)],
       [B, media('png', 0, 25)],
     ]);
-    expect(recordedFrameRate(refs.get(B))).toBeNull();
+    expect(recordedFrameRate(refs.get(B))).toEqual({ frameSec: 0.04 });
     const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, (id) =>
       recordedFrameRate(refs.get(id)),
     );
@@ -644,11 +644,29 @@ describe('recordedFrameRate', () => {
     expect(plan.warnings).toEqual([]);
   });
 
+  it('keeps the canvas rate when export would drop a still image at the recorded rate', () => {
+    const plan = (footageFps: number) => {
+      const refs = new Map([
+        [A, media('png', 0, 25)],
+        [B, media('h264', 10, footageFps)],
+      ]);
+      return planTarget(doc({ fps: 30 }, [A, B]), { target: 'shorts' }, (id) =>
+        recordedFrameRate(refs.get(id)),
+      );
+    };
+    expect(plan(10).canvas.fps).toBe(30);
+    expect(plan(10).warnings).toEqual([
+      'At 10 fps, export would drop the still image in clip "c0", whose one frame lasts 0.04 s, so the canvas stays at 30 fps. Remove it and set the target again.',
+    ]);
+    expect(plan(15).canvas.fps).toBe(15);
+    expect(plan(15).warnings).toEqual([]);
+  });
+
   it('gives no rate to other image formats or to a source one frame long', () => {
-    expect(recordedFrameRate(media('jpeg2000', 0, 25))).toBeNull();
-    expect(recordedFrameRate(media('jpegxl', 0, 25))).toBeNull();
-    expect(recordedFrameRate(media('targa', 0.04, 25))).toBeNull();
-    expect(recordedFrameRate(media('h264', 0.04, 25))).toBeNull();
+    expect(recordedFrameRate(media('jpeg2000', 0, 25))).toEqual({ frameSec: 0.04 });
+    expect(recordedFrameRate(media('jpegxl', 0, 25))).toEqual({ frameSec: 0.04 });
+    expect(recordedFrameRate(media('targa', 0.04, 25))).toEqual({ frameSec: 0.04 });
+    expect(recordedFrameRate(media('h264', 0.04, 25))).toEqual({ frameSec: 0.04 });
     expect(recordedFrameRate(media('jpeg2000', 10, 24))).toBe(24);
     expect(recordedFrameRate(media('h264', 0.08, 25))).toBe(25);
     expect(recordedFrameRate(media('h264', 10, 0))).toBe(0);

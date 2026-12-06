@@ -469,7 +469,7 @@ Run MakeMyClip Editor's `clip timeline target <tiktok|reels|shorts|youtube>` (or
 
 - **TikTok, Reels and Shorts:** a 1080x1920 canvas, with a picture of another shape cropped to fill it; `--x` picks the part that shows.
 - **YouTube:** 1920x1080 with blurred fill: a picture of another shape is shown whole over a blurred, darkened copy of itself instead of bars.
-- **Frame rate:** the recorded one for YouTube and Shorts; Reels raises anything slower than 30 fps to 30 (29.97 counts as 30); TikTok's is left as it is. The rate stays as it is, with a warning, when a source's rate is unknown, the sources disagree, or a clip would last about a frame or less at the lower rate.
+- **Frame rate:** the recorded one for YouTube and Shorts; Reels raises anything slower than 30 fps to 30 (29.97 counts as 30); TikTok's is left as it is. The rate stays as it is, with a warning, when a source's rate is unknown, the sources disagree, a clip would last about a frame or less at the lower rate, or export would drop a still image at it.
 - **Loudness:** -14 LUFS for all four. No platform publishes a level, so this is the editor's own.
 
 Clips with a fit or zoom of their own keep it. A clip with a moving zoom that takes its fit from the canvas stops `target youtube`, and the error gives the `framing` command that fixes it. Set the target before making captions, which are placed for the canvas they're made on. For a vertical and a YouTube version of one edit, export after `target tiktok`, then run `target youtube`, make the captions again and export again.

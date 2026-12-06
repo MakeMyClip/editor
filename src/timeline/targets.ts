@@ -85,7 +85,7 @@ const PORTRAIT_CAPTIONS =
   'Captions made after it keep clear of the bottom quarter and of 14% of the width at each side. The platform publishes safe zones for ads only, so vertical targets share this one box.';
 const NO_LOUDNESS = `${TARGET_LUFS} LUFS: the platform publishes no loudness target, so this is the level the editor uses for it.`;
 const RECORDED_RATE =
-  "The source's recorded frame rate, when every source on the timeline shares one and no clip would last less than a frame at it; otherwise kept as it is, with a warning.";
+  "The source's recorded frame rate, when every source on the timeline shares one, no clip would last less than a frame at it and export keeps every still image; otherwise kept as it is, with a warning.";
 
 const TIKTOK_STUDIO = 'https://www.tiktok.com/tiktokstudio/upload';
 const YOUTUBE_ENCODING = 'https://support.google.com/youtube/answer/1722171';
@@ -288,9 +288,14 @@ export interface TargetPlan {
   warnings: string[];
 }
 
-/** Recorded frame rate, null for media with no picture rate (audio, a still
- *  image), or 0 or undefined when unknown. */
-export type FrameRateLookup = (mediaId: MediaId) => number | null | undefined;
+/** A still image: no rate of its own, and one frame that lasts `frameSec`. */
+export interface StillImage {
+  frameSec: number;
+}
+
+/** Recorded frame rate, a still image, null for media with no picture
+ *  (audio), or 0 or undefined when unknown. */
+export type FrameRateLookup = (mediaId: MediaId) => number | StillImage | null | undefined;
 
 /** Codecs FFmpeg reads a single image with. */
 const STILL_CODECS = new Set([
@@ -316,17 +321,23 @@ const STILL_CODECS = new Set([
 /**
  * A source's recorded frame rate for `planTarget`. FFmpeg gives a still image
  * a made-up 25 fps and either no duration or one frame's worth, so a picture
- * with no duration in an image codec, or any source one frame long, has no
- * rate to follow; a video with no duration (a browser recording, say) keeps
- * its rate, or 0 when that is unknown too.
+ * with no duration in an image codec, or any source one frame long, is a
+ * still with no rate to follow; a video with no duration (a browser
+ * recording, say) keeps its rate, or 0 when that is unknown too.
  */
-export function recordedFrameRate(ref: MediaRef | undefined): number | null | undefined {
+export function recordedFrameRate(
+  ref: MediaRef | undefined,
+): number | StillImage | null | undefined {
   if (!ref) return undefined;
   const { video } = ref;
   if (video === null) return null;
-  if (ref.durationSec === 0 && STILL_CODECS.has(video.codec)) return null;
-  if (video.fps > 0 && ref.durationSec > 0 && ref.durationSec * video.fps <= 1 + 1e-6) {
-    return null;
+  if (video.fps > 0) {
+    if (ref.durationSec === 0 && STILL_CODECS.has(video.codec)) {
+      return { frameSec: 1 / video.fps };
+    }
+    if (ref.durationSec > 0 && ref.durationSec * video.fps <= 1 + 1e-6) {
+      return { frameSec: ref.durationSec };
+    }
   }
   return video.fps;
 }
@@ -497,9 +508,16 @@ function targetFps(
       // 29.97 is what phones and cameras call 30.
       return comp.fps >= (REELS_MIN_FPS * 1000) / 1001 - 0.005 ? comp.fps : REELS_MIN_FPS;
     case 'recorded': {
-      const { rates, hasUnknownRate } = recordedRates(comp, frameRates);
+      const { rates, hasUnknownRate, stills } = recordedRates(comp, frameRates);
       const [only] = rates;
-      if (rates.length === 1 && only !== undefined && !hasUnknownRate) return only;
+      if (rates.length === 1 && only !== undefined && !hasUnknownRate) {
+        const dropped = only < comp.fps ? droppedStill(comp, stills, only) : undefined;
+        if (!dropped) return only;
+        warnings.push(
+          `At ${only} fps, export would drop the still image in clip "${dropped.id}", whose one frame lasts ${Number(dropped.frameSec.toFixed(3))} s, so the canvas stays at ${comp.fps} fps. Remove it and set the target again.`,
+        );
+        return comp.fps;
+      }
       if (rates.length > 1) {
         const sources = hasUnknownRate ? 'Some sources were' : 'The sources were';
         const unknown = hasUnknownRate
@@ -521,7 +539,7 @@ function targetFps(
 function recordedRates(
   comp: Composition,
   frameRates: FrameRateLookup,
-): { rates: number[]; hasUnknownRate: boolean } {
+): { rates: number[]; hasUnknownRate: boolean; stills: Map<MediaId, number> } {
   const sources = new Set<MediaId>();
   for (const track of comp.tracks) {
     if (track.kind !== 'video') continue;
@@ -530,16 +548,44 @@ function recordedRates(
     }
   }
   const rates = new Set<number>();
+  const stills = new Map<MediaId, number>();
   let hasUnknownRate = false;
   for (const mediaId of sources) {
     const fps = frameRates(mediaId);
     // Audio has no picture rate to follow.
     if (fps === null) continue;
+    if (typeof fps === 'object') {
+      stills.set(mediaId, fps.frameSec);
+      continue;
+    }
     const rate = recordedRate(fps ?? 0);
     if (rate === null) hasUnknownRate = true;
     else rates.add(rate);
   }
-  return { rates: [...rates].sort((a, b) => a - b), hasUnknownRate };
+  return { rates: [...rates].sort((a, b) => a - b), hasUnknownRate, stills };
+}
+
+/** The earliest clip of a still image whose one frame export would drop at
+ *  `fps`. Export keeps the frame when it covers half a frame at the canvas
+ *  rate; the check asks for a little more. */
+function droppedStill(
+  comp: Composition,
+  stills: Map<MediaId, number>,
+  fps: number,
+): { id: string; frameSec: number } | undefined {
+  let earliest: { id: string; frameSec: number; startSec: number } | undefined;
+  for (const track of comp.tracks) {
+    if (track.kind !== 'video') continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== 'media') continue;
+      const frameSec = stills.get(clip.mediaId);
+      if (frameSec === undefined || frameSec * fps >= 0.5 + 1e-6) continue;
+      if (!earliest || clip.startSec < earliest.startSec) {
+        earliest = { id: clip.id, frameSec, startSec: clip.startSec };
+      }
+    }
+  }
+  return earliest && { id: earliest.id, frameSec: earliest.frameSec };
 }
 
 /** A source's rate as the canvas takes it: a standard rate when it is close,
