@@ -1633,21 +1633,22 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
   it('lays the whole picture over a blurred, dimmed copy of itself on a blur canvas', () => {
     const { fc } = framed({ width: 1080, height: 1920, fit: 'blur' });
     expect(fc).toBe(
-      // On the canvas rate first. Each branch gets cloned frames, the sharp
-      // one fewer, and the overlay ends with that shorter input, leaving its
-      // clone out: every source frame, on FFmpeg 6 and 7 alike.
-      '[0:v]fps=30,split=2[blurbg][blurfg];' +
+      '[0:v]split=2[blurbg][blurfg];' +
         // The background covers the canvas at a quarter size, centered, goes
         // to limited-range 8-bit for the dimming's black and gray points, and is
         // blurred, dimmed to 75% and scaled back up.
-        '[blurbg]tpad=stop_mode=clone:stop=2,' +
-        'scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,format=yuv420p,' +
+        '[blurbg]scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,format=yuv420p,' +
         "gblur=sigma=10,lutyuv=y='16+(val-16)*0.75':u='128+(val-128)*0.75':v='128+(val-128)*0.75'," +
-        'scale=1080:1920[blurred];' +
+        'scale=1080:1920,' +
+        // Each branch goes on the canvas rate after its scaling and blur, and
+        // gets cloned frames, the sharp one fewer. The overlay ends with that
+        // shorter input, leaving its clone out: every source frame, on FFmpeg 6
+        // and 7 alike.
+        'fps=30,tpad=stop_mode=clone:stop=2[blurred];' +
         // The picture is framed as contain frames it, then laid over it.
-        '[blurfg]tpad=stop_mode=clone:stop=1,' +
-        'scale=1080:1920:force_original_aspect_ratio=decrease:out_range=tv,' +
-        "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5':exact=1[sharp];" +
+        '[blurfg]scale=1080:1920:force_original_aspect_ratio=decrease:out_range=tv,' +
+        "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5':exact=1," +
+        'fps=30,tpad=stop_mode=clone:stop=1[sharp];' +
         "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5':shortest=1,setsar=1,fps=30,format=yuv420p[v];" +
         '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
     );
@@ -1665,12 +1666,12 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     // 4:5 at a quarter is 270x337.5, rounded to even sides.
     expect(background({ width: 1080, height: 1350 })).toContain('crop=270:338,');
     expect(background({ width: 720, height: 1280 })).toContain('gblur=sigma=6.666667,');
-    expect(background({ width: 720, height: 1280 })).toMatch(/,scale=720:1280$/);
+    expect(background({ width: 720, height: 1280 })).toContain(',scale=720:1280,fps=30,');
   });
 
   it('rounds an odd canvas side down to even, as pad does for the other fits', () => {
     const { fc } = framed({ width: 360, height: 641, fit: 'blur' });
-    expect(fc).toContain(',scale=360:640[blurred];');
+    expect(fc).toContain(',scale=360:640,fps=30,');
     expect(fc).toContain("crop=w='min(iw,360)':h='min(ih,640)'");
     expect(framed({ width: 360, height: 641 }).fc).toContain('pad=360:641:');
   });
@@ -1678,10 +1679,10 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
   it("zooms and positions blur's sharp picture as contain does, over a centered background", () => {
     const { fc } = framed({ width: 1080, height: 1920, fit: 'blur' }, { scale: 1.3, x: 0.2 });
     expect(fc).toContain(
-      '[blurbg]tpad=stop_mode=clone:stop=2,scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,',
+      '[blurbg]scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,',
     );
     expect(fc).toContain(
-      '[blurfg]tpad=stop_mode=clone:stop=1,scale=1404:2496:force_original_aspect_ratio=decrease:out_range=tv,',
+      '[blurfg]scale=1404:2496:force_original_aspect_ratio=decrease:out_range=tv,',
     );
     const crop = parseFilter(fc.slice(fc.indexOf('crop=w=')));
     expect(crop.options).toMatchObject({ x: '(iw-ow)*0.2', y: '(ih-oh)*0.5' });
@@ -1692,7 +1693,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
 
   it('lets a clip take or leave blurred fill whatever the canvas fit', () => {
     const { fc: own } = framed({ width: 1080, height: 1920, fit: 'cover' }, { fit: 'blur' });
-    expect(own).toContain('[0:v]fps=30,split=2[blurbg][blurfg];');
+    expect(own).toContain('[0:v]split=2[blurbg][blurfg];');
     const { fc: whole } = framed({ width: 1080, height: 1920, fit: 'blur' }, { fit: 'contain' });
     expect(whole).not.toContain('split=');
     expect(whole).toContain('force_original_aspect_ratio=decrease,pad=1080:1920:');
@@ -1716,12 +1717,10 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     const graph = (args: string[] | undefined): string =>
       args?.[args.indexOf('-filter_complex') + 1] ?? '';
     const preview = graph(buildFrameAtPlan(comp, ctx({ output: '/ws/f.jpg' }), 1).steps[0]?.args);
-    expect(preview).toContain(
-      ',trim=start=0,fps=30,split=2[blurbg][blurfg];[blurbg]tpad=stop_mode=clone:stop=2,scale=270:480:',
-    );
+    expect(preview).toContain(',trim=start=0,split=2[blurbg][blurfg];[blurbg]scale=270:480:');
     expect(preview).toMatch(/\[blurred\]\[sharp\]overlay=[^;]*,trim=start=1\[v\]$/);
     const atSplitEdit = graph(compileTimeline(comp, ctx()).steps[1]?.args);
-    expect(atSplitEdit).toContain('[0:v]fps=30,split=2[blurbg][blurfg];');
+    expect(atSplitEdit).toContain('[0:v]split=2[blurbg][blurfg];');
     expect(atSplitEdit).toMatch(/\[blurred\]\[sharp\]overlay=[^;]*,trim=duration=4\.5\[v\];/);
   });
 

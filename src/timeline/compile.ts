@@ -974,13 +974,14 @@ const BLUR_DIM = 0.75;
  * How `overlay` ends differs between FFmpeg versions: 6 ends its output at
  * its last frame's timestamp, so the canvas-rate `fps` after it drops that
  * frame, and 7 doesn't. Ending with its shorter input (`shortest`) it leaves
- * out that input's last frame in both, so the picture is put on the canvas
- * rate, the sharp branch gets one cloned frame and the background two, and
- * the overlay ends on the sharp clone: every frame of the source, no more. An
- * odd canvas side is rounded down to even, as `pad` rounds it for the other
- * fits. The sharp picture's own sides may stay odd (`crop` keeps them with
- * `exact`): `overlay` places it on even pixels anyway, and rounding a side
- * under 2 px down to even would leave 0.
+ * out that input's last frame in both, so each branch is put on the canvas
+ * rate (after its scaling and blur, so a sparse source isn't blurred once per
+ * repeated frame), the sharp branch gets one cloned frame and the background
+ * two, and the overlay ends on the sharp clone: every frame of the source, no
+ * more. An odd canvas side is rounded down to even, as `pad` rounds it for
+ * the other fits. The sharp picture's own sides may stay odd (`crop` keeps
+ * them with `exact`): `overlay` places it on even pixels anyway, and rounding
+ * a side under 2 px down to even would leave 0.
  */
 function blurredFillFilters(
   framing: Framing,
@@ -996,22 +997,24 @@ function blurredFillFilters(
   const sigma = decimal(Math.min(smallW, smallH) * BLUR_SIGMA_SHARE);
   const dim = (neutral: number): string => `${neutral}+(val-${neutral})*${BLUR_DIM}`;
   const background = [
-    'tpad=stop_mode=clone:stop=2',
     `scale=${smallW}:${smallH}:force_original_aspect_ratio=increase:out_range=tv`,
     `crop=${smallW}:${smallH}`,
     'format=yuv420p',
     `gblur=sigma=${sigma}`,
     `lutyuv=y=${quoteFilterArg(dim(16))}:u=${quoteFilterArg(dim(128))}:v=${quoteFilterArg(dim(128))}`,
     `scale=${width}:${height}`,
+    `fps=${fps}`,
+    'tpad=stop_mode=clone:stop=2',
   ];
   const picture = [
-    'tpad=stop_mode=clone:stop=1',
     `scale=${even(width * framing.scale)}:${even(height * framing.scale)}:force_original_aspect_ratio=decrease:out_range=tv`,
     `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
       `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}:exact=1`,
+    `fps=${fps}`,
+    'tpad=stop_mode=clone:stop=1',
   ];
   return [
-    `fps=${fps},split=2[blurbg][blurfg];` +
+    'split=2[blurbg][blurfg];' +
       `[blurbg]${background.join(',')}[blurred];` +
       `[blurfg]${picture.join(',')}[sharp];` +
       `[blurred][sharp]overlay=x=${quoteFilterArg(`(W-w)*${x}`)}:y=${quoteFilterArg(`(H-h)*${y}`)}:shortest=1`,
