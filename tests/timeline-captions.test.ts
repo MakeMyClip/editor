@@ -11,9 +11,11 @@ import {
   captionLook,
   captionWidthBudget,
   defaultCaptionStyle,
+  endsSentence,
   fitCaptionStyle,
   groupCaptions,
   joinWords,
+  PAUSE_SEC,
   planCaptions,
   safeArea,
   type TranscriptLookup,
@@ -79,7 +81,417 @@ describe('groupCaptions', () => {
   it('breaks phrases at the word limit and after a sentence ends', () => {
     const words = spoken('a b c d e f g h. i j');
     const cues = groupCaptions(words, 10, 7);
-    expect(cues.map((c) => c.text)).toEqual(['a b c d e f g', 'h.', 'i j']);
+    // Eight words take two captions of up to seven, evened out to four each.
+    expect(cues.map((c) => c.text)).toEqual(['a b c d', 'e f g h.', 'i j']);
+  });
+
+  it('evens out the lines between the breaks it must make, leaving no word alone', () => {
+    const texts = (text: string, maxWords: number): string[] =>
+      groupCaptions(spoken(text), 10, maxWords).map((c) => c.text);
+    expect(texts('one two three four', 3)).toEqual(['one two', 'three four']);
+    // Where lines come out as even either way, the earlier ones stay full.
+    expect(texts('aa bb cc dd ee hh kk', 3)).toEqual(['aa bb cc', 'dd ee', 'hh kk']);
+  });
+
+  it('breaks where the speech pauses or a clause ends', () => {
+    // A breath after "bb", shorter than a pause that starts a caption.
+    const breath = [...spoken('aa bb'), ...spoken('cc dd ee', 1.1)];
+    expect(groupCaptions(breath, 10, 3).map((c) => c.text)).toEqual(['aa bb', 'cc dd ee']);
+    expect(groupCaptions(spoken('aa bb, cc dd ee'), 10, 3).map((c) => c.text)).toEqual([
+      'aa bb,',
+      'cc dd ee',
+    ]);
+  });
+
+  it('recognizes a clause ending before nested closing punctuation', () => {
+    expect(groupCaptions(spoken('aa bb,”) cc the ee'), 10, 3).map((c) => c.text)).toEqual([
+      'aa bb,”)',
+      'cc the ee',
+    ]);
+  });
+
+  it('keeps a closing quote with the words before it', () => {
+    expect(groupCaptions(spoken('aa bb, ” cc dd'), 10, 3).map((c) => c.text)).toEqual([
+      'aa bb, ”',
+      'cc dd',
+    ]);
+  });
+
+  it.each(['“', '‘', '(', '¿', '¡', '“['])(
+    'keeps the opening marks %s with the following word',
+    (mark) => {
+      const cues = groupCaptions(spoken(`he ${mark} said hello`), 10, 3);
+      expect(cues).toHaveLength(2);
+      expect(cues.some((cue) => cue.text.includes(`${mark} said`))).toBe(true);
+    },
+  );
+
+  it('keeps combining accents when checking for English leading words', () => {
+    const words = [...spoken('bb a\u0308'), ...spoken('cc dd ee', 1.08)];
+    expect(groupCaptions(words, 10, 3).map((c) => c.text)).toEqual(['bb a\u0308', 'cc dd ee']);
+  });
+
+  it('balances at the greedy line count even when a fallback font could fit fewer lines', () => {
+    // Adding Ω chooses a font in which even "one two Ω," fits on one line.
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 32 ? undefined : 1.1);
+    const cues = groupCaptions(spoken('one two Ω, go now'), 10, 3, 6.5, fontFor);
+    expect(cues.map((c) => c.text)).toEqual(['one', 'two Ω,', 'go now']);
+  });
+
+  it('does not isolate a word that only fits in the font of a longer line', () => {
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 114 ? 1.05 : undefined);
+    const cues = groupCaptions(spoken('rrrr, Ω hey'), 10, 2, 4.5, fontFor);
+    expect(cues.map((c) => c.text)).toEqual(['rrrr, Ω', 'hey']);
+  });
+
+  it('keeps a word in the cue that is on screen when it starts in the last frame', () => {
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 32 ? undefined : 1.1);
+    const words = [
+      word(0, 'one', 0, 0.35),
+      word(1, 'two', 0.4, 0.8),
+      word(2, 'Ω,', 0.98, 0.985),
+      word(3, 'go', 0.99, 1),
+    ];
+    // Putting "go" on its own would start it at 0.966, before "Ω," is spoken.
+    const cues = groupCaptions(words, 1, 3, 6.5, fontFor, captionFrameMs(30));
+    expect(cues).toMatchObject([
+      { text: 'one', startSec: 0, endSec: 0.4 },
+      { text: 'two Ω, go', startSec: 0.4, endSec: 1 },
+    ]);
+  });
+
+  it('moves a break only when the preceding word gets a full frame', () => {
+    const frameMs = captionFrameMs(30);
+    const oneFrameLater = (400 + frameMs) / 1000;
+    const cuesAt = (startSec: number): ReturnType<typeof groupCaptions> =>
+      groupCaptions(
+        [
+          word(0, 'aa', 0, 0.35),
+          word(1, 'bb,', 0.4, 0.65),
+          word(2, 'cc', startSec, 0.75),
+          word(3, 'dd', 0.8, 1.15),
+        ],
+        2,
+        3,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        frameMs,
+      );
+    for (const startSec of [0.4, oneFrameLater - 0.0001]) {
+      expect(cuesAt(startSec)).toMatchObject([
+        { text: 'aa bb, cc', endSec: 0.8 },
+        { text: 'dd', startSec: 0.8 },
+      ]);
+    }
+    expect(cuesAt(oneFrameLater)).toMatchObject([
+      { text: 'aa bb,', endSec: oneFrameLater },
+      { text: 'cc dd', startSec: oneFrameLater },
+    ]);
+  });
+
+  it('keeps a clause break from turning a readable caption into a flash', () => {
+    const words = [
+      word(0, 'No,', 0, 0.02),
+      word(1, 'no,', 0.02, 0.05),
+      word(2, 'look', 0.054, 0.4),
+      word(3, 'here.', 0.8, 1.1),
+    ];
+    const cues = groupCaptions(
+      words,
+      2,
+      3,
+      Number.POSITIVE_INFINITY,
+      undefined,
+      captionFrameMs(30),
+    );
+    expect(cues).toMatchObject([
+      { text: 'No, no, look', startSec: 0, endSec: 0.8 },
+      { text: 'here.', startSec: 0.8 },
+    ]);
+  });
+
+  it('keeps a short final cue from allowing a flash earlier in the phrase', () => {
+    const words = [
+      word(0, 'No,', 0, 0.02),
+      word(1, 'no,', 0.02, 0.05),
+      word(2, 'look', 0.054, 0.36),
+      word(3, 'here.', 0.4, 0.44),
+    ];
+    const cues = groupCaptions(
+      words,
+      0.44,
+      3,
+      Number.POSITIVE_INFINITY,
+      undefined,
+      captionFrameMs(30),
+    );
+    expect(cues).toMatchObject([
+      { text: 'No, no, look', startSec: 0, endSec: 0.4 },
+      { text: 'here.', startSec: 0.4, endSec: 0.44 },
+    ]);
+  });
+
+  it('keeps a word out of a moved caption that starts after the word ends', () => {
+    const cuesWith = (dd: ClipWord): ReturnType<typeof groupCaptions> =>
+      groupCaptions(
+        [
+          word(0, 'aa', 0, 0.35),
+          word(1, 'bb,', 0.4, 0.75),
+          word(2, 'cc', 0.8, 1.05),
+          dd,
+          word(4, 'ee', 1.2, 1.55),
+        ],
+        2,
+        4,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        captionFrameMs(30),
+      );
+    expect(cuesWith(word(3, 'dd', 0.6, 0.7))).toMatchObject([
+      { text: 'aa bb, cc dd', startSec: 0 },
+      { text: 'ee', startSec: 1.2 },
+    ]);
+    expect(cuesWith(word(3, 'dd', 0.8, 0.8))).toMatchObject([
+      { text: 'aa bb,', startSec: 0 },
+      { text: 'cc dd ee', startSec: 0.8 },
+    ]);
+  });
+
+  it('keeps the greedy cue for a zero-length word in the last frame', () => {
+    const words = [
+      word(0, 'aa', 1.2, 1.55),
+      word(1, 'bb,', 1.6, 1.9),
+      word(2, 'cc', 2.002, 2.034),
+      word(3, 'dd', 2.001, 2.001),
+    ];
+    const cues = groupCaptions(
+      words,
+      2.035,
+      3,
+      Number.POSITIVE_INFINITY,
+      undefined,
+      captionFrameMs(30),
+    );
+    expect(cues).toMatchObject([
+      { text: 'aa bb, cc', startSec: 1.2, endSec: 2.001 },
+      { text: 'dd', startSec: 2.001, endSec: 2.035 },
+    ]);
+  });
+
+  it.each(['שלום', 'a\tb', 'a\nb', '♡\uFE0F'])(
+    'keeps highlightable words off a line that cannot highlight %j',
+    (text) => {
+      const cues = groupCaptions(
+        spoken(`I am ready ${text}`),
+        2,
+        3,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        1,
+        undefined,
+        0,
+        true,
+      );
+      expect(cues.map((c) => c.text)).toEqual(['I am ready', text]);
+    },
+  );
+
+  it('leaves a full frame for the latest word when timestamps are out of order', () => {
+    const words = [
+      word(0, 'aa', 0, 0.35),
+      word(1, 'bb', 0.4, 0.45),
+      word(2, 'cc,', 0.31, 0.4),
+      word(3, 'dd', 0.41, 0.75),
+      word(4, 'wideword', 0.8, 1.15),
+    ];
+    const cues = groupCaptions(words, 2, 4, 8, undefined, captionFrameMs(30));
+    expect(cues).toMatchObject([
+      { text: 'aa bb cc, dd', endSec: 0.8 },
+      { text: 'wideword', startSec: 0.8 },
+    ]);
+  });
+
+  it('checks the held cue duration as well as the time to the next cue', () => {
+    const words = [
+      word(0, 'aa', 0, 0.02),
+      word(1, 'bb,', 0.04, 0.07),
+      word(2, 'cc', 0.6, 0.95),
+      word(3, 'dd', 1, 1.25),
+    ];
+    const cues = groupCaptions(words, 3, 3, Number.POSITIVE_INFINITY, undefined, captionFrameMs(2));
+    expect(cues).toMatchObject([
+      { text: 'aa bb, cc', startSec: 0, endSec: 1 },
+      { text: 'dd', startSec: 1, endSec: 1.65 },
+    ]);
+  });
+
+  it('only moves a break beside a short font cue when the revised line gets 300 ms', () => {
+    const fontFor = (text: string): null | undefined =>
+      /[a-z]/u.test(text) && text.includes('Ж') ? null : undefined;
+    const wordsAt = (startSec: number): ClipWord[] => [
+      word(0, 'aa', 0, 0.25),
+      word(1, 'bb,', 0.255, 0.36),
+      word(2, 'cc', startSec, 0.62),
+      word(3, 'dd', 0.644, 0.649),
+      word(4, 'ee', 0.65, 0.654),
+      word(5, 'Ж', 0.685, 0.705),
+    ];
+    const cuesAt = (startSec: number): ReturnType<typeof groupCaptions> =>
+      groupCaptions(
+        wordsAt(startSec),
+        0.71,
+        3,
+        Number.POSITIVE_INFINITY,
+        fontFor,
+        captionFrameMs(30),
+      );
+    expect(cuesAt(0.386)).toMatchObject([
+      { text: 'aa bb, cc', startSec: 0, endSec: 0.644 },
+      { text: 'dd ee', startSec: 0.644, endSec: 0.685 },
+      { text: 'Ж', startSec: 0.685, endSec: 0.71 },
+    ]);
+    expect(cuesAt(0.385)).toMatchObject([
+      { text: 'aa bb,', startSec: 0, endSec: 0.385 },
+      { text: 'cc dd ee', startSec: 0.385, endSec: 0.685 },
+      { text: 'Ж', startSec: 0.685, endSec: 0.71 },
+    ]);
+  });
+
+  it('keeps all captions in a stretch longer than the function argument limit', () => {
+    const count = 150_000;
+    const words = Array.from({ length: count }, (_, i) => word(i, 'aa', i * 0.4, i * 0.4 + 0.35));
+    const cues = groupCaptions(words, count * 0.4, 2, textWidthEm('aa'));
+    expect(cues).toHaveLength(count);
+  });
+
+  it('bounds the search in a long stretch with room for fewer lines in a fallback font', () => {
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 32 ? undefined : 1.1);
+    // Greedy uses three lines per repetition, though the fallback fits longer lines.
+    const repetitions = 6_000;
+    const words = spoken('one two Ω go now '.repeat(repetitions).trimEnd());
+    const start = performance.now();
+    const cues = groupCaptions(words, words.length * 0.4, 3, 6.5, fontFor);
+    expect(performance.now() - start).toBeLessThan(3_000);
+    expect(cues).toHaveLength(repetitions * 3);
+    expect(cues.flatMap((cue) => cue.words.map((w) => w.text))).toEqual(words.map((w) => w.text));
+  });
+
+  it('starts a line with a word that leads into the next rather than ending on one', () => {
+    // The picked mock's words, timings and breaks, on lines as wide as "that changed".
+    const mock = [
+      word(0, 'This', 0.2, 0.42),
+      word(1, 'is', 0.42, 0.58),
+      word(2, 'the', 0.58, 0.72),
+      word(3, 'one', 0.72, 1.02),
+      word(4, 'trick', 1.02, 1.4),
+      word(5, 'that', 1.55, 1.72),
+      word(6, 'changed', 1.72, 2.1),
+      word(7, 'everything', 2.1, 2.75),
+    ];
+    const room = textWidthEm('that changed');
+    expect(groupCaptions(mock, 3.4, 3, room).map((c) => c.text)).toEqual([
+      'This is',
+      'the one trick',
+      'that changed',
+      'everything',
+    ]);
+  });
+
+  it("keeps the first caption's start and the last one's end at the clip edges", () => {
+    // A clip that starts and ends between milliseconds.
+    const words = [
+      word(0, 'one', 0.0004, 0.3),
+      word(1, 'two', 0.4, 0.7),
+      word(2, 'three', 0.8, 1.1),
+      word(3, 'four', 1.2, 1.5),
+    ];
+    expect(
+      groupCaptions(words, 1.6666667, 3, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
+    ).toMatchObject([
+      { text: 'one two', startSec: 0, endSec: 0.8 },
+      { text: 'three four', startSec: 0.8, endSec: 1.666 },
+    ]);
+    // A line whose word starts in the clip's last frame still starts a frame early.
+    const late = [
+      word(0, 'aa', 4.8, 4.85),
+      word(1, 'bb', 4.86, 4.9),
+      word(2, 'cc', 4.97, 4.99),
+      word(3, 'dd', 4.975, 5),
+    ];
+    expect(
+      groupCaptions(late, 5, 3, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
+    ).toMatchObject([
+      { text: 'aa bb cc', startSec: 4.8, endSec: 4.966 },
+      { text: 'dd', startSec: 4.966, endSec: 5 },
+    ]);
+  });
+
+  it('preserves the final cue end with out-of-order timestamps', () => {
+    const words = [
+      word(0, 'aa', 0, 0.35),
+      word(1, 'bb,', 0.4, 0.75),
+      word(2, 'cc', 0.8, 1.05),
+      word(3, 'dd', 1.1, 1.25),
+      word(4, 'ee', 0.95, 0.96),
+    ];
+    const cues = groupCaptions(
+      words,
+      2,
+      3,
+      Number.POSITIVE_INFINITY,
+      undefined,
+      captionFrameMs(30),
+    );
+    expect(cues.at(-1)?.endSec).toBe(1.4);
+  });
+
+  it('keeps every word, the limits and a frame a caption, however the speech is timed', () => {
+    let seed = 7;
+    const random = (): number => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const ms = (sec: number): number => Math.round(sec * 1000) / 1000;
+    const floorMs = (sec: number): number => Math.floor(sec * 1000 + 1e-6) / 1000;
+    const texts = ['so', 'the', 'trick', 'everything', 'I', 'changed', 'a', 'WOW'];
+    for (let run = 0; run < 300; run++) {
+      const maxWords = [2, 3, 5, 7][run % 4] as number;
+      const frameMs = [1, 34, 42][run % 3] as number;
+      const room = 3 + random() * 10;
+      const words: ClipWord[] = [];
+      let at = random();
+      const count = 2 + Math.floor(random() * 30);
+      for (let index = 0; index < count; index++) {
+        const mark = random();
+        const text = `${texts[Math.floor(random() * texts.length)]}${mark < 0.1 ? '.' : mark < 0.2 ? ',' : ''}`;
+        const length = 0.05 + random() * 0.4;
+        words.push(word(index, text, ms(at), ms(at + length)));
+        // Starts at least 0.1 s apart, so no two words must share a caption.
+        at += length + 0.05 + (random() < 0.15 ? random() : random() * 0.2);
+      }
+      const last = words[words.length - 1] as ClipWord;
+      const endSec = last.startSec + 0.1 + random() * 0.6;
+      const cues = groupCaptions(words, endSec, maxWords, room, undefined, frameMs);
+      expect(cues.flatMap((c) => c.words.map((w) => w.text))).toEqual(words.map((w) => w.text));
+      cues.forEach((cue, i) => {
+        expect(Math.round((cue.endSec - cue.startSec) * 1000)).toBeGreaterThanOrEqual(frameMs);
+        expect(cue.startSec).toBeGreaterThanOrEqual(cues[i - 1]?.endSec ?? 0);
+        expect(cue.words.length).toBeLessThanOrEqual(maxWords);
+        if (cue.words.length > 1) expect(textWidthEm(cue.text)).toBeLessThanOrEqual(room);
+        // A sentence end or a pause always ends a caption.
+        cue.words.slice(1).forEach((w, k) => {
+          const before = words[words.findIndex((x) => x.startSec === w.startSec) - 1] as ClipWord;
+          expect(endsSentence(cue.words[k]?.text ?? '')).toBe(false);
+          expect(w.startSec - before.endSec).toBeLessThanOrEqual(PAUSE_SEC);
+        });
+      });
+      expect(cues[0]?.startSec).toBe(ms(words[0]?.startSec ?? 0));
+      expect(cues.at(-1)?.endSec).toBe(floorMs(Math.min(last.endSec + 0.4, endSec)));
+    }
   });
 
   it('shows one word at a time with maxWords 1, holding each until the next', () => {
@@ -989,7 +1401,7 @@ describe('caption_speech verb', () => {
         await lowerVerb(vertical, { verb: 'caption_speech', clipId: 'a', ...verb }, verbCtx())
       ).flatMap((op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip] : []));
     const bold = await captionsOf({ style: 'bold-yellow', color: 'white', uppercase: true });
-    expect(bold.map((c) => c.text)).toEqual(['first part of', 'it']);
+    expect(bold.map((c) => c.text)).toEqual(['first part', 'of it']);
     expect(bold[0]?.style).toMatchObject({
       fontFamily: 'Montserrat',
       fontWeight: 700,
@@ -1042,15 +1454,21 @@ describe('caption_speech verb', () => {
     const highlighted = await captionsOf(vertical, 'word-highlight');
     expect(highlighted.map((c) => [c.text, c.startSec, c.words])).toEqual([
       [
-        'first part of',
+        'first part',
         0,
         [
           { text: 'first', startSec: 0 },
           { text: 'part', startSec: 0.4 },
-          { text: 'of', startSec: 0.8 },
         ],
       ],
-      ['it', 1.2, [{ text: 'it', startSec: 0 }]],
+      [
+        'of it',
+        0.8,
+        [
+          { text: 'of', startSec: 0 },
+          { text: 'it', startSec: 0.4 },
+        ],
+      ],
     ]);
     expect(highlighted[0]?.style).toMatchObject({
       color: 'white',
@@ -1114,10 +1532,12 @@ describe('caption_speech verb', () => {
         transcripts,
         counter(),
       );
+      // A plain look keeps each token as a word with its own time, and breaks
+      // after the comma rather than leave "!)" to start a line.
       expect(applyOps(currentDoc, plain.ops).tracks[1]?.clips).toMatchObject([
         { text: '!', startSec: 0 },
-        { text: 'Well, hello', startSec: 0.4 },
-        { text: '!)', startSec: 1.6 },
+        { text: 'Well,', startSec: 0.4 },
+        { text: 'hello!)', startSec: 1.2 },
       ]);
     },
   );
@@ -1763,6 +2183,69 @@ describe('captions in a transcript that mixes scripts', () => {
     if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
     else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
     await rm(dir, { recursive: true, force: true });
+  });
+
+  describe('when one font covers Latin and Hebrew', () => {
+    beforeEach(async () => {
+      const font = join(dir, 'latin-hebrew.ttf');
+      await writeFile(
+        font,
+        metricFont([
+          [0x20, 0x7e, 0.5],
+          [0x5d0, 0x5ea, 0.5],
+        ]),
+      );
+      process.env.MAKEMYCLIP_FALLBACK_FONT = font;
+      currentDoc = cutRecording();
+    });
+
+    it('keeps a greedy break when moving it would lose Latin word highlights', async () => {
+      const transcript = transcriptOf(M, [
+        word(0, 'really', 0, 0.4),
+        word(1, 'שלום', 0.78, 0.84),
+        word(2, 'cc', 0.8, 1.15),
+        word(3, 'dd', 1.2, 1.55),
+      ]);
+      const plan = await planCaptions(
+        currentDoc,
+        {
+          clipId: 'a',
+          preset: 'word-highlight',
+          style: { fontSize: 200, fontFamily: undefined, fontWeight: 400 },
+        },
+        lookup(new Map([[M, transcript]])),
+        counter(),
+      );
+      expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips).toMatchObject([
+        { text: 'really שלום', startSec: 0, durationSec: 0.8 },
+        {
+          text: 'cc dd',
+          startSec: 0.8,
+          words: [
+            { text: 'cc', startSec: 0 },
+            { text: 'dd', startSec: 0.4 },
+          ],
+        },
+      ]);
+    });
+
+    it('balances plain captions without penalizing mixed scripts', async () => {
+      const words = spoken('שלום my friends old and new').map((w) => ({
+        ...w,
+        startSec: w.startSec * 0.75,
+        endSec: w.endSec * 0.75,
+      }));
+      const plan = await planCaptions(
+        currentDoc,
+        { clipId: 'a', maxWords: 5 },
+        lookup(new Map([[M, transcriptOf(M, words)]])),
+        counter(),
+      );
+      expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips).toMatchObject([
+        { text: 'שלום my friends old' },
+        { text: 'and new' },
+      ]);
+    });
   });
 
   it('fit each line by the font export draws it with, so none leaves the safe area', async () => {

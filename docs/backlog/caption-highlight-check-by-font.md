@@ -1,0 +1,3 @@
+# Score caption highlights with export's own check
+
+When `groupCaptions` balances a highlight style's lines, it checks which lines export can highlight a word at a time from their text alone (`wordLayoutTextIssue`, plus variation selectors). Export's `wordLayout` in `src/timeline/compile.ts` also checks the font: a format character the font gives an advance, such as a soft hyphen in Arial, makes it draw the whole line. So balancing can move a word onto such a line and lose its highlight, for example `cc` in `aa bb cc co­op` (with a soft hyphen in `co­op`). Share one predicate between export and the balancer that takes the font into account, in place of the text-only copy in `src/timeline/captions.ts`.

@@ -1,0 +1,3 @@
+# Carry a pop over a split by the word, not the caption text
+
+`planCaptions` in `src/timeline/captions.ts` carries a pop over a plain split only when the caption before the split has the same text as the one after it. With `one-word` and `--words` above 1, the caption before the split usually holds more than the carried word (balanced lines avoid leaving it alone), so the word pops again after the split. For example, "aa bb / cc dd." with "dd." said across a split at 1.8 s gives "dd.@1.8" with no carried pop. Match the caption after the split by the word it carries (its first word and when it is said) instead of by the whole text.
