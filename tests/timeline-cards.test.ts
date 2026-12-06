@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runTimeline } from '../src/cli-timeline.js';
-import { captionLook, defaultCaptionStyle } from '../src/timeline/captions.js';
+import * as captions from '../src/timeline/captions.js';
 import { CARD_TRACK, type CardPlan } from '../src/timeline/cards.js';
 import { type CompileContext, compileTimeline } from '../src/timeline/compile.js';
 import {
@@ -248,8 +248,8 @@ describe('name-tag', () => {
   it('warns when one-word captions show at its height, not when captions sit on their line', async () => {
     const captioned = (look: 'one-word' | 'word-highlight'): Composition => {
       const comp = shot();
-      const { margin, ...rest } = captionLook(look, comp).style;
-      const style = defaultCaptionStyle(comp, rest, margin);
+      const { margin, ...rest } = captions.captionLook(look, comp).style;
+      const style = captions.defaultCaptionStyle(comp, rest, margin);
       return applyOps(comp, [
         { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
         {
@@ -577,6 +577,19 @@ describe('author card CLI options', () => {
     expect((await readComposition()).tracks.at(-1)?.clips).toMatchObject([
       { text: 'Alex', startSec: 10 },
     ]);
+  });
+
+  it('refuses an uncovered card line during dry-run and before writing', async () => {
+    const cta = 'Follow 李';
+    vi.spyOn(captions, 'captionFonts').mockReturnValue((line) => (line === cta ? null : undefined));
+    const before = await readComposition();
+    const args = ['preset', 'end-card', '10', '13', '--name', 'Alex', '--cta', cta];
+    for (const flags of [['--dry-run'], []]) {
+      await expect(runTimeline([...args, ...flags])).rejects.toThrow(
+        /call to action "Follow 李".*--font-family.*fontFamily/,
+      );
+      expect(await readComposition()).toEqual(before);
+    }
   });
 
   it('preserves --dry-run around missing card values and accepts literal dashes in text', async () => {

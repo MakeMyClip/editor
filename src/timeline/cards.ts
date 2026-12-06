@@ -170,7 +170,13 @@ export function planCard(
   const placed = placeLines(comp, card, lines);
   const warnings = new Set<string>();
   const texts = placed.map((line) => {
-    const widths = captionFonts({ family, weight: line.weight })(line.text) ?? undefined;
+    const widths = captionFonts({ family, weight: line.weight })(line.text);
+    if (widths === null) {
+      throw new CardError(
+        `No font tried has every character in the ${card}'s ${line.label} "${line.text}". ` +
+          'Pass --font-family (fontFamily) with an installed font that covers the whole line.',
+      );
+    }
     const size = fitSize(line, widths);
     const padding = line.padding ?? 0;
     if (

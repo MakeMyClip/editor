@@ -1,10 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execa } from 'execa';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { probe } from '../../src/ffmpeg/probe.js';
-import { listFilters, resolveFfmpeg } from '../../src/ffmpeg/run.js';
+import { listFilters, runFfmpeg } from '../../src/ffmpeg/run.js';
 import { buildFrameAtPlan, compileTimeline } from '../../src/timeline/compile.js';
 import { type Composition, emptyComposition } from '../../src/timeline/composition.js';
 import { applyOps, colorClip, videoTrack } from '../../src/timeline/ops.js';
@@ -31,12 +30,21 @@ afterEach(async () => {
 /** The RGB pixels of an image file, or of frame `frame` of a video. */
 async function pixels(file: string, frame?: number): Promise<Buffer> {
   const select = frame === undefined ? [] : ['-vf', `select=eq(n\\,${frame})`, '-frames:v', '1'];
-  const { stdout } = await execa(
-    resolveFfmpeg().path,
-    ['-v', 'error', '-i', file, ...select, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
-    { encoding: 'buffer' },
-  );
-  return Buffer.from(stdout);
+  const raw = `${file}.${frame ?? 0}.rgb`;
+  await runFfmpeg([
+    '-v',
+    'error',
+    '-i',
+    file,
+    ...select,
+    '-f',
+    'rawvideo',
+    '-pix_fmt',
+    'rgb24',
+    '-y',
+    raw,
+  ]);
+  return readFile(raw);
 }
 
 interface Box {
