@@ -23,6 +23,7 @@ import {
   drawnText,
   type MediaClip,
   makeClipId,
+  type TextClip,
   type TextStyle,
   TextStyleSchema,
   type TextWord,
@@ -256,15 +257,14 @@ export async function planCaptions(
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor = captionFonts(face);
   const drawn = (text: string): string => drawnText(text, style);
+  // Captions that start with a word said across a plain split, which the clip
+  // before captions too.
+  const carried: TextClip[] = [];
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) => {
     const words = captionedWords(comp, transcript, clip);
-    // A word said across a plain split popped in on the clip before; the
-    // caption it starts here carries that pop on rather than popping again.
-    const firstSaidSec = transcript.words[words[0]?.index ?? -1]?.startSec;
-    const carriedPopSec =
-      style.pop && plainSplitBefore(comp, clip) && firstSaidSec !== undefined
-        ? roundMs(firstSaidSec - clip.sourceInSec)
-        : 0;
+    const isFirstCarried =
+      Boolean(plainSplitBefore(comp, clip)) &&
+      (transcript.words[words[0]?.index ?? -1]?.startSec ?? clip.sourceInSec) < clip.sourceInSec;
     return groupCaptions(
       words,
       clipEndSec(clip),
@@ -274,29 +274,42 @@ export async function planCaptions(
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
       drawn,
       gapEm,
-    ).map(
-      (cue, i): CompositionOp => ({
-        op: 'addClip',
-        trackId,
-        clip: textClip({
-          id: mintId(),
-          text: cue.text,
-          startSec: cue.startSec,
-          durationSec: roundMs(cue.endSec - cue.startSec),
-          // A highlight draws the word being spoken, so it keeps when each is.
-          ...(style.highlight && { words: wordTimes(cue) }),
-          ...(i === 0 && carriedPopSec < 0 && { popStartSec: carriedPopSec }),
-          style: fitCaptionStyle(
-            drawn(cue.text),
-            style,
-            comp,
-            widthsFor(drawn(cue.text)) ?? undefined,
-            (cue.words.length - 1) * wordGapPx(style),
-          ),
-        }),
-      }),
-    );
+    ).map((cue, i): CompositionOp => {
+      const caption = textClip({
+        id: mintId(),
+        text: cue.text,
+        startSec: cue.startSec,
+        durationSec: roundMs(cue.endSec - cue.startSec),
+        // A highlight draws the word being spoken, so it keeps when each is.
+        ...(style.highlight && { words: wordTimes(cue) }),
+        style: fitCaptionStyle(
+          drawn(cue.text),
+          style,
+          comp,
+          widthsFor(drawn(cue.text)) ?? undefined,
+          (cue.words.length - 1) * wordGapPx(style),
+        ),
+      });
+      if (i === 0 && isFirstCarried) carried.push(caption);
+      return { op: 'addClip', trackId, clip: caption };
+    });
   });
+  // Where the caption before the split popped the same text in, the one after
+  // carries that pop on rather than popping again.
+  const captionsNow = [...kept, ...added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []))];
+  for (const caption of carried) {
+    const popped = captionsNow.find(
+      (c): c is TextClip =>
+        c.kind === 'text' &&
+        c !== caption &&
+        Boolean(c.style.pop && caption.style.pop) &&
+        c.text === caption.text &&
+        Math.abs(clipEndSec(c) - caption.startSec) < 1e-4,
+    );
+    if (popped) {
+      caption.popStartSec = roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec);
+    }
+  }
 
   // The caption track sits above the picture, so the picture can't hide it; one
   // left under it (the picture moved up a track since) is lifted to the top.

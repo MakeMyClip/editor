@@ -569,12 +569,8 @@ describe('planCaptions', () => {
         clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
       },
     ]);
-    const plan = await planCaptions(
-      currentDoc,
-      { preset: 'one-word' },
-      lookup(new Map([[M, RECORDING]])),
-      counter(),
-    );
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const plan = await planCaptions(currentDoc, { preset: 'one-word' }, transcripts, counter());
     const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
     // The second "of" pops as from 0.8 s, 0.2 s before its clip, so it doesn't pop again.
     expect(
@@ -587,6 +583,25 @@ describe('planCaptions', () => {
       ['it', undefined],
     ]);
     expect(captions.every((c) => c.kind === 'text' && c.style.pop)).toBe(true);
+    // Captioned in a look that doesn't pop before the split, the word pops in
+    // after it as a new caption would.
+    const unpopped = applyOps(
+      currentDoc,
+      (await planCaptions(currentDoc, { preset: 'bold-yellow' }, transcripts, counter())).ops,
+    );
+    const after = await planCaptions(
+      unpopped,
+      { clipId: 'b', preset: 'one-word' },
+      transcripts,
+      counter(),
+    );
+    const firstAfter = after.ops.find((op) => op.op === 'addClip');
+    expect(firstAfter?.op === 'addClip' && firstAfter.clip).toMatchObject({ text: 'of' });
+    expect(
+      firstAfter?.op === 'addClip' &&
+        firstAfter.clip.kind === 'text' &&
+        firstAfter.clip.popStartSec,
+    ).toBeUndefined();
   });
 
   it('adds no word to a plain split that the clip before it left out', async () => {
