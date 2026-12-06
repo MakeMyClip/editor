@@ -1210,12 +1210,12 @@ describe('compileTimeline — text over the picture (captions)', () => {
       captioned([popped(3.5)]),
       ctx({ fontFor: () => undefined }),
     ).steps;
-    expect(drawtexts(steps[0]?.args)[0]?.fontsize).toBe('100*(1+0.14*max(0,1-(t-(3.5))/0.1))');
+    expect(drawtexts(steps[0]?.args)[0]?.fontsize).toBe('100*(1+0.14*clip(1-(t-(3.5))/0.1,0,1))');
     // The second segment starts after the pop is over.
-    expect(drawtexts(steps[1]?.args)[0]?.fontsize).toBe('100*(1+0.14*max(0,1-(t-(-0.5))/0.1))');
+    expect(drawtexts(steps[1]?.args)[0]?.fontsize).toBe('100*(1+0.14*clip(1-(t-(-0.5))/0.1,0,1))');
     const fast = compileTimeline(captioned([popped(1)], 2), ctx({ fontFor: () => undefined }));
     expect(drawtexts(fast.steps[0]?.args)[0]?.fontsize).toBe(
-      '100*(1+0.14*max(0,1-(t-(0.5))/0.05))',
+      '100*(1+0.14*clip(1-(t-(0.5))/0.05,0,1))',
     );
     // A caption split from one carries on the pop that started before it.
     const carried = compileTimeline(
@@ -1223,7 +1223,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
       ctx({ fontFor: () => undefined }),
     );
     expect(drawtexts(carried.steps[0]?.args)[0]?.fontsize).toBe(
-      '100*(1+0.14*max(0,1-(t-(0.95))/0.1))',
+      '100*(1+0.14*clip(1-(t-(0.95))/0.1,0,1))',
     );
   });
 

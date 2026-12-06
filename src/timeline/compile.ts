@@ -588,16 +588,7 @@ function clipChains(
       `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${clipPairKey(clip.id, id)}`,
     );
 
-  // Each word drawn on its own adds two filters, which FFmpeg runs on every
-  // frame of the clip; past a budget, the clip's captions are drawn whole.
-  const shown = overlays.filter(
-    (o) => Math.min(clipEndSec(o), end) - Math.max(o.startSec, clip.startSec) > ABUT_EPSILON,
-  );
-  const isWordByWord =
-    [...(clip.kind === 'text' ? [clip] : []), ...shown].reduce(
-      (sum, text) => sum + (text.style.highlight ? (text.words?.length ?? 0) : 0),
-      0,
-    ) <= MAX_HIGHLIGHTED_WORDS;
+  const isWordByWord = highlightedWordsOver(clip, overlays) <= MAX_HIGHLIGHTED_WORDS;
 
   if (clip.kind === 'text') {
     const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
@@ -1180,7 +1171,8 @@ function drawtextFilter(
   const pos = place ?? anchorPosition(style.anchor, style.margin);
   const highlight = place?.look === 'highlight' ? style.highlight : undefined;
   const size = pop
-    ? `${style.fontSize}*(1+${POP_SCALE}*max(0,1-(t-(${pop.atSec}))/${pop.sec}))`
+    ? // Clamped both ways, so a caption not yet on screen isn't sized huge.
+      `${style.fontSize}*(1+${POP_SCALE}*clip(1-(t-(${pop.atSec}))/${pop.sec},0,1))`
     : `${style.fontSize}`;
   const color = highlight?.color ?? style.color;
   const filterOpts = [`textfile=${quoteFilterArg(textfile)}`];
@@ -1225,6 +1217,22 @@ function drawtextFilter(
  *  highlighted for, a word at a time; FFmpeg slows with every filter in a
  *  segment, and past this the captions are drawn whole. */
 export const MAX_HIGHLIGHTED_WORDS = 300;
+
+/**
+ * How many words the text over a picture clip would highlight a word at a
+ * time: a text clip's own, and those of the text clips drawn over it. Each
+ * adds two filters, which FFmpeg runs on every frame of the clip.
+ */
+export function highlightedWordsOver(clip: Clip, overlays: readonly TextClip[]): number {
+  const end = clipEndSec(clip);
+  const over = overlays.filter(
+    (o) => Math.min(clipEndSec(o), end) - Math.max(o.startSec, clip.startSec) > ABUT_EPSILON,
+  );
+  return [...(clip.kind === 'text' ? [clip] : []), ...over].reduce(
+    (sum, text) => sum + (text.style.highlight ? (text.words?.length ?? 0) : 0),
+    0,
+  );
+}
 
 /** Inset of anchored text from the frame edges when its style sets none. */
 export const TEXT_EDGE_PX = 40;

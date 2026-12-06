@@ -604,6 +604,35 @@ describe('planCaptions', () => {
     ).toBeUndefined();
   });
 
+  it('carries a pop on over a split between milliseconds', async () => {
+    // At 29/30 s, the caption before ends on 0.966 s and the one after starts on 0.967 s.
+    const at = 29 / 30;
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: at, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: at, sourceOutSec: 2, startSec: at }),
+      },
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'one-word' },
+      lookup(new Map([[M, RECORDING]])),
+      counter(),
+    );
+    const of = applyOps(currentDoc, plan.ops)
+      .tracks[1]?.clips.filter((c) => c.kind === 'text' && c.text === 'of')
+      .map((c) => [c.startSec, c.kind === 'text' && c.popStartSec]);
+    expect(of?.[1]?.[0]).toBe(0.967);
+    expect(of?.[1]?.[1]).toBeCloseTo(0.8 - 0.967, 6);
+  });
+
   it('adds no word to a plain split that the clip before it left out', async () => {
     // A cut left only the end of "part" (0.4–0.75) on x, which then split at 0.7.
     currentDoc = applyOps(emptyComposition(), [
@@ -899,7 +928,9 @@ describe('caption_speech verb', () => {
       counter(),
     );
     expect(highlighted.warnings).toContainEqual(
-      expect.stringMatching(new RegExp(`clip "a" have ${over} words.*drawn whole.*timeline split`)),
+      expect.stringMatching(
+        new RegExp(`clip "a" have ${over} highlighted words.*drawn whole.*timeline split`),
+      ),
     );
     const plain = await planCaptions(currentDoc, { preset: 'bold-yellow' }, talk(over), counter());
     expect(plain.warnings.join(' ')).not.toMatch(/drawn whole/);
@@ -911,6 +942,26 @@ describe('caption_speech verb', () => {
       counter(),
     );
     expect(fits.warnings.join(' ')).not.toMatch(/drawn whole/);
+    // Counted over every caption track on the clip.
+    const half = Math.ceil(over / 2);
+    currentDoc = long(half);
+    const first = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      talk(half),
+      counter(),
+    );
+    expect(first.warnings.join(' ')).not.toMatch(/drawn whole/);
+    currentDoc = applyOps(currentDoc, first.ops);
+    const second = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight', track: 'captions-2' },
+      talk(half),
+      counter(),
+    );
+    expect(second.warnings).toContainEqual(
+      expect.stringMatching(new RegExp(`clip "a" have ${2 * half} highlighted words`)),
+    );
   });
 
   it('warns that captions on a box of their own are drawn without the word highlight', async () => {

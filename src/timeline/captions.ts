@@ -8,6 +8,7 @@ import {
 } from '../ffmpeg/font.js';
 import {
   BOX_PADDING_PX,
+  highlightedWordsOver,
   isDrawnByAdvances,
   MAX_HIGHLIGHTED_WORDS,
   POP_SCALE,
@@ -261,13 +262,8 @@ export async function planCaptions(
   // Captions that start with a word said across a plain split, which the clip
   // before captions too.
   const carried: TextClip[] = [];
-  // Clips with more highlighted words than export highlights over one clip.
-  const overBudget: { clipId: string; words: number }[] = [];
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) => {
     const words = captionedWords(comp, transcript, clip);
-    if (style.highlight && words.length > MAX_HIGHLIGHTED_WORDS) {
-      overBudget.push({ clipId: clip.id, words: words.length });
-    }
     const isFirstCarried =
       Boolean(plainSplitBefore(comp, clip)) &&
       (transcript.words[words[0]?.index ?? -1]?.startSec ?? clip.sourceInSec) < clip.sourceInSec;
@@ -310,7 +306,9 @@ export async function planCaptions(
         c !== caption &&
         Boolean(c.style.pop && caption.style.pop) &&
         c.text === caption.text &&
-        Math.abs(clipEndSec(c) - caption.startSec) < 1e-4,
+        // A cue's end rounds down to the millisecond and its start to the
+        // nearest one, so the two can sit a millisecond apart at a split.
+        Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
     );
     if (popped) {
       caption.popStartSec = roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec);
@@ -335,6 +333,17 @@ export async function planCaptions(
       .filter((c) => !kept.includes(c))
       .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id }));
   }
+  // Clips with more highlighted words over them, on every caption track, than
+  // export highlights.
+  const textOver = [
+    ...comp.tracks.filter((t) => t.kind === 'video' && t.id !== trackId).flatMap((t) => t.clips),
+    ...kept,
+    ...added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : [])),
+  ].filter((c): c is TextClip => c.kind === 'text');
+  const overBudget = sources.flatMap(({ clip }) => {
+    const words = highlightedWordsOver(clip, textOver);
+    return words > MAX_HIGHLIGHTED_WORDS ? [{ clipId: clip.id, words }] : [];
+  });
   const lines = added.flatMap((op) =>
     op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
   );
@@ -352,7 +361,7 @@ export async function planCaptions(
         : []),
       ...overBudget.map(
         ({ clipId, words }) =>
-          `Captions over clip "${clipId}" have ${words} words, more than the ${MAX_HIGHLIGHTED_WORDS} export highlights over one clip, since every highlighted word slows it down; they're drawn whole, without the highlight. Split the clip (timeline split) into parts of up to ${MAX_HIGHLIGHTED_WORDS} words to keep it.`,
+          `Captions over clip "${clipId}" have ${words} highlighted words, more than the ${MAX_HIGHLIGHTED_WORDS} export highlights over one clip, since every highlighted word slows it down; they're drawn whole, without the highlight. Split the clip (timeline split) into parts of up to ${MAX_HIGHLIGHTED_WORDS} words to keep it.`,
       ),
       ...(style.highlight && style.background
         ? [
