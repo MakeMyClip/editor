@@ -62,6 +62,12 @@ export class CardError extends Error {
   }
 }
 
+/** "a name-tag" or "an end-card", for messages; `isStart` capitalizes it. */
+export function aCard(card: CardName, isStart = false): string {
+  const article = card === 'end-card' ? 'an' : 'a';
+  return `${isStart ? article.replace('a', 'A') : article} ${card}`;
+}
+
 const MIN_CARD_SEC = 0.5;
 const ABUT_EPSILON = 1e-3;
 // Decimal clip boundaries can differ by a floating-point rounding error.
@@ -102,7 +108,7 @@ export function planCard(
     requestedDuration < MIN_CARD_SEC - TIME_ROUNDOFF
   ) {
     throw new CardError(
-      `A ${card} needs a range of at least ${MIN_CARD_SEC} s that starts at 0 or later, got ${fromSec}–${request.toSec} s.`,
+      `${aCard(card, true)} needs a range of at least ${MIN_CARD_SEC} s that starts at 0 or later, got ${fromSec}–${request.toSec} s.`,
     );
   }
   const track = comp.tracks.find((t) => t.id === CARD_TRACK);
@@ -114,12 +120,12 @@ export function planCard(
   const { picture } = videoLayers(comp);
   if (!picture && comp.tracks.some((t) => t.kind === 'video' && t.clips.length > 0)) {
     throw new CardError(
-      `There is more than one picture track. Put the picture on a single track before adding a ${card}.`,
+      `There is more than one picture track. Put the picture on a single track before adding ${aCard(card)}.`,
     );
   }
   if (!picture || picture.clips.every((c) => c.kind === 'text')) {
     throw new CardError(
-      `The timeline has no picture track to put a ${card} on. Add the video first.`,
+      `The timeline has no picture track to put ${aCard(card)} on. Add the video first.`,
     );
   }
   const end = picture.clips.reduce((max, c) => Math.max(max, clipEndSec(c)), 0);
@@ -257,7 +263,7 @@ function cardLines(request: CardRequest): { label: string; text: string }[] {
   for (const field of ['role', 'handle', 'cta'] as const) {
     if (request[field] !== undefined && !own.includes(field)) {
       throw new CardError(
-        `A ${card} takes a name${card === 'name-tag' ? ' and a role' : ', a handle and a call to action (cta)'}, not a ${field}.`,
+        `${aCard(card, true)} takes a name${card === 'name-tag' ? ' and a role' : ', a handle and a call to action (cta)'}, not a ${field}.`,
       );
     }
   }
@@ -275,13 +281,13 @@ function cardLines(request: CardRequest): { label: string; text: string }[] {
   const lines: { label: string; text: string }[] = [];
   for (const [field, label, text] of fields) {
     if (text === undefined && field !== 'name') continue;
-    if (!text?.trim()) throw new CardError(`A ${card}'s ${label} can't be blank.`);
+    if (!text?.trim()) throw new CardError(`${aCard(card, true)}'s ${label} can't be blank.`);
     if (LINE_BREAK.test(text)) {
-      throw new CardError(`A ${card}'s ${label} is one line; take out its line break.`);
+      throw new CardError(`${aCard(card, true)}'s ${label} is one line; take out its line break.`);
     }
     if (/\p{Cc}/u.test(text))
       throw new CardError(
-        `A ${card}'s ${label} contains a control character. Use plain single-line text.`,
+        `${aCard(card, true)}'s ${label} contains a control character. Use plain single-line text.`,
       );
     lines.push({ label, text });
   }

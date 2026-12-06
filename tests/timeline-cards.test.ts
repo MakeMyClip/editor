@@ -435,6 +435,7 @@ describe('author card refusals', () => {
 
   it('refuses a card without a name, a blank line, or a line break', async () => {
     await refuses({ preset: 'name-tag' }, /A name-tag needs a name to show/);
+    await refuses({ ...END, name: undefined }, /An end-card needs a name to show/);
     await refuses({ preset: 'name-tag', name: '  ' }, /A name-tag's name can't be blank/);
     await refuses({ ...END, cta: '' }, /An? end-card's call to action can't be blank/);
     await refuses({ preset: 'name-tag', name: 'Alex\nRivera' }, /name is one line/);

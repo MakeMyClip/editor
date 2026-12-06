@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type CardName, type CardPlan, planCard } from './cards.js';
+import { aCard, type CardName, type CardPlan, planCard } from './cards.js';
 import { clipFraming, speedFactor, videoLayers } from './compile.js';
 import {
   type Clip,
@@ -247,9 +247,9 @@ export async function planPreset(
   const { preset, fromSec, toSec, name, role, handle, cta, fontFamily } = request;
   if (preset === 'name-tag' || preset === 'end-card') {
     if (request.scale !== undefined) {
-      throw new PresetError(`A ${preset} has no scale; it takes the lines to show.`);
+      throw new PresetError(`${aCard(preset, true)} has no scale; it takes the lines to show.`);
     }
-    if (name === undefined) throw new PresetError(`A ${preset} needs a name to show.`);
+    if (name === undefined) throw new PresetError(`${aCard(preset, true)} needs a name to show.`);
     return planCard(
       comp,
       { card: preset, fromSec, toSec, name, role, handle, cta, fontFamily },
