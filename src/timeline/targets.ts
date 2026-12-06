@@ -12,7 +12,7 @@ import {
 import { standardRate } from './interchange-layout.js';
 import type { CompositionOp } from './ops.js';
 import { planReframe } from './reframe.js';
-import type { MediaId } from './schema.js';
+import type { MediaId, MediaRef } from './schema.js';
 
 /**
  * Platform targets: one edit that sets what TikTok, Instagram Reels, YouTube
@@ -288,8 +288,26 @@ export interface TargetPlan {
   warnings: string[];
 }
 
-/** Recorded frame rate, null for audio-only media, or 0 or undefined when unknown. */
+/** Recorded frame rate, null for media with no picture rate (audio, a still
+ *  image), or 0 or undefined when unknown. */
 export type FrameRateLookup = (mediaId: MediaId) => number | null | undefined;
+
+/** Codecs FFmpeg reads a single image with. */
+const STILL_CODECS = new Set(['png', 'mjpeg', 'bmp', 'tiff', 'webp', 'gif']);
+
+/**
+ * A source's recorded frame rate for `planTarget`. FFmpeg gives a still image
+ * no duration and a made-up 25 fps, so a picture with no duration in an image
+ * codec has no rate to follow; a video with no duration (a browser recording,
+ * say) keeps its rate, or 0 when that is unknown too.
+ */
+export function recordedFrameRate(ref: MediaRef | undefined): number | null | undefined {
+  if (!ref) return undefined;
+  const { video } = ref;
+  if (video === null) return null;
+  if (ref.durationSec === 0 && STILL_CODECS.has(video.codec)) return null;
+  return video.fps;
+}
 
 /** Whether planning `target` on `comp` reads the sources' recorded frame
  *  rates, so a caller can skip loading the media registry when it doesn't. */

@@ -86,6 +86,7 @@ import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/spli
 import {
   needsRecordedRates,
   planTarget,
+  recordedFrameRate,
   TARGET_CATALOG,
   TargetNameSchema,
   TargetPositionSchema,
@@ -869,10 +870,9 @@ export async function runTimeline(args: string[]): Promise<void> {
       }
       const comp = await readComposition(timeline);
       const refs = needsRecordedRates(comp, target.data) ? await buildMediaRefs() : undefined;
-      const plan = planTarget(comp, { target: target.data, x }, (mediaId) => {
-        const video = refs?.get(mediaId)?.video;
-        return video === null ? null : video?.fps;
-      });
+      const plan = planTarget(comp, { target: target.data, x }, (mediaId) =>
+        recordedFrameRate(refs?.get(mediaId)),
+      );
       const { ops, ...report } = plan;
       if (flags['dry-run'] || ops.length === 0) {
         out({ ...report, applied: false, ...(flags['dry-run'] ? { dryRun: true } : {}) });

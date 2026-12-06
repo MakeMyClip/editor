@@ -23,6 +23,7 @@ import { ReframeError } from '../src/timeline/reframe.js';
 import type { MediaId, MediaRef } from '../src/timeline/schema.js';
 import {
   planTarget,
+  recordedFrameRate,
   TARGET_CATALOG,
   TargetNameSchema,
   targetEntry,
@@ -619,6 +620,38 @@ describe('clip timeline target and targets', () => {
     const redone = await redoDocOp('cut');
     expect(redone.redone).toBe(true);
     expect(redone.doc).toEqual({ ...after, rev: redone.doc.rev });
+  });
+});
+
+describe('recordedFrameRate', () => {
+  const media = (codec: string, durationSec: number, fps: number): MediaRef => ({
+    path: '/m',
+    durationSec,
+    video: { codec, width: 640, height: 360, fps },
+    audio: null,
+  });
+
+  it('gives a still image no rate, so a title card leaves the footage rate alone', () => {
+    const refs = new Map([
+      [A, media('h264', 10, 24)],
+      [B, media('png', 0, 25)],
+    ]);
+    expect(recordedFrameRate(refs.get(B))).toBeNull();
+    const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, (id) =>
+      recordedFrameRate(refs.get(id)),
+    );
+    expect(plan.canvas.fps).toBe(24);
+    expect(plan.warnings).toEqual([]);
+  });
+
+  it('keeps the rate of a video with no duration, and no rate for audio or a missing source', () => {
+    expect(recordedFrameRate(media('vp9', 0, 0))).toBe(0);
+    expect(recordedFrameRate(media('h264', 0, 30))).toBe(30);
+    expect(recordedFrameRate(media('mjpeg', 12, 30))).toBe(30);
+    expect(
+      recordedFrameRate({ path: '/a.m4a', durationSec: 5, video: null, audio: null }),
+    ).toBeNull();
+    expect(recordedFrameRate(undefined)).toBeUndefined();
   });
 });
 

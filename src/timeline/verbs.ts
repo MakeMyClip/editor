@@ -49,6 +49,7 @@ import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
 import {
   needsRecordedRates,
   planTarget,
+  recordedFrameRate,
   TARGET_CATALOG,
   TargetNameSchema,
   TargetPositionSchema,
@@ -945,10 +946,7 @@ export async function lowerVerb(
         : [{ op: 'setLoudness', targetLufs: verb.targetLufs }];
     case 'set_target': {
       const refs = needsRecordedRates(comp, verb.target) ? await ctx.mediaRefs?.() : undefined;
-      const plan = planTarget(comp, verb, (mediaId) => {
-        const video = refs?.get(mediaId)?.video;
-        return video === null ? null : video?.fps;
-      });
+      const plan = planTarget(comp, verb, (mediaId) => recordedFrameRate(refs?.get(mediaId)));
       for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;
     }
