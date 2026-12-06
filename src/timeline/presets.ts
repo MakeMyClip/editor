@@ -475,12 +475,28 @@ function assertSplitEditsFit(comp: Composition, split: Set<string>): void {
       [pictures[i - 1], 'before'],
       [pictures[i], 'after'],
     ] as const) {
-      if (!piece || !split.has(piece.id) || !isPictureShorterThanFrame(piece, comp.fps)) continue;
-      const at = incoming.startSec + incoming.pictureOffsetSec;
+      if (
+        piece?.kind !== 'media' ||
+        !split.has(piece.id) ||
+        !isPictureShorterThanFrame(piece, comp.fps)
+      )
+        continue;
+      const before = side === 'before';
+      const at = before ? clipEndSec(piece) : piece.startSec;
+      const nearest = before ? Math.floor(at * comp.fps) : Math.ceil(at * comp.fps);
+      const distance = Math.abs(at - nearest / comp.fps);
+      // Match export's tolerance for picture cuts just off the frame grid.
+      const candidate = { ...piece, sourceInSec: 0, sourceOutSec: distance };
+      const frame = isPictureShorterThanFrame(candidate, comp.fps)
+        ? nearest + (before ? -1 : 1)
+        : nearest;
+      const safe = (frame / comp.fps).toFixed(4);
       throw new PresetError(
         `The range leaves less than a frame of picture at the ${kind}-cut into "${incoming.id}". ` +
-          `Move the range edge at least a frame ${side} the picture cut at ${at.toFixed(2)} s, ` +
-          `or clear the split edit first (clip timeline split-edit ${incoming.id} none).`,
+          `The picture cut is at ${at.toFixed(4)} s. ` +
+          `Move the range edge to ${safe} s or ${before ? 'earlier' : 'later'}. ` +
+          `The limit applies after cuts snap to frames. ` +
+          `You can also clear the split edit first (clip timeline split-edit ${incoming.id} none).`,
       );
     }
   }

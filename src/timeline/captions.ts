@@ -295,11 +295,12 @@ export async function planCaptions(
       gapEm,
       clip.startSec,
     ).map((cue, i, cues): CompositionOp => {
+      const duration = cue.endSec - cue.startSec;
       const caption = textClip({
         id: mintId(),
         text: cue.text,
         startSec: cue.startSec,
-        durationSec: roundMs(cue.endSec - cue.startSec),
+        durationSec: cue.startSec === roundMs(cue.startSec) ? roundMs(duration) : duration,
         // A highlight draws the word being spoken, so it keeps when each is.
         ...(style.highlight && { words: wordTimes(cue) }),
         style: fitCaptionStyle(
@@ -753,21 +754,23 @@ export function groupCaptions(
   if (current.length > 0) groups.push({ words: current, startSec: currentStart });
 
   const cues: CaptionCue[] = [];
-  const earliestStart = Math.ceil(clipStartSec * 1000 - 1e-6) / 1000;
+  const earliestStart = roundMs(clipStartSec);
   groups.forEach((group, i) => {
     const last = group.words[group.words.length - 1];
     if (!last) return;
     // Give the first cue more time without changing the breaks between words.
-    const start =
-      i === 0 && group.startSec > latestStart
-        ? Math.max(earliestStart, latestStart)
-        : group.startSec;
+    const isFirstNearEnd = i === 0 && group.startSec >= latestStart;
+    const start = isFirstNearEnd
+      ? Math.min(group.startSec, Math.max(earliestStart, latestStart))
+      : group.startSec;
     const limit = Math.min(groups[i + 1]?.startSec ?? endSec, endSec);
     const end = Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit);
     if (shownMs(start, end) < 1) return;
+    const roundedStart = roundMs(start);
     cues.push({
       text: joinWords(group.words.map((w) => w.text)),
-      startSec: roundMs(start),
+      // A fractional clip boundary must still draw at segment time zero.
+      startSec: isFirstNearEnd && roundedStart === earliestStart ? clipStartSec : roundedStart,
       // Down, so a clip that ends between milliseconds still holds its caption.
       endSec: floorMs(end),
       words: group.words.map((w) => ({ text: w.text, startSec: w.startSec })),

@@ -96,13 +96,16 @@ export function planReframe(comp: Composition, request: ReframeRequest): Reframe
   assertUnit('x', request.x);
   assertUnit('y', request.y);
 
-  const reframed = { ...comp, fit };
-  for (const track of comp.tracks) {
-    for (const clip of track.clips) {
-      if (clip.kind !== 'media' || !clip.transform?.motion) continue;
-      const framing = clipFraming(reframed, clip);
-      if (framing.fit === 'contain') {
-        assertReframeMotionFills(clip.id, framing, clip.transform.motion);
+  if (fit === 'contain' && comp.fit !== fit) {
+    for (const track of comp.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'media' && clip.transform?.motion && clip.transform.fit === undefined) {
+          assertReframeMotionFills(
+            clip.id,
+            { fit, scale: clip.transform.scale },
+            clip.transform.motion,
+          );
+        }
       }
     }
   }

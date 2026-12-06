@@ -19,7 +19,11 @@ import {
   type TranscriptLookup,
   textWidthEm,
 } from '../src/timeline/captions.js';
-import { checkExportable, MAX_HIGHLIGHTED_WORDS } from '../src/timeline/compile.js';
+import {
+  checkExportable,
+  compileTimeline,
+  MAX_HIGHLIGHTED_WORDS,
+} from '../src/timeline/compile.js';
 import {
   type Composition,
   type Effect,
@@ -396,8 +400,8 @@ describe('planCaptions', () => {
     { startSec: 0, shownFrom: 0.966, shownFor: 0.034, request: { maxWords: 1 } },
     {
       startSec: 0.9804,
-      shownFrom: 0.981,
-      shownFor: 0.019,
+      shownFrom: 0.9804,
+      shownFor: 0.0196,
       request: { preset: 'one-word' as const },
     },
   ])('starts a lone late word a frame early or at the clip start ($startSec s)', async (timing) => {
@@ -423,8 +427,46 @@ describe('planCaptions', () => {
       counter(),
     );
     expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips).toMatchObject([
-      { text: 'late', startSec: timing.shownFrom, durationSec: timing.shownFor },
+      { text: 'late', startSec: timing.shownFrom, durationSec: expect.closeTo(timing.shownFor, 8) },
     ]);
+  });
+
+  it('draws a first word on the first frame of a short clip with a fractional start', async () => {
+    const startSec = 0.9804;
+    const endSec = 1.0138;
+    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'a',
+          mediaId: M,
+          sourceInSec: startSec,
+          sourceOutSec: endSec,
+          startSec,
+        }),
+      },
+    ]);
+    const transcript = transcriptOf(M, [word(0, 'first', startSec, endSec)]);
+    const plan = await planCaptions(
+      currentDoc,
+      { maxWords: 1 },
+      lookup(new Map([[M, transcript]])),
+      counter(),
+    );
+    const captioned = applyOps(currentDoc, plan.ops);
+    const compiled = compileTimeline(captioned, {
+      media: new Map([[M, { path: '/take.mp4', hasAudio: false, durationSec: 2 }]]),
+      dir: '.',
+      output: '/out.mp4',
+      fontFor: () => undefined,
+    });
+    const args = compiled.steps.find((step) => step.label === 'segment:a')?.args ?? [];
+    expect(args[args.indexOf('-filter_complex') + 1]).toMatch(
+      /drawtext=[^;]*enable='gte\(t,0\)\*lt\(t,0\.033\)'/,
+    );
+    expect(captioned.tracks[1]?.clips[0]?.startSec).toBe(startSec);
   });
 
   it('gives captions over a sped-up clip a frame of its playback', async () => {

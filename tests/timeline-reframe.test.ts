@@ -82,6 +82,20 @@ describe('planReframe', () => {
     expect(planReframe(portrait, { aspect: '9:16' }).ops).toEqual([]);
   });
 
+  it('lets cover repair inherited moves alongside a saved move pinned to contain', () => {
+    const motion = { scale: 1.3, fromSec: 0, toSec: 3 };
+    const saved = doc([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'contain', motion } },
+      { op: 'setTransform', clipId: 'b', transform: { motion } },
+    ]);
+    expect(planReframe(saved, { aspect: '16:9', fit: 'cover' }).ops).toEqual([
+      { op: 'setCanvas', fit: 'cover' },
+    ]);
+    expect(planReframe(saved, { aspect: '1:1', fit: 'contain' }).ops).toEqual([
+      { op: 'setCanvas', width: 1080 },
+    ]);
+  });
+
   it('positions every media clip on the picture track, skipping ones already there', () => {
     const plan = planReframe(doc([{ op: 'setTransform', clipId: 'b', transform: { x: 0.3 } }]), {
       aspect: '9:16',
