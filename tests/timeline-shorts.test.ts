@@ -486,31 +486,6 @@ describe('planShort: the edit', () => {
     ]);
   });
 
-  it('keeps the caption for a short piece from starting over the previous piece', async () => {
-    const source = sourceOf(
-      [
-        clipOf('a', 0, 1, 0),
-        mediaClip({ id: 'b', mediaId: N, sourceInSec: 1, sourceOutSec: 1.06, startSec: 1 }),
-      ],
-      { fps: 15 },
-    );
-    const short = await plan(
-      source,
-      {
-        captions: true,
-        ranges: [
-          { clipId: 'a', fromIndex: 0, toIndex: 0 },
-          { clipId: 'b', fromIndex: 0, toIndex: 0 },
-        ],
-      },
-      { transcripts: [transcriptOf(M, [[0, 1]]), transcriptOf(N, [[1.05, 1.06]])] },
-    );
-    expect(addedClips(short.ops).filter((c) => c.kind === 'text')).toMatchObject([
-      { startSec: 0, durationSec: 1 },
-      { startSec: 1, durationSec: 0.06 },
-    ]);
-  });
-
   it('keeps the source short side: a 720p source makes 720x1280, 1:1 makes a square', async () => {
     const hd = sourceOf([clipOf('c1', 0, 30, 0)], { width: 1280, height: 720, fps: 25 });
     const range = { clipId: 'c1', fromIndex: 2, toIndex: 4 };

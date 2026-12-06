@@ -19,11 +19,7 @@ import {
   type TranscriptLookup,
   textWidthEm,
 } from '../src/timeline/captions.js';
-import {
-  checkExportable,
-  compileTimeline,
-  MAX_HIGHLIGHTED_WORDS,
-} from '../src/timeline/compile.js';
+import { checkExportable, MAX_HIGHLIGHTED_WORDS } from '../src/timeline/compile.js';
 import {
   type Composition,
   type Effect,
@@ -394,79 +390,6 @@ describe('planCaptions', () => {
       ]);
       expect(() => buildLayout(captioned, media)).not.toThrow();
     }
-  });
-
-  it.each([
-    { startSec: 0, shownFrom: 0.966, shownFor: 0.034, request: { maxWords: 1 } },
-    {
-      startSec: 0.9804,
-      shownFrom: 0.9804,
-      shownFor: 0.0196,
-      request: { preset: 'one-word' as const },
-    },
-  ])('starts a lone late word a frame early or at the clip start ($startSec s)', async (timing) => {
-    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
-      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
-      {
-        op: 'addClip',
-        trackId: 'v0',
-        clip: mediaClip({
-          id: 'a',
-          mediaId: M,
-          sourceInSec: timing.startSec,
-          sourceOutSec: 1,
-          startSec: timing.startSec,
-        }),
-      },
-    ]);
-    const transcript = transcriptOf(M, [word(0, 'late', 0.99, 1)]);
-    const plan = await planCaptions(
-      currentDoc,
-      timing.request,
-      lookup(new Map([[M, transcript]])),
-      counter(),
-    );
-    expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips).toMatchObject([
-      { text: 'late', startSec: timing.shownFrom, durationSec: expect.closeTo(timing.shownFor, 8) },
-    ]);
-  });
-
-  it('draws a first word on the first frame of a short clip with a fractional start', async () => {
-    const startSec = 0.9804;
-    const endSec = 1.0138;
-    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
-      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
-      {
-        op: 'addClip',
-        trackId: 'v0',
-        clip: mediaClip({
-          id: 'a',
-          mediaId: M,
-          sourceInSec: startSec,
-          sourceOutSec: endSec,
-          startSec,
-        }),
-      },
-    ]);
-    const transcript = transcriptOf(M, [word(0, 'first', startSec, endSec)]);
-    const plan = await planCaptions(
-      currentDoc,
-      { maxWords: 1 },
-      lookup(new Map([[M, transcript]])),
-      counter(),
-    );
-    const captioned = applyOps(currentDoc, plan.ops);
-    const compiled = compileTimeline(captioned, {
-      media: new Map([[M, { path: '/take.mp4', hasAudio: false, durationSec: 2 }]]),
-      dir: '.',
-      output: '/out.mp4',
-      fontFor: () => undefined,
-    });
-    const args = compiled.steps.find((step) => step.label === 'segment:a')?.args ?? [];
-    expect(args[args.indexOf('-filter_complex') + 1]).toMatch(
-      /drawtext=[^;]*enable='gte\(t,0\)\*lt\(t,0\.033\)'/,
-    );
-    expect(captioned.tracks[1]?.clips[0]?.startSec).toBe(startSec);
   });
 
   it('gives captions over a sped-up clip a frame of its playback', async () => {
@@ -1929,12 +1852,11 @@ describe('captions no single font can draw', () => {
       { text: 'дом', startSec: 4.96, endSec: 5 },
     ]);
     // A millisecond after the caption before, for words that start together
-    // or behind a caption a frame later. The first cue starts early without
-    // moving the break that gives the second word its own font.
+    // or behind a caption a frame later.
     const frame = captionFrameMs(30);
     const together = [word(0, '😀', 4.99, 5), word(1, 'дом', 4.99, 5)];
     expect(groupCaptions(together, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
-      { text: '😀', startSec: 4.966, endSec: 4.991 },
+      { text: '😀', startSec: 4.99, endSec: 4.991 },
       { text: 'дом', startSec: 4.991, endSec: 5 },
     ]);
     const chain = [word(0, 'hi', 4, 4.01), word(1, '😀', 4.01, 4.034), word(2, 'дом', 4.034, 4.09)];
@@ -1951,7 +1873,7 @@ describe('captions no single font can draw', () => {
     // names the caption it has no font for.
     const last = [word(0, '😀', 4.999, 5), word(1, 'дом', 4.999, 5)];
     expect(groupCaptions(last, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
-      { text: '😀 дом', startSec: 4.966, endSec: 5 },
+      { text: '😀 дом', startSec: 4.999, endSec: 5 },
     ]);
   });
 

@@ -332,7 +332,7 @@ export async function planPreset(
     ops.push(...step);
     split.add(piece.id).add(newClipId);
   }
-  assertSplitEditsFit(doc, split);
+  assertSplitEditsFit(doc, split, levels !== undefined);
   assertTransitionsFit(doc, split);
 
   // A split can leave a piece of an earlier move wholly before or after it,
@@ -463,7 +463,11 @@ function assertOutsideFades(piece: MediaClip, sec: number): void {
   }
 }
 
-function assertSplitEditsFit(comp: Composition, split: Set<string>): void {
+function assertSplitEditsFit(
+  comp: Composition,
+  split: Set<string>,
+  canSnapToPauses: boolean,
+): void {
   const track = videoLayers(comp).picture;
   if (!track || split.size === 0) return;
   const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
@@ -491,11 +495,17 @@ function assertSplitEditsFit(comp: Composition, split: Set<string>): void {
         ? nearest + (before ? -1 : 1)
         : nearest;
       const safe = (frame / comp.fps).toFixed(4);
+      const direction = before ? 'earlier' : 'later';
+      const pauseAdvice = canSnapToPauses
+        ? `Pause snapping can move the edge by up to ${PAUSE_REACH_SEC} s before frame rounding. ` +
+          `To allow for snapping, request an edge more than ${PAUSE_REACH_SEC} s ${direction} than this limit. `
+        : '';
       throw new PresetError(
         `The range leaves less than a frame of picture at the ${kind}-cut into "${incoming.id}". ` +
           `The picture cut is at ${at.toFixed(4)} s. ` +
-          `Move the range edge to ${safe} s or ${before ? 'earlier' : 'later'}. ` +
+          `Move the range edge to ${safe} s or ${direction}. ` +
           `The limit applies after cuts snap to frames. ` +
+          pauseAdvice +
           `You can also clear the split edit first (clip timeline split-edit ${incoming.id} none).`,
       );
     }

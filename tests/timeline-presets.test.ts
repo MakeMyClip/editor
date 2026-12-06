@@ -584,6 +584,23 @@ describe('planPreset — refusals', () => {
     expect(checkExportable(applyOps(comp, safe.ops), media, '.').exportable).toBe(true);
   });
 
+  it('explains how to keep a preset edge clear of an L-cut after pause snapping', async () => {
+    const comp = applyOps(oneShot(), [
+      { op: 'splitClip', clipId: 'a', atSec: 3, newClipId: 'b' },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -1 },
+    ]);
+    const request = { preset: 'punch-in', fromSec: 0.5, toSec: 1.9667 } as const;
+    const levels = levelsWith([2.3, 2.4]);
+    await expect(planPreset(comp, request, levels)).rejects.toThrow(
+      /L-cut into "b".*1\.9667 s or earlier.*Pause snapping can move the edge.*more than 0\.5 s earlier/,
+    );
+
+    const safe = await planPreset(comp, { ...request, toSec: 1.46 }, levels);
+    expect(safe.toSec).toBe(1.467);
+    const media = new Map([[A, { path: '/take.mp4', hasAudio: true, durationSec: 10 }]]);
+    expect(checkExportable(applyOps(comp, safe.ops), media, '.').exportable).toBe(true);
+  });
+
   it.each([
     {
       offset: -0.98,

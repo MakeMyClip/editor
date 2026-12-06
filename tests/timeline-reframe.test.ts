@@ -162,6 +162,41 @@ describe('planFraming', () => {
     expect(planFraming(doc(), { clipId: 'a', reset: true })).toEqual([]);
   });
 
+  it('gives one repair for a saved move that needs both cover and a larger starting zoom', () => {
+    const motion = { scale: 1.3, fromSec: 0, toSec: 3 };
+    const saved = doc([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'contain', scale: 0.8, motion } },
+    ]);
+    const request = { clipId: 'a' };
+    for (const patch of [{ x: 0 }, { fit: 'cover' as const }, { scale: 1 }]) {
+      expect(() => planFraming(saved, { ...request, ...patch })).toThrow(
+        /clip timeline framing a --fit cover --scale 1.*--reset/,
+      );
+    }
+    expect(planFraming(saved, { ...request, fit: 'cover', scale: 1 })).toEqual([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'cover', scale: 1 } },
+    ]);
+    expect(planFraming(saved, { ...request, reset: true })).toEqual([
+      { op: 'clearTransform', clipId: 'a' },
+    ]);
+  });
+
+  it('points to reset when the saved move ends below the frame-filling zoom', () => {
+    const saved = doc([
+      {
+        op: 'setTransform',
+        clipId: 'a',
+        transform: { fit: 'cover', motion: { scale: 0.8, fromSec: 0, toSec: 3 } },
+      },
+    ]);
+    expect(() => planFraming(saved, { clipId: 'a', scale: 1.3 })).toThrow(
+      /ends at zoom 0\.8.*clip timeline framing a --reset/,
+    );
+    expect(planFraming(saved, { clipId: 'a', reset: true })).toEqual([
+      { op: 'clearTransform', clipId: 'a' },
+    ]);
+  });
+
   it('refuses text, color and missing clips, and an out-of-range zoom', () => {
     expect(() => planFraming(doc(), { clipId: 'cap', x: 0 })).toThrow(CompositionOpError);
     expect(() => planFraming(doc(), { clipId: 'card', scale: 2 })).toThrow(/only media clips/);

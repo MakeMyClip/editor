@@ -173,7 +173,7 @@ export function planFraming(comp: Composition, request: FramingRequest): Composi
   if (base?.motion) {
     const fit = request.fit === 'inherit' ? comp.fit : (request.fit ?? base.fit ?? comp.fit);
     const scale = patch.scale ?? base.scale;
-    assertReframeMotionFills(clip.id, { fit, scale }, base.motion);
+    assertReframeMotionFills(clip.id, { fit, scale }, base.motion, clipFraming(comp, clip));
   }
 
   const dropFit = request.fit === 'inherit' && base?.fit !== undefined;
@@ -201,12 +201,28 @@ function assertReframeMotionFills(
   clipId: string,
   framing: Pick<Framing, 'fit' | 'scale'>,
   motion: Motion,
+  saved = framing,
 ): void {
   try {
     assertMotionFills(clipId, framing, motion);
   } catch (err) {
-    if (err instanceof CompileError) throw new ReframeError(err.message);
-    throw err;
+    if (!(err instanceof CompileError)) throw err;
+    if (motion.scale < 1) {
+      throw new ReframeError(
+        `Clip "${clipId}" ends at zoom ${motion.scale}, below the frame-filling size 1. ` +
+          `Remove the move (clip timeline framing ${clipId} --reset).`,
+      );
+    }
+    // A refusal leaves the saved transform in place, so a retry may need both flags.
+    const needsCover = framing.fit !== 'cover' || saved.fit !== 'cover';
+    const needsScale = framing.scale < 1 || saved.scale < 1;
+    if (needsCover && needsScale) {
+      throw new ReframeError(
+        `Clip "${clipId}" needs fit cover and a starting zoom of at least 1 to keep its move. ` +
+          `Run clip timeline framing ${clipId} --fit cover --scale 1, or remove the move (--reset).`,
+      );
+    }
+    throw new ReframeError(err.message);
   }
 }
 

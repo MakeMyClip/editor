@@ -295,9 +295,6 @@ export async function planShort(
         maxWidth,
         widthsFor,
         captionFrameMs(built.fps),
-        undefined,
-        undefined,
-        clip.startSec,
       );
     });
     if (cues.length > 0) {

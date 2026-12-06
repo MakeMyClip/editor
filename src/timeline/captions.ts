@@ -293,14 +293,12 @@ export async function planCaptions(
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
       drawn,
       gapEm,
-      clip.startSec,
     ).map((cue, i, cues): CompositionOp => {
-      const duration = cue.endSec - cue.startSec;
       const caption = textClip({
         id: mintId(),
         text: cue.text,
         startSec: cue.startSec,
-        durationSec: cue.startSec === roundMs(cue.startSec) ? roundMs(duration) : duration,
+        durationSec: roundMs(cue.endSec - cue.startSec),
         // A highlight draws the word being spoken, so it keeps when each is.
         ...(style.highlight && { words: wordTimes(cue) }),
         style: fitCaptionStyle(
@@ -703,12 +701,10 @@ export function groupCaptions(
   frameMs = 1,
   drawn: (text: string) => string = (text) => text,
   gapEm = 0,
-  clipStartSec = 0,
 ): CaptionCue[] {
   const groups: { words: ClipWord[]; startSec: number }[] = [];
   let current: ClipWord[] = [];
   let currentStart = 0;
-  const latestStart = floorMs(endSec) - frameMs / 1000;
   // The fonts of the lines measured since the last break: the line as it
   // stands was the last candidate, so its font is usually known already.
   const fonts = new Map<string, GlyphWidths | undefined | null>();
@@ -725,7 +721,7 @@ export function groupCaptions(
     }
     const line = joinWords(current.map((w) => w.text));
     const longer = joinWords([line, word.text]);
-    const at = Math.min(word.startSec, latestStart);
+    const at = Math.min(word.startSec, floorMs(endSec) - frameMs / 1000);
     const roomy = shownMs(currentStart, at) >= frameMs;
     const later = roundMs(currentStart) + frameMs / 1000;
     const start = roomy
@@ -754,23 +750,16 @@ export function groupCaptions(
   if (current.length > 0) groups.push({ words: current, startSec: currentStart });
 
   const cues: CaptionCue[] = [];
-  const earliestStart = roundMs(clipStartSec);
   groups.forEach((group, i) => {
     const last = group.words[group.words.length - 1];
     if (!last) return;
-    // Give the first cue more time without changing the breaks between words.
-    const isFirstNearEnd = i === 0 && group.startSec >= latestStart;
-    const start = isFirstNearEnd
-      ? Math.min(group.startSec, Math.max(earliestStart, latestStart))
-      : group.startSec;
+    const start = group.startSec;
     const limit = Math.min(groups[i + 1]?.startSec ?? endSec, endSec);
     const end = Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit);
     if (shownMs(start, end) < 1) return;
-    const roundedStart = roundMs(start);
     cues.push({
       text: joinWords(group.words.map((w) => w.text)),
-      // A fractional clip boundary must still draw at segment time zero.
-      startSec: isFirstNearEnd && roundedStart === earliestStart ? clipStartSec : roundedStart,
+      startSec: roundMs(start),
       // Down, so a clip that ends between milliseconds still holds its caption.
       endSec: floorMs(end),
       words: group.words.map((w) => ({ text: w.text, startSec: w.startSec })),
