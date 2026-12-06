@@ -75,6 +75,7 @@ export const CaptionStyleNameSchema = z.enum([
   'bold-yellow',
   'clean-box',
   'word-highlight',
+  'sentence-highlight',
   'word-box',
   'one-word',
 ]);
@@ -127,6 +128,20 @@ const CAPTION_LOOKS: Record<CaptionStyleName, CaptionLook> = {
       color: 'white',
       background: null,
       uppercase: true,
+      outline: { width: px(7, OUTLINE_MAX), color: 'black' },
+      shadow: { x: 0, y: px(6, SHADOW_MAX), color: 'black@0.55' },
+      highlight: { color: '#FFE600' },
+    }),
+  },
+  'sentence-highlight': {
+    maxWords: 3,
+    style: (px) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 800,
+      fontSize: px(84),
+      color: 'white',
+      background: null,
+      uppercase: false,
       outline: { width: px(7, OUTLINE_MAX), color: 'black' },
       shadow: { x: 0, y: px(6, SHADOW_MAX), color: 'black@0.55' },
       highlight: { color: '#FFE600' },

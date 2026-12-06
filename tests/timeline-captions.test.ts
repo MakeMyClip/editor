@@ -6,6 +6,7 @@ import { runTimeline } from '../src/cli-timeline.js';
 import { fontFileFor, type GlyphWidths } from '../src/ffmpeg/font.js';
 import {
   CaptionError,
+  type CaptionStyleName,
   captionFonts,
   captionFrameMs,
   captionLook,
@@ -24,6 +25,7 @@ import {
 import { checkExportable, MAX_HIGHLIGHTED_WORDS } from '../src/timeline/compile.js';
 import {
   type Composition,
+  drawnText,
   type Effect,
   emptyComposition,
   findClip,
@@ -1502,7 +1504,38 @@ describe('caption_speech verb', () => {
     expect(lowered[1]).toMatchObject({ clip: { style: { margin: { y: 120 } } } });
   });
 
-  it.each(['word-highlight', 'word-box', 'one-word'] as const)(
+  it('keeps sentence-highlight in the case it was spoken, the spoken word in yellow', async () => {
+    currentDoc = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
+    const transcripts = lookup(new Map([[M, transcriptOf(M, spoken('Stop editing'))]]));
+    const captionOf = async (preset: CaptionStyleName) => {
+      const plan = await planCaptions(currentDoc, { clipId: 'a', preset }, transcripts, counter());
+      const [clip] = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+      if (clip?.kind !== 'text') throw new Error(`No ${preset} caption.`);
+      return clip;
+    };
+    const sentence = await captionOf('sentence-highlight');
+    expect(sentence).toMatchObject({
+      text: 'Stop editing',
+      startSec: 0,
+      words: [
+        { text: 'Stop', startSec: 0 },
+        { text: 'editing', startSec: 0.4 },
+      ],
+      style: {
+        fontFamily: 'Montserrat',
+        fontWeight: 800,
+        fontSize: 84,
+        color: 'white',
+        uppercase: false,
+        highlight: { color: '#FFE600' },
+      },
+    });
+    expect(drawnText(sentence.text, sentence.style)).toBe('Stop editing');
+    const capitals = await captionOf('word-highlight');
+    expect(drawnText(capitals.text, capitals.style)).toBe('STOP EDITING');
+  });
+
+  it.each(['word-highlight', 'sentence-highlight', 'word-box', 'one-word'] as const)(
     '%s attaches closing punctuation to the spoken word without using its time',
     async (preset) => {
       currentDoc = cutRecording();
@@ -1890,7 +1923,7 @@ describe('caption_speech verb', () => {
         ['captions', '--style', ''],
       ]) {
         await expect(runTimeline(args)).rejects.toThrow(
-          '--style must be one of bold-yellow, clean-box, word-highlight, word-box, one-word, got "".',
+          '--style must be one of bold-yellow, clean-box, word-highlight, sentence-highlight, word-box, one-word, got "".',
         );
       }
       for (const args of [
@@ -1957,6 +1990,28 @@ describe('captions on a vertical canvas', () => {
       padding: 18,
       margin: { x: 169, y: 498 },
     });
+    // word-highlight in sentence case: lighter and larger, with the same
+    // outline, shadow and yellow word.
+    expect(captionLook('sentence-highlight', vertical)).toEqual({
+      maxWords: 3,
+      style: {
+        fontFamily: 'Montserrat',
+        fontWeight: 800,
+        fontSize: 84,
+        color: 'white',
+        background: null,
+        uppercase: false,
+        outline: { width: 7, color: 'black' },
+        shadow: { x: 0, y: 6, color: 'black@0.55' },
+        highlight: { color: '#FFE600' },
+      },
+    });
+    expect({
+      ...captionLook('sentence-highlight', vertical).style,
+      fontWeight: 900,
+      fontSize: 78,
+      uppercase: true,
+    }).toEqual(captionLook('word-highlight', vertical).style);
     const small = emptyComposition({ width: 720, height: 1280 });
     expect(captionLook('bold-yellow', small).style).toMatchObject({
       fontSize: 49,

@@ -305,7 +305,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe(`Caption track id (default "${DEFAULT_CAPTION_TRACK}"), kept above the video.`),
     style: CaptionStyleNameSchema.optional().describe(
-      'A caption look to start from; the fields below override it. bold-yellow: yellow, heavy, black outline and shadow, up to 3 words, no box, for short-form talking videos. clean-box: white on a dark box, up to 5 words, sentence case, for calmer or explainer videos. word-highlight: white capitals, up to 3 words, the spoken word in yellow. word-box: white capitals, up to 3 words, the spoken word on a purple box. one-word: one big word at a time that pops in. All use Montserrat where it is installed (`clip fonts`), else the system bold.',
+      'A caption look to start from; the fields below override it. bold-yellow: yellow, heavy, black outline and shadow, up to 3 words, no box, for short-form talking videos. clean-box: white on a dark box, up to 5 words, sentence case, for calmer or explainer videos. word-highlight: white capitals, up to 3 words, the spoken word in yellow. sentence-highlight: like word-highlight in sentence case, a little larger, so most captions hold 2 words. word-box: white capitals, up to 3 words, the spoken word on a purple box. one-word: one big word at a time that pops in. All use Montserrat where it is installed (`clip fonts`), else the system bold.',
     ),
     fontSize: z.number().int().positive().optional(),
     color: z.string().optional().describe('Text color (default white).'),

@@ -186,6 +186,17 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
       'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style word-highlight (over MCP, caption_speech with style "word-highlight"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
   },
   {
+    name: 'sentence-highlight',
+    status: 'own-command',
+    summary:
+      'Captions in white sentence case with a black outline, up to 3 words at a time, the word being spoken in yellow.',
+    when: 'Talking videos that want the word highlight without shouting in capitals, such as explainers, tips and product walk-throughs.',
+    rule: "The highlight moves to each word as it is spoken, from the transcript's word timings. Larger than word-highlight, since lowercase letters are smaller, so a longer line breaks into two-word captions to fit. Inside the portrait safe area, like bold-yellow.",
+    defaults: { fontSize: 84, fontWeight: 800, outline: 7, maxWords: 3 },
+    lowersTo:
+      'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style sentence-highlight (over MCP, caption_speech with style "sentence-highlight"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
+  {
     name: 'word-box',
     status: 'own-command',
     summary:
