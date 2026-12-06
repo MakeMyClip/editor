@@ -65,6 +65,36 @@ The first time is where the picture ends (`durationSec` in `clip timeline show`)
 clip timeline preset end-card 12 15 --name 'Alex Rivera' --handle @alexrivera --cta 'Follow for part 2'
 ```
 
+## Hook titles
+
+### hook-title
+
+The opening line in big white capitals with a black outline, at the top of the frame just below the feeds' top bar.
+
+The first frame shows the hook by itself. The second shows it with the captions and a name tag over the same seconds.
+
+![hook-title](gallery/hook-title.jpg)
+
+```bash
+clip timeline captions --style bold-yellow
+clip timeline preset hook-title 0 2.6 --text 'Stop editing your videos by hand'
+clip timeline preset name-tag 0.3 2.6 --name 'Alex Rivera' --role 'Founder, Northwind'
+```
+
+### hook-card
+
+The opening line in big yellow capitals on dark boxes, centered a little above the middle of the frame.
+
+The first frame shows the hook by itself. The second shows it with the captions and a name tag over the same seconds.
+
+![hook-card](gallery/hook-card.jpg)
+
+```bash
+clip timeline captions --style bold-yellow
+clip timeline preset hook-card 0 2.6 --text 'Stop editing your videos by hand'
+clip timeline preset name-tag 0.3 2.6 --name 'Alex Rivera' --role 'Founder, Northwind'
+```
+
 ## Split edits
 
 ### split-edit

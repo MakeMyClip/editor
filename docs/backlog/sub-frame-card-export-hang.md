@@ -1,0 +1,3 @@
+# Export hangs on a card shorter than half a frame
+
+A 15 ms color card before a media clip on a 30 fps timeline (0.45 of a frame) makes `clip timeline export` hang: it was still running after 90 s and had written nothing; with a 0.1 s card the same export finishes in 8 s. `clip timeline check` passes it. Media joins already give a side under half a frame no picture of its own; give a color card the same treatment, or have `checkExportable` refuse any picture that rounds to no frames. Platform targets keep the canvas rate when a clip would last less than a frame at a lower rate, so they don't cause this, but `clip timeline new --fps` and hand-made documents still can.

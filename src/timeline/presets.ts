@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { aCard, type CardName, type CardPlan, planCard } from './cards.js';
+import {
+  aCard,
+  type CardName,
+  type CardPlan,
+  type HookName,
+  type HookPlan,
+  isHook,
+  planCard,
+} from './cards.js';
 import {
   clipFraming,
   isPictureShorterThanFrame,
@@ -28,8 +36,8 @@ import { DEFAULT_SPLIT_EDIT_SEC } from './split-edit.js';
  * them (when, the rule, good defaults), so an agent asks for a punch-in on a
  * stretch of the timeline instead of working out cuts and zoom values. Each
  * ready preset applies to a timeline range and plans ordinary, undoable ops
- * (splits and framing, or an author card's clips), so presets can be laid one
- * after another to script a whole video.
+ * (splits and framing, or the clips of an author card or a hook title), so
+ * presets can be laid one after another to script a whole video.
  */
 
 export const PresetNameSchema = z.enum([
@@ -38,6 +46,8 @@ export const PresetNameSchema = z.enum([
   'pull-back',
   'name-tag',
   'end-card',
+  'hook-title',
+  'hook-card',
 ]);
 export type PresetName = z.infer<typeof PresetNameSchema>;
 
@@ -109,6 +119,28 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     defaults: { nameSize: 104, handleSize: 60, ctaSize: 46 },
     lowersTo:
       'Adds a dark color clip on the picture track from fromSec to toSec, which makes the video that much longer with no sound, and a text clip for each line over it on the text track "cards", each placed by its baseline (baselineY). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
+  {
+    name: 'hook-title',
+    status: 'ready',
+    summary:
+      "The opening line in big white capitals with a black outline, at the top of the frame just below the feeds' top bar.",
+    when: 'Over the first 2–3 s of a short, to say what it is about before viewers swipe away.',
+    rule: "Use the user's own words, short and concrete (about 8 words at most), while the opening line is said. It wraps into up to three balanced lines and shrinks if needed. Line breaks set the lines explicitly. The plan warns about possible overlap with existing text.",
+    defaults: { fontSize: 84, maxLines: 3 },
+    lowersTo:
+      'Adds a text clip per line over fromSec–toSec, on the text track "hooks" above the picture, each placed by its baseline (baselineY), below the top 12.5% of a portrait frame. Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
+  {
+    name: 'hook-card',
+    status: 'ready',
+    summary:
+      'The opening line in big yellow capitals on dark boxes, centered a little above the middle of the frame.',
+    when: 'To open on a bold claim or question that takes over the screen for a moment.',
+    rule: "Use the user's own words, shorter than a hook-title (about 6 words), for 1.5–3 s, since it covers the middle of the picture. It wraps like hook-title and sits above where a name tag goes when the frame has room for both. The plan warns about possible overlap with existing text, such as one-word captions, which sit just below it.",
+    defaults: { fontSize: 80, maxLines: 3 },
+    lowersTo:
+      'Adds a text clip per line over fromSec–toSec, on the text track "hooks" above the picture, each placed by its baseline (baselineY). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
   },
   {
     name: 'split-edit',
@@ -202,13 +234,15 @@ export interface PresetRequest {
   role?: string;
   handle?: string;
   cta?: string;
-  /** An author card's font family, instead of Montserrat. */
+  /** A hook's words; a line break among them ends a line. */
+  text?: string;
+  /** An author card's or a hook's font family, instead of Montserrat. */
   fontFamily?: string;
 }
 
 export interface PresetPlan {
   ops: CompositionOp[];
-  preset: Exclude<PresetName, CardName>;
+  preset: Exclude<PresetName, CardName | HookName>;
   /** The range after its cuts moved into pauses. */
   fromSec: number;
   toSec: number;
@@ -247,33 +281,40 @@ export function presetEntry(name: string): PresetEntry | undefined {
  * on one source: one media clip, or the back-to-back pieces a silence or word
  * cut left of it. Cuts move into the nearest pause the source's audio shows;
  * `levels` measures it (absent, or a silent source, cuts at the times given).
- * An author card plans its clips with `planCard` instead.
+ * An author card or a hook plans its clips with `planCard` instead.
  */
 export function planPreset<Name extends PresetName>(
   comp: Composition,
   request: PresetRequest & { preset: Name },
   levels?: SpeechLevelsLookup,
   mintId?: () => string,
-): Promise<Name extends CardName ? CardPlan : PresetPlan>;
+): Promise<Name extends CardName ? CardPlan : Name extends HookName ? HookPlan : PresetPlan>;
 export async function planPreset(
   comp: Composition,
   request: PresetRequest,
   levels?: SpeechLevelsLookup,
   mintId: () => string = makeClipId,
-): Promise<PresetPlan | CardPlan> {
-  const { preset, fromSec, toSec, name, role, handle, cta, fontFamily } = request;
-  if (preset === 'name-tag' || preset === 'end-card') {
+): Promise<PresetPlan | CardPlan | HookPlan> {
+  const { preset, fromSec, toSec, name, role, handle, cta, text, fontFamily } = request;
+  if (preset === 'name-tag' || preset === 'end-card' || isHook(preset)) {
     if (request.scale !== undefined) {
-      throw new PresetError(`${aCard(preset, true)} has no scale; it takes the lines to show.`);
+      throw new PresetError(
+        `${aCard(preset, true)} has no scale; it takes the ${isHook(preset) ? 'text' : 'lines'} to show.`,
+      );
     }
-    if (name === undefined) throw new PresetError(`${aCard(preset, true)} needs a name to show.`);
+    if (isHook(preset) && text === undefined) {
+      throw new PresetError(`${aCard(preset, true)} needs the text to show, in the user's words.`);
+    }
+    if (!isHook(preset) && name === undefined) {
+      throw new PresetError(`${aCard(preset, true)} needs a name to show.`);
+    }
     return planCard(
       comp,
-      { card: preset, fromSec, toSec, name, role, handle, cta, fontFamily },
+      { card: preset, fromSec, toSec, name, role, handle, cta, text, fontFamily },
       mintId,
     );
   }
-  const lines = { name, role, handle, cta, fontFamily };
+  const lines = { name, role, handle, cta, text, fontFamily };
   const given = Object.keys(lines).filter((k) => lines[k as keyof typeof lines] !== undefined);
   if (given.length > 0) {
     throw new PresetError(

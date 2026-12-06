@@ -12,6 +12,7 @@ import {
   shellArg,
 } from '../scripts/gallery.js';
 import * as fonts from '../src/ffmpeg/font.js';
+import * as captions from '../src/timeline/captions.js';
 import { CaptionStyleNameSchema } from '../src/timeline/captions.js';
 import { pictureClips } from '../src/timeline/compile.js';
 import { type Clip, clipEndSec, zoomAt } from '../src/timeline/composition.js';
@@ -94,6 +95,35 @@ describe('example gallery', () => {
     expect(tag?.doc.tracks.map((track) => track.id)).toEqual(['v0', 'cards']);
     expect(withCaptions?.doc.tracks.map((track) => track.id)).toEqual(['v0', 'captions', 'cards']);
     expect(example.commands[0]).toBe('clip timeline captions --style bold-yellow');
+  });
+
+  it('plans each hook by itself, then with captions and a name tag, measured or estimated', async () => {
+    // Without Montserrat (as on CI) planning notes the fallback font; only
+    // layout warnings matter here.
+    const notes = vi.spyOn(fonts, 'fontFamilyNotes').mockReturnValue([]);
+    onTestFinished(() => notes.mockRestore());
+    for (const isEstimated of [false, true]) {
+      const widths = isEstimated
+        ? vi.spyOn(captions, 'captionFonts').mockReturnValue(() => undefined)
+        : undefined;
+      try {
+        // planGallery throws if a hook, its captions or the tag warns.
+        const plans = await planGallery([entry('hook-title'), entry('hook-card')], scene());
+        for (const plan of plans) {
+          const [hook, together] = plan.rows[0]?.frames ?? [];
+          expect(hook?.doc.tracks.map((track) => track.id)).toEqual(['v0', 'hooks']);
+          expect(together?.doc.tracks.map((track) => track.id)).toEqual([
+            'v0',
+            'captions',
+            'hooks',
+            'cards',
+          ]);
+          expect(hook?.atSec).toBe(together?.atSec);
+        }
+      } finally {
+        widths?.mockRestore();
+      }
+    }
   });
 
   it('shows the last shot before the end card and a frame inside the card', async () => {

@@ -42,10 +42,18 @@ import {
   planFraming,
   planReframe,
 } from './reframe.js';
-import { MAIN_TIMELINE, type MediaId, TimelineIdSchema } from './schema.js';
+import { MAIN_TIMELINE, type MediaId, type MediaRef, TimelineIdSchema } from './schema.js';
 import { checkShortTimelines, planShort, type SpeechLevelsLookup } from './shorts.js';
 import { SensitivitySchema, type SilenceCut } from './silence.js';
 import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
+import {
+  needsRecordedRates,
+  planTarget,
+  recordedFrameRate,
+  TARGET_CATALOG,
+  TargetNameSchema,
+  TargetPositionSchema,
+} from './targets.js';
 import {
   clipWords,
   findRetakes,
@@ -409,7 +417,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .number()
       .positive()
       .describe(
-        'Timeline second it ends at. For a zoom preset the range must lie on one source: one clip, or the pieces a silence or word cut left of it; a name-tag lies over the picture.',
+        'Timeline second it ends at. For a zoom preset the range must lie on one source: one clip, or the pieces a silence or word cut left of it; a name-tag or a hook lies over the picture.',
       ),
     scale: z
       .number()
@@ -441,8 +449,16 @@ const EDITABLE_VERB_SCHEMAS = [
       .min(1)
       .optional()
       .describe('end-card: the third line, a short call to action such as "Follow for part 2".'),
+    text: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe(
+        "hook-title and hook-card: the hook's words, from the user; never make them up. It wraps into up to 3 balanced lines; a line break (\\n) sets where a line ends. Required for them.",
+      ),
     fontFamily: FontFamilyField.optional().describe(
-      `name-tag and end-card: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
+      `name-tag, end-card and the hooks: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
     ),
   }),
   z.strictObject({
@@ -492,6 +508,17 @@ const EDITABLE_VERB_SCHEMAS = [
     verb: z.literal('set_loudness'),
     targetLufs: TargetLufsSchema.nullable().describe(
       'Normalize the exported mp4 to this integrated loudness in LUFS: -14 for YouTube, Shorts, Reels and TikTok, -16 for podcasts. null turns it off. Applies to mp4 export only.',
+    ),
+  }),
+  z.strictObject({
+    verb: z.literal('set_target'),
+    target: TargetNameSchema.describe(
+      `Platform to make the timeline ready for, in one edit: canvas, fill, frame rate and the editor's -14 LUFS (no platform publishes a level). Warnings name what it can't fix, such as the length or a frame rate it had to keep; run it again after later edits to re-check.\n${TARGET_CATALOG.map(
+        (t) => `- ${t.name}: ${t.summary}`,
+      ).join('\n')}`,
+    ),
+    x: TargetPositionSchema.optional().describe(
+      'Horizontal position of the picture on every media clip now on the picture track: 0 shows the left edge of the source, 0.5 the center, 1 the right edge. Keeps the speaker in frame on a vertical target.',
     ),
   }),
   z.object({
@@ -644,6 +671,8 @@ export interface VerbContext {
   readTimeline: (timeline: string) => Promise<Composition>;
   /** The registered media, for source lengths (split_edit). */
   media?: (comp: Composition) => Promise<Map<MediaId, MediaInfo>>;
+  /** The registered media's probed streams, for recorded frame rates (set_target). */
+  mediaRefs?: () => Promise<Map<MediaId, MediaRef>>;
   /** A media clip's source audio levels around a time (runs FFmpeg), for
    *  placing cut and short edges in pauses; null when the source has no sound. */
   speechLevels: SpeechLevelsLookup;
@@ -915,6 +944,12 @@ export async function lowerVerb(
       return (comp.loudness?.targetLufs ?? null) === verb.targetLufs
         ? []
         : [{ op: 'setLoudness', targetLufs: verb.targetLufs }];
+    case 'set_target': {
+      const refs = needsRecordedRates(comp, verb.target) ? await ctx.mediaRefs?.() : undefined;
+      const plan = planTarget(comp, verb, (mediaId) => recordedFrameRate(refs?.get(mediaId)));
+      for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
     case 'make_short': {
       const sourceId = verb.source ?? MAIN_TIMELINE;
       checkShortTimelines(ctx.timeline ?? MAIN_TIMELINE, sourceId);
