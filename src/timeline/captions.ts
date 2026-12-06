@@ -9,6 +9,7 @@ import {
 import {
   BOX_PADDING_PX,
   isDrawnByAdvances,
+  MAX_HIGHLIGHTED_WORDS,
   POP_SCALE,
   speedFactor,
   TEXT_EDGE_PX,
@@ -260,8 +261,13 @@ export async function planCaptions(
   // Captions that start with a word said across a plain split, which the clip
   // before captions too.
   const carried: TextClip[] = [];
+  // Clips with more highlighted words than export highlights over one clip.
+  const overBudget: { clipId: string; words: number }[] = [];
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) => {
     const words = captionedWords(comp, transcript, clip);
+    if (style.highlight && words.length > MAX_HIGHLIGHTED_WORDS) {
+      overBudget.push({ clipId: clip.id, words: words.length });
+    }
     const isFirstCarried =
       Boolean(plainSplitBefore(comp, clip)) &&
       (transcript.words[words[0]?.index ?? -1]?.startSec ?? clip.sourceInSec) < clip.sourceInSec;
@@ -344,6 +350,10 @@ export async function planCaptions(
             "Captions in a script FFmpeg shapes or orders itself (such as Arabic, Hebrew, Devanagari or Thai) are drawn without the word highlight, since their words can't be placed one at a time; pick a style without one (bold-yellow, clean-box or one-word) for these.",
           ]
         : []),
+      ...overBudget.map(
+        ({ clipId, words }) =>
+          `Captions over clip "${clipId}" have ${words} words, more than the ${MAX_HIGHLIGHTED_WORDS} export highlights over one clip, since every highlighted word slows it down; they're drawn whole, without the highlight. Split the clip (timeline split) into parts of up to ${MAX_HIGHLIGHTED_WORDS} words to keep it.`,
+      ),
       ...(style.highlight && style.background
         ? [
             'Captions on a box of their own are drawn without the word highlight, since FFmpeg sizes the box to the whole line and a word could fall outside it; drop the box (--background none, or background: null over MCP) to keep the highlight.',

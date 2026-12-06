@@ -588,6 +588,17 @@ function clipChains(
       `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${clipPairKey(clip.id, id)}`,
     );
 
+  // Each word drawn on its own adds two filters, which FFmpeg runs on every
+  // frame of the clip; past a budget, the clip's captions are drawn whole.
+  const shown = overlays.filter(
+    (o) => Math.min(clipEndSec(o), end) - Math.max(o.startSec, clip.startSec) > ABUT_EPSILON,
+  );
+  const isWordByWord =
+    [...(clip.kind === 'text' ? [clip] : []), ...shown].reduce(
+      (sum, text) => sum + (text.style.highlight ? (text.words?.length ?? 0) : 0),
+      0,
+    ) <= MAX_HIGHLIGHTED_WORDS;
+
   if (clip.kind === 'text') {
     const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
     // Words drawn one at a time are placed by the font's measurements, so
@@ -598,6 +609,7 @@ function clipChains(
       fontFor(ctx, clip, isTimed),
       { line, words: wordFiles(0, clip.id) },
       segment,
+      isWordByWord,
     );
     textFiles.push(...drawn.files);
     fx.unshift(...drawn.filters);
@@ -616,6 +628,7 @@ function clipChains(
       fontFor(ctx, overlay, true),
       { line, words: wordFiles(n + 1, overlay.id) },
       segment,
+      isWordByWord,
       { from, to },
     );
     textFiles.push(...drawn.files);
@@ -972,7 +985,8 @@ const POP_SEC = 0.1;
  * segment that starts at `segment.startSec` on the timeline and plays
  * `segment.ratio` times as long; `window` is the part of the clip inside it,
  * when the clip isn't the segment itself. A clip with word timings and a
- * highlight is drawn a word at a time; otherwise the line is drawn whole.
+ * highlight is drawn a word at a time when `isWordByWord`; otherwise the line
+ * is drawn whole.
  * `paths` are the line's text file and the start of its words' file names.
  */
 function textDrawing(
@@ -980,11 +994,12 @@ function textDrawing(
   fontFile: string | undefined,
   paths: { line: string; words: string },
   segment: { startSec: number; ratio: number },
+  isWordByWord: boolean,
   window?: { from: number; to: number },
 ): { filters: string[]; files: StepSideFile[] } {
   const at = (sec: number): string => seconds((sec - segment.startSec) * segment.ratio);
   const during = (from: number, to: number): string => `gte(t,${at(from)})*lt(t,${at(to)})`;
-  const words = wordLayout(clip, fontFile);
+  const words = isWordByWord ? wordLayout(clip, fontFile) : null;
   if (!words) {
     // The pop starts where the clip's pop began (its start, or before it on a
     // caption split from one), so a clip over a cut doesn't pop again.
@@ -1205,6 +1220,11 @@ function drawtextFilter(
   if (enable) filterOpts.push(`enable=${quoteFilterArg(enable)}`);
   return `drawtext=${filterOpts.join(':')}`;
 }
+
+/** The most words the captions over one clip (one exported segment) are
+ *  highlighted for, a word at a time; FFmpeg slows with every filter in a
+ *  segment, and past this the captions are drawn whole. */
+export const MAX_HIGHLIGHTED_WORDS = 300;
 
 /** Inset of anchored text from the frame edges when its style sets none. */
 export const TEXT_EDGE_PX = 40;

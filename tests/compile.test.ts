@@ -10,6 +10,7 @@ import {
   clipFraming,
   compileTimeline,
   isDrawnByAdvances,
+  MAX_HIGHLIGHTED_WORDS,
 } from '../src/timeline/compile.js';
 import {
   type Composition,
@@ -976,6 +977,30 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(drawtexts(plan.steps[0]?.args)).toHaveLength(6);
       compileTimeline(title({}), ctx({ fontFor: recording }));
       expect(asked).toEqual([true, false]);
+    });
+
+    it("draws a clip's captions whole past the most words it highlights", () => {
+      const many = (words: number) => {
+        const text = Array(words).fill('A').join(' ');
+        return timed(
+          { highlight: { color: 'yellow' } },
+          Array.from({ length: words }, (_, i) => ({ text: 'A', startSec: i / words })),
+          { text },
+        );
+      };
+      const count = (clip: ReturnType<typeof timed>) => drawtexts(drawn(clip)[0]?.args).length;
+      expect(count(many(MAX_HIGHLIGHTED_WORDS))).toBe(2 * MAX_HIGHLIGHTED_WORDS);
+      expect(count(many(MAX_HIGHLIGHTED_WORDS + 1))).toBe(1);
+      // Counted over all the clip's captions, not each one.
+      const half = Math.ceil((MAX_HIGHLIGHTED_WORDS + 1) / 2);
+      const two = compileTimeline(
+        captioned([
+          { ...many(half), id: 'c1', startSec: 0.5, durationSec: 0.5 },
+          { ...many(half), id: 'c2', startSec: 1.5, durationSec: 0.5 },
+        ]),
+        ctx({ fontFor }),
+      );
+      expect(drawtexts(two.steps[0]?.args)).toHaveLength(2);
     });
 
     it('changes the highlight on the same frame after a split of its caption', () => {

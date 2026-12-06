@@ -19,7 +19,7 @@ import {
   type TranscriptLookup,
   textWidthEm,
 } from '../src/timeline/captions.js';
-import { checkExportable } from '../src/timeline/compile.js';
+import { checkExportable, MAX_HIGHLIGHTED_WORDS } from '../src/timeline/compile.js';
 import {
   type Composition,
   type Effect,
@@ -870,6 +870,47 @@ describe('caption_speech verb', () => {
       counter(),
     );
     expect(latin.warnings.join(' ')).not.toMatch(/shapes or orders/);
+  });
+
+  it('warns when one clip has more highlighted words than export highlights', async () => {
+    const long = (words: number) =>
+      applyOps(emptyComposition(), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({
+            id: 'a',
+            mediaId: M,
+            sourceInSec: 0,
+            sourceOutSec: words * 0.4,
+            startSec: 0,
+          }),
+        },
+      ]);
+    const talk = (words: number) =>
+      lookup(new Map([[M, transcriptOf(M, spoken(Array(words).fill('word').join(' ')))]]));
+    const over = MAX_HIGHLIGHTED_WORDS + 1;
+    currentDoc = long(over);
+    const highlighted = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      talk(over),
+      counter(),
+    );
+    expect(highlighted.warnings).toContainEqual(
+      expect.stringMatching(new RegExp(`clip "a" have ${over} words.*drawn whole.*timeline split`)),
+    );
+    const plain = await planCaptions(currentDoc, { preset: 'bold-yellow' }, talk(over), counter());
+    expect(plain.warnings.join(' ')).not.toMatch(/drawn whole/);
+    currentDoc = long(MAX_HIGHLIGHTED_WORDS);
+    const fits = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      talk(MAX_HIGHLIGHTED_WORDS),
+      counter(),
+    );
+    expect(fits.warnings.join(' ')).not.toMatch(/drawn whole/);
   });
 
   it('warns that captions on a box of their own are drawn without the word highlight', async () => {
