@@ -43,13 +43,14 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Loudness** | Evens out the exported mp4's volume to a target (-14 LUFS for YouTube, Shorts, Reels and TikTok; -16 for podcasts), measured in two passes | `clip timeline loudness` |
 | **Shorts from a long recording** | Turns ranges of words from a long recording into a vertical short on a timeline of its own: captioned, at -14 LUFS, with the cuts already made on the recording; the long cut stays as it is | `clip timeline short` |
 | **Editing presets** | Named moves over a stretch of the timeline: punch-in, push-in and pull-back zooms with cuts moved into nearby pauses, a name tag that says who is talking, and an end card after the picture | `clip timeline preset` |
+| **Starter recipes** | Zooms on the lines you pick, styled captions, and an end card in one edit. `talking-head` and `explainer` also add a name tag. | `clip timeline recipe` |
 | **J- and L-cuts** | Lets the sound run across a cut: the next clip's picture comes in before its sound (L) or its sound before its picture (J), timed to the phrases in the transcript | `clip timeline split-edit` |
 | **Cut check** | Flags cuts where a word may be clipped, with a contact sheet of the frames on each side | `clip timeline check` |
 | **Export to Final Cut Pro and DaVinci Resolve** | FCPXML 1.10 project | `clip timeline export --format fcpxml` |
 | **Export to Premiere Pro** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
 | **Render** | mp4 of the finished cut | `clip timeline export` |
 
-All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles and editing presets aren't in the UI yet. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
+All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles, editing presets and starter recipes aren't in the UI yet. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
 
 ---
 
@@ -418,7 +419,7 @@ MakeMyClip Editor is built for that job: an open-source video editor that Claude
 
 ### Is there an MCP server for video editing?
 
-Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech in a ready style, reframe to 9:16, set loudness, make shorts, transitions, J- and L-cuts, zoom presets, name tags, end cards), list caption fonts, check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
+Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech in a ready style, reframe to 9:16, set loudness, make shorts, transitions, J- and L-cuts, zoom presets, name tags, end cards, starter recipes), list caption fonts, check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
 
 ### How do I remove silence from a video automatically?
 
@@ -447,6 +448,10 @@ Yes. MakeMyClip Editor's `clip timeline preset punch-in 3.1 6.0` (or the `apply_
 ### Can Claude add a name tag and an end card to a video?
 
 Yes. MakeMyClip Editor's `clip timeline preset name-tag 0 2.5 --name "<name>" --role "<role>"` (or the `apply_preset` verb from chat) shows the name in white and the role in yellow, each on a dark box, just above the caption line, for that stretch. `clip timeline preset end-card <end> <end+3> --name "<name>" --handle "<@handle>" --cta "<call to action>"` adds a dark full-frame card after the picture, with the lines centered; `<end>` is where the picture ends (`durationSec` in `clip timeline show`). The card has no sound and makes the video longer. The name is required, and the agent takes every line from you instead of making one up. Lines use Montserrat where it's installed, else the system bold, or the font `--font-family` names. A line too wide is drawn smaller, and a line no installed font can draw is refused. Cards are placed in pixels and don't move with later cuts or a reframe, so add them once the cutting is done. Each card is one edit that `undo` reverses.
+
+### Can Claude add captions, zooms and an end card in one step?
+
+Yes. MakeMyClip Editor's starter recipes lay several presets as one edit. `clip timeline recipe talking-head --hook 0.3-2.9 --key 6.8-9.4 --tag 3.1-6.2 --end-card 3 --name "Alex Rivera"` (or the `apply_recipe` verb from chat) puts a slow push-in on the hook, a punch-in on the key line, bold yellow captions, a name tag and a 3 s end card on a transcribed video, and one `undo` takes it all back. `clip timeline presets` lists the recipes, and `clip timeline presets <recipe>` shows the steps and inputs for a specific recipe. Choose the timeline ranges and supply the card text and duration. The recipe replaces existing captions on the default caption track.
 
 ### Can it cut Shorts or Reels out of a podcast?
 

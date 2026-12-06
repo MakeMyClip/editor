@@ -27,6 +27,14 @@ import {
 import { applyOps, type CompositionOp, colorClip, mediaClip, textClip, videoTrack } from './ops.js';
 import { PRESET_CATALOG, PresetNameSchema, planPreset } from './presets.js';
 import {
+  planRecipe,
+  RECIPE_CATALOG,
+  RecipeNameSchema,
+  type RecipeRangeName,
+  recipeListing,
+  recipesUsing,
+} from './recipes.js';
+import {
   AspectSchema,
   FramingFitSchema,
   MAX_ZOOM,
@@ -65,6 +73,18 @@ const FontFamilyField = TextStyleSchema.shape.fontFamily
   .describe(
     'An installed font family, such as Montserrat (`clip fonts` lists recommended ones and whether each is installed). One that is not installed falls back to a system font, and the reply warns.',
   );
+/** A recipe's range input, described with the recipes that use it. */
+function recipeRange(range: RecipeRangeName, what: string) {
+  return z
+    .strictObject({
+      fromSec: z.number().nonnegative().describe('Timeline second it starts at.'),
+      toSec: z.number().positive().describe('Timeline second it ends at.'),
+    })
+    .optional()
+    .describe(
+      `${recipesUsing(range).join(' and ')}: ${what} Required by those, refused by the others.`,
+    );
+}
 const FontWeightField = z
   .number()
   .int()
@@ -421,6 +441,49 @@ const EDITABLE_VERB_SCHEMAS = [
       .describe('end-card: the third line, a short call to action such as "Follow for part 2".'),
     fontFamily: FontFamilyField.optional().describe(
       `name-tag and end-card: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
+    ),
+  }),
+  z.strictObject({
+    verb: z.literal('apply_recipe'),
+    recipe: RecipeNameSchema.describe(
+      `Apply a starter recipe as one edit. Give the timeline ranges for zooms and name tags. Captions use stored transcripts. The end card starts after the picture.\n${RECIPE_CATALOG.map(
+        (r) => {
+          const { summary, when, beats } = recipeListing(r);
+          return `- ${r.name}: ${summary} When: ${when} Beats, in order: ${beats.join('; ')}.`;
+        },
+      ).join('\n')}`,
+    ),
+    hook: recipeRange('hook', 'the opening line, from a sentence in timeline_transcript.'),
+    key: recipeRange('key', 'the line that matters most.'),
+    reveal: recipeRange('reveal', 'the moment that opens on a detail and widens.'),
+    tag: recipeRange('tag', 'where the name tag shows, while the speaker talks early on.'),
+    endCardSec: z
+      .number()
+      .positive()
+      .describe(
+        'How long the end card plays after the picture, in seconds (at least 0.5), such as 3. It makes the video that much longer.',
+      ),
+    name: z
+      .string()
+      .min(1)
+      .describe("The cards' name, such as the speaker's. Take it from the user; never invent it."),
+    role: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The name tag's second line, such as the speaker's title and company."),
+    handle: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The end card's second line, such as an @handle or a site."),
+    cta: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('The end card\'s third line, a short call to action such as "Follow for part 2".'),
+    fontFamily: FontFamilyField.optional().describe(
+      `The captions' and cards' font instead of Montserrat. ${FontFamilyField.description}`,
     ),
   }),
   z.object({
@@ -834,6 +897,15 @@ export async function lowerVerb(
       return planFraming(comp, verb);
     case 'apply_preset': {
       const plan = await planPreset(comp, verb, ctx.speechLevels);
+      for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
+    case 'apply_recipe': {
+      const { verb: _verb, ...request } = verb;
+      const plan = await planRecipe(comp, request, {
+        transcript: ctx.transcript,
+        levels: ctx.speechLevels,
+      });
       for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;
     }
