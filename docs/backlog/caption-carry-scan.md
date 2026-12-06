@@ -1,0 +1,3 @@
+# Caption carry across many splits in one word
+
+`captionedWords` in `src/timeline/captions.ts` walks back through consecutive plain splits to carry a word said across them, and calls `clipWords` (a scan of the whole transcript) at each hop. Normally a word spans one or two pieces, so this costs about what it did before. A word split into hundreds of pieces makes planning quadratic: Codex measured 3.6 s instead of 0.1 s for a 20,000-word transcript with one word over 200 pieces. Check only the pending word indices against each earlier piece's source window, or carry the state forward from piece to piece.
