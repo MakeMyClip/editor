@@ -628,6 +628,7 @@ export const GALLERY: readonly GalleryEntry[] = [
   captionsEntry('bold-yellow'),
   captionsEntry('clean-box'),
   captionsEntry('word-highlight'),
+  captionsEntry('sentence-highlight'),
   captionsEntry('word-box'),
   captionsEntry('one-word'),
   recipeEntry({

@@ -112,6 +112,16 @@ Captions in white capitals with a black outline, up to 3 words at a time, the wo
 clip timeline captions --style word-highlight
 ```
 
+### sentence-highlight
+
+Captions in white sentence case with a black outline, up to 3 words at a time, the word being spoken in yellow.
+
+![sentence-highlight](gallery/sentence-highlight.jpg)
+
+```bash
+clip timeline captions --style sentence-highlight
+```
+
 ### word-box
 
 Captions in white capitals, up to 3 words at a time, the word being spoken on a colored box.
