@@ -300,6 +300,22 @@ describe('planPreset — push-in and pull-back', () => {
     }
   });
 
+  it('sets the range of a blurred-fill timeline to cover too, and it still exports', async () => {
+    const comp = oneShot({ width: 1080, height: 1920, fit: 'blur' });
+    const plan = await planPreset(
+      comp,
+      { preset: 'push-in', fromSec: 1, toSec: 5 },
+      undefined,
+      ids(),
+    );
+    expect(plan.cuts).toEqual([1, 5]);
+    const doc = applyOps(comp, plan.ops);
+    expect(clipsOf(doc).map((c) => c.transform?.fit)).toEqual([undefined, 'cover', undefined]);
+    expect(plan.warnings[0]).toMatch(/fit cover.*instead of showing the whole picture/);
+    const media = new Map([[A, { path: '/take.mp4', hasAudio: true, durationSec: 10 }]]);
+    expect(checkExportable(doc, media, '.').exportable).toBe(true);
+  });
+
   it('ends a move on the clip it plays in when the range ends at a cut', async () => {
     // Source 10–14 s, then another source: the move ends at source 14, not
     // at the next clip's 0.

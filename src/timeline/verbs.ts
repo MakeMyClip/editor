@@ -339,7 +339,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Exact canvas height in pixels (even), with width, instead of aspect.'),
     fit: FitSchema.optional().describe(
-      'cover (default): fill the frame and crop what overflows. contain: show the whole picture with bars.',
+      'cover (default): fill the frame and crop what overflows. contain: show the whole picture with bars. blur: show the whole picture over a blurred, darkened copy of itself that fills the frame (a landscape clip in 9:16, or a phone video in 16:9, without bars).',
     ),
     x: z
       .number()
@@ -360,7 +360,7 @@ const EDITABLE_VERB_SCHEMAS = [
     verb: z.literal('set_framing'),
     clipId: z.string().describe('Media clip to frame.'),
     fit: FramingFitSchema.optional().describe(
-      "This clip's fit: cover fills the frame, contain shows all of it, inherit follows the canvas again.",
+      "This clip's fit: cover fills the frame, contain shows all of it, blur shows all of it over a blurred copy of itself, inherit follows the canvas again.",
     ),
     scale: z
       .number()

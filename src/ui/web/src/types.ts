@@ -21,7 +21,7 @@ export interface Session {
 
 export type ClipKind = 'media' | 'text' | 'color';
 
-export type Fit = 'contain' | 'cover';
+export type Fit = 'contain' | 'cover' | 'blur';
 
 /** A clip's placement. Absent fields are the defaults: the canvas fit, zoom 1,
  *  centered (x/y align the picture: 0 = left/top edges together, 1 = right/bottom). */

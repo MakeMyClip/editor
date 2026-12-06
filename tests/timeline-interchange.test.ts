@@ -811,6 +811,34 @@ describe('interchange — refusals', () => {
     refuse(one({ width: 1080, height: 1920 }, { x: 0 }), /reframed/);
   });
 
+  it('refuses blurred fill on the timeline or a clip, naming the fix for each, in both formats', () => {
+    const one = (canvas: Partial<Composition>, transform?: Record<string, unknown>): Composition =>
+      doc(
+        [
+          {
+            id: 'v0',
+            clips: [mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: 3, transform })],
+          },
+        ],
+        canvas,
+      );
+    const timelineFix =
+      /fit blur.*Export an mp4, or set the timeline to contain \(clip timeline reframe <shape> --fit contain\)/;
+    const clipFix =
+      /fit blur.*Export an mp4, or set the clip to contain \(clip timeline framing a --fit contain\)/;
+    for (const format of ['fcpxml', 'xmeml'] as const) {
+      const canvasBlur = one({ width: 1080, height: 1920, fit: 'blur' });
+      expect(() => exportAs(format, canvasBlur)).toThrow(timelineFix);
+      const clipBlur = one({ width: 1080, height: 1920 }, { fit: 'blur' });
+      expect(() => exportAs(format, clipBlur)).toThrow(clipFix);
+      // Either fix carries the clip whole and centered.
+      expect(() =>
+        exportAs(format, one({ width: 1080, height: 1920, fit: 'blur' }, { fit: 'contain' })),
+      ).not.toThrow();
+      expect(() => exportAs(format, one({ width: 1080, height: 1920 }))).not.toThrow();
+    }
+  });
+
   it('carries a clip whole and centered, and refuses cover even on the same shape', () => {
     const one = (canvas: Partial<Composition>, transform?: Record<string, number>): Composition =>
       doc(

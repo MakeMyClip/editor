@@ -96,6 +96,25 @@ describe('planReframe', () => {
     ]);
   });
 
+  it('sets a blurred fill, and refuses it under an inherited move as it refuses contain', () => {
+    expect(planReframe(doc(), { aspect: '9:16', fit: 'blur' }).ops).toEqual([
+      { op: 'setCanvas', width: 1080, height: 1920, fit: 'blur' },
+    ]);
+    const moving = doc(
+      [
+        {
+          op: 'setTransform',
+          clipId: 'b',
+          transform: { motion: { scale: 1.3, fromSec: 0, toSec: 3 } },
+        },
+      ],
+      { fit: 'cover' },
+    );
+    expect(() => planReframe(moving, { aspect: '9:16', fit: 'blur' })).toThrow(
+      /Clip "b" zooms over time but shows the whole picture \(fit blur\).*--fit cover/,
+    );
+  });
+
   it('positions every media clip on the picture track, skipping ones already there', () => {
     const plan = planReframe(doc([{ op: 'setTransform', clipId: 'b', transform: { x: 0.3 } }]), {
       aspect: '9:16',
@@ -195,6 +214,25 @@ describe('planFraming', () => {
     expect(planFraming(saved, { clipId: 'a', reset: true })).toEqual([
       { op: 'clearTransform', clipId: 'a' },
     ]);
+  });
+
+  it("sets a clip to blurred fill, and refuses it under the clip's move", () => {
+    expect(planFraming(doc(), { clipId: 'a', fit: 'blur', scale: 1.2 })).toEqual([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'blur', scale: 1.2 } },
+    ]);
+    const moving = doc(
+      [
+        {
+          op: 'setTransform',
+          clipId: 'a',
+          transform: { motion: { scale: 1.3, fromSec: 0, toSec: 3 } },
+        },
+      ],
+      { fit: 'cover' },
+    );
+    expect(() => planFraming(moving, { clipId: 'a', fit: 'blur' })).toThrow(
+      /\(fit blur\).*--fit cover/,
+    );
   });
 
   it('refuses text, color and missing clips, and an out-of-range zoom', () => {

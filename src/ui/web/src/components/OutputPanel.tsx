@@ -12,6 +12,7 @@ const SHAPES = [
 const FILLS = [
   { label: 'Fill frame', fit: 'cover' },
   { label: 'Show all', fit: 'contain' },
+  { label: 'Blurred fill', fit: 'blur' },
 ] as const;
 
 const LOUDNESS = [

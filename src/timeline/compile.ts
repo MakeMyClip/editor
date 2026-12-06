@@ -785,7 +785,8 @@ function clipFramingFilters(comp: Composition, clip: Clip, stillAtSourceSec?: nu
 }
 
 /** A moving zoom is drawn by picking a window out of a picture that covers the
- *  frame, so it can't show bars: refuse one that would, with the fix. */
+ *  frame, so it can't show bars or a blurred fill: refuse one that would, with
+ *  the fix. */
 export function assertMotionFills(
   clipId: string,
   framing: Pick<Framing, 'fit' | 'scale'>,
@@ -793,7 +794,7 @@ export function assertMotionFills(
 ): void {
   if (framing.fit !== 'cover') {
     throw new CompileError(
-      `Clip "${clipId}" zooms over time but shows the whole picture (fit contain), and a moving zoom needs the picture to fill the frame. ` +
+      `Clip "${clipId}" zooms over time but shows the whole picture (fit ${framing.fit}), and a moving zoom needs the picture to fill the frame. ` +
         `Set it to cover (clip timeline framing ${clipId} --fit cover) or remove the move (--reset).`,
     );
   }
@@ -923,7 +924,8 @@ function buildSplitSegmentStep(
  * framing keeps the plain fit-and-center chain. Otherwise: scale to fit
  * (contain) or cover the canvas times the zoom, crop whatever overflows at the
  * alignment, then pad whatever falls short at the same alignment — so one chain
- * handles crop and bars on either axis.
+ * handles crop and bars on either axis. Blurred fill lays the contained picture
+ * over a blurred copy instead of padding (`blurredFillFilters`).
  */
 function framingFilters(
   framing: Framing,
@@ -931,6 +933,7 @@ function framingFilters(
   height: number,
   background: string,
 ): string[] {
+  if (framing.fit === 'blur') return blurredFillFilters(framing, width, height);
   const pad = `color=${quoteColor(background, CANVAS_BACKGROUND)}`;
   if (isDefaultFraming(framing)) {
     return [
@@ -945,6 +948,51 @@ function framingFilters(
     `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
       `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
     `pad=${width}:${height}:x=${quoteFilterArg(`(ow-iw)*${x}`)}:y=${quoteFilterArg(`(oh-ih)*${y}`)}:${pad}`,
+  ];
+}
+
+/** Blurred fill's background is blurred at this fraction of the canvas size,
+ *  then scaled back up: the same look as blurring at full size, far cheaper. */
+const BLUR_DOWNSCALE = 4;
+/** The background's blur sigma, as a share of the downscaled short side
+ *  (10 at 270 px, so about 3.7% of the frame). */
+const BLUR_SIGMA_SHARE = 1 / 27;
+/** The background is dimmed to this much of its brightness, so the sharp
+ *  picture stands out. */
+const BLUR_DIM = 0.75;
+
+/**
+ * Blurred fill: the picture framed as `contain` frames it (zoom, then crop
+ * what overflows at the alignment), laid at the alignment over a copy of
+ * itself that covers the canvas, centered, blurred and dimmed. One labelled
+ * subgraph that ends in the overlay, so the rest of the clip's chain carries on
+ * after it with a comma. The background goes to 8-bit 4:2:0 first, since the
+ * dimming's black and gray points are 8-bit values.
+ */
+function blurredFillFilters(framing: Framing, width: number, height: number): string[] {
+  const { x, y } = framing;
+  const smallW = even(width / BLUR_DOWNSCALE);
+  const smallH = even(height / BLUR_DOWNSCALE);
+  const sigma = decimal(Math.min(smallW, smallH) * BLUR_SIGMA_SHARE);
+  const dim = (neutral: number): string => `${neutral}+(val-${neutral})*${BLUR_DIM}`;
+  const background = [
+    `scale=${smallW}:${smallH}:force_original_aspect_ratio=increase`,
+    `crop=${smallW}:${smallH}`,
+    'format=yuv420p',
+    `gblur=sigma=${sigma}`,
+    `lutyuv=y=${quoteFilterArg(dim(16))}:u=${quoteFilterArg(dim(128))}:v=${quoteFilterArg(dim(128))}`,
+    `scale=${width}:${height}`,
+  ];
+  const picture = [
+    `scale=${even(width * framing.scale)}:${even(height * framing.scale)}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+    `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
+      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
+  ];
+  return [
+    'split=2[blurbg][blurfg];' +
+      `[blurbg]${background.join(',')}[blurred];` +
+      `[blurfg]${picture.join(',')}[sharp];` +
+      `[blurred][sharp]overlay=x=${quoteFilterArg(`(W-w)*${x}`)}:y=${quoteFilterArg(`(H-h)*${y}`)}`,
   ];
 }
 

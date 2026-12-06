@@ -96,7 +96,7 @@ export function planReframe(comp: Composition, request: ReframeRequest): Reframe
   assertUnit('x', request.x);
   assertUnit('y', request.y);
 
-  if (fit === 'contain' && comp.fit !== fit) {
+  if (fit !== 'cover' && comp.fit !== fit) {
     for (const track of comp.tracks) {
       for (const clip of track.clips) {
         if (clip.kind === 'media' && clip.transform?.motion && clip.transform.fit === undefined) {

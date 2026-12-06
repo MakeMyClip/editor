@@ -7,6 +7,7 @@ const FITS = [
   { label: 'Timeline', fit: 'inherit' },
   { label: 'Fill', fit: 'cover' },
   { label: 'Show all', fit: 'contain' },
+  { label: 'Blurred', fit: 'blur' },
 ] as const;
 type FitLabel = (typeof FITS)[number]['label'];
 
@@ -41,7 +42,8 @@ export function FramingSection({
   const [scale, setScale] = useState(t.scale ?? 1);
   const [note, setNote] = useState<string | null>(null);
 
-  const effectiveFit = fit === 'Timeline' ? canvasFit : fit === 'Fill' ? 'cover' : 'contain';
+  const own = FITS.find((f) => f.label === fit)?.fit;
+  const effectiveFit = own === undefined || own === 'inherit' ? canvasFit : own;
   const framing = (clipId: string): Verb => ({
     verb: 'set_framing',
     clipId,
@@ -74,7 +76,9 @@ export function FramingSection({
       <p className="form-hint">
         {effectiveFit === 'cover'
           ? 'The clip fills the frame; position picks the part that shows (0% = its left or top edge).'
-          : 'The clip shows whole; position moves it inside the bars.'}
+          : effectiveFit === 'blur'
+            ? 'The clip shows whole over a blurred copy of itself; position moves it inside the frame.'
+            : 'The clip shows whole; position moves it inside the bars.'}
       </p>
       {note ? <p className="form-hint">{note}</p> : null}
       <div className="ci-actions">
