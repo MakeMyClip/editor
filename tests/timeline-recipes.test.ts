@@ -581,11 +581,20 @@ describe('clip timeline recipe', () => {
   it.each([
     { extra: ['--font-famly', 'Noto Sans'], error: 'Unknown recipe option "--font-famly".' },
     { extra: ['--dry-rnu'], error: 'Unknown recipe option "--dry-rnu".' },
+    { extra: ['--__proto__'], error: 'Unknown recipe option "--__proto__".' },
     { extra: ['unused'], error: 'Usage: clip timeline recipe' },
   ])('refuses extra recipe arguments $extra before writing', async ({ extra, error }) => {
     const before = await readComposition();
     const history = await readDocOpLog();
     await expect(runTimeline([...ARGS, ...extra])).rejects.toThrow(error);
+    expect(await readComposition()).toEqual(before);
+    expect(await readDocOpLog()).toEqual(history);
+  });
+
+  it.each(['--dry-rnu', '-h'])('refuses %s in place of a recipe option value', async (typo) => {
+    const before = await readComposition();
+    const history = await readDocOpLog();
+    await expect(runTimeline([...ARGS, '--cta', typo])).rejects.toThrow('--cta needs a value.');
     expect(await readComposition()).toEqual(before);
     expect(await readDocOpLog()).toEqual(history);
   });

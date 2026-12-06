@@ -702,17 +702,17 @@ export async function runTimeline(args: string[]): Promise<void> {
       const textFlags = ['--name', '--role', '--handle', '--cta', '--font-family'];
       const rangeFlags = RecipeRangeNameSchema.options.map((r) => `--${r}`);
       const valueFlags = [...textFlags, ...rangeFlags, '--end-card', '--timeline'];
-      for (const [index, flag] of args.entries()) {
+      // The shared parser can swallow a mistyped dry-run option and allow a write.
+      for (let index = 0; index < args.length; index++) {
+        const flag = args[index] ?? '';
+        if (!flag.startsWith('--') || flag === '--dry-run') continue;
+        if (!valueFlags.includes(flag)) throw new Error(`Unknown recipe option "${flag}".`);
         const value = args[index + 1];
-        const isFlag = value === '--dry-run' || valueFlags.includes(value ?? '');
-        if (valueFlags.includes(flag) && (!value?.trim() || isFlag)) {
+        if (!value?.trim() || /^-(?:-|[a-z])/i.test(value)) {
           throw new Error(`${flag} needs a value.`);
         }
+        index++;
       }
-      // A mistyped option would be dropped, and a mistyped --dry-run would apply the recipe.
-      const known = new Set([...valueFlags, '--dry-run'].map((f) => f.slice(2)));
-      const unknown = Object.keys(flags).find((key) => !known.has(key));
-      if (unknown !== undefined) throw new Error(`Unknown recipe option "--${unknown}".`);
       const [name, ...extra] = positional;
       const recipe = RecipeNameSchema.safeParse(name);
       if (!recipe.success || extra.length > 0) {
