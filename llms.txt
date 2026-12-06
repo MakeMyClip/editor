@@ -4,7 +4,7 @@
 
 ## What it is
 
-- **Name:** MakeMyClip Editor (npm `@makemyclip/editor`, current release v0.6.0)
+- **Name:** MakeMyClip Editor (npm `@makemyclip/editor`, current release v0.7.0)
 - **Type:** Agent-driven video editor (not generative AI)
 - **Backend:** FFmpeg (downloaded by `ffmpeg-static` at npm install; the Claude Desktop extension uses an installed FFmpeg); optional user-installed whisper.cpp for transcription
 - **Surfaces:** Claude Code skill · `clip` CLI · browser UI at `127.0.0.1:5573` · MCP server (`clip mcp`)
@@ -12,16 +12,20 @@
 - **Tests:** 1008 passing
 - **License:** MIT (code); FFmpeg runs as a subprocess under its own license (GPLv3 builds from `ffmpeg-static`, except a nonfree Apple Silicon build; the `.mcpb` ships no FFmpeg)
 
-## What v0.6.0 does
+## What v0.7.0 does
 
 - **Remove silence:** `clip timeline silence <clipId>` cuts the pauses out of a recording (`--sensitivity`, `--dry-run`)
 - **Transcribe locally:** `clip timeline transcribe <clipId>` returns each word with its timeline time, via whisper.cpp on the user's machine; `clip timeline transcribe --sentences` lists a long recording as numbered sentences
 - **Edit by transcript:** `clip timeline cut-words <clipId> <fromIndex> <toIndex>` cuts a range of words
 - **Remove repeated takes:** `clip timeline remove-retakes <clipId>` cuts the earlier take of each phrase said twice in a row
 - **Captions:** `clip timeline captions` burns in captions timed to the words (short phrases or one word at a time); on a vertical canvas they stay clear of the Shorts, Reels and TikTok overlays, and their width follows the font size
+- **Caption styles:** `clip timeline captions --style word-highlight|word-box|one-word|bold-yellow|clean-box` (MCP: `caption_speech` with `style`) starts from a ready short-form look: the spoken word in yellow or on a box, one big word at a time that pops in, outlined yellow words, or white on a dark box; `--outline`, `--shadow` and `--uppercase` tune it; the word highlight renders in the mp4 for Latin, Greek, Cyrillic, Armenian, Georgian, Chinese, Japanese and Korean, up to 300 highlighted words per clip
+- **Fonts:** `--font-family <name> --font-weight <100-900>` draws captions and text in an installed font; `clip fonts` (MCP: `fonts`) lists four free caption fonts, whether each is installed, and where to get it; the editor never downloads a font and falls back to the system bold
 - **Reframe:** `clip timeline reframe 9:16` turns a landscape cut vertical (also 1:1, 4:5); `--x` picks the part that shows, `clip timeline framing <clipId>` sets one clip's zoom and position
 - **Loudness:** `clip timeline loudness -14` normalizes the exported mp4 to -14 LUFS (or `-16` for podcasts) in two passes
 - **Shorts from a long recording:** `clip timeline short best-1 <clipId> <fromIndex> <toIndex>` (MCP: the `make_short` verb) turns a range of transcript words into a 9:16 short on a timeline of its own, captioned and at -14 LUFS, keeping the cuts made on the main timeline; `--timeline <id>` points any command at a short, and `clip timeline export --all <dir>` renders every short. In `clip ui`, Make short works from a transcript selection and each short gets a tab
+- **Zoom presets:** `clip timeline preset punch-in|push-in|pull-back <fromSec> <toSec>` (MCP: the `apply_preset` verb) zooms over a stretch of the timeline with each cut moved into a pause; `clip timeline presets` lists when each fits; zooms render in the mp4, not in the pro-editor exports
+- **J- and L-cuts:** `clip timeline split-edit <clipId> J|L` (MCP: the `split_edit` verb) lets the sound run across a cut, timed from the transcript; renders in the mp4, not in the pro-editor exports
 - **Cut check:** `clip timeline check --sheet cuts.jpg` flags cuts that may clip a word and writes a contact sheet
 - **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro, DaVinci Resolve) or `--format xmeml` (Premiere Pro; captions as .srt)
 - Every timeline edit is one undoable step (`clip timeline undo` / `redo`), from the CLI, the MCP server or the browser UI
