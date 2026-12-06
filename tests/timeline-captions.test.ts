@@ -683,6 +683,45 @@ describe('planCaptions', () => {
     expect(track?.transitions.map((t) => t.afterClipId)).toEqual([of?.id]);
   });
 
+  it('drops a carried pop when the clip before the split is recaptioned without one', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const both = await planCaptions(currentDoc, { preset: 'one-word' }, transcripts, counter());
+    currentDoc = applyOps(currentDoc, both.ops);
+    const ofAfter = (doc: typeof currentDoc) =>
+      doc.tracks[1]?.clips.find((c) => c.kind === 'text' && c.text === 'of' && c.startSec === 1);
+    expect(ofAfter(currentDoc)).toMatchObject({ popStartSec: -0.2 });
+    // Popping again before the split keeps the carried pop as it is.
+    const again = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter('again'),
+    );
+    expect(again.ops.some((op) => op.op === 'setText')).toBe(false);
+    const boxed = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'clean-box' },
+      transcripts,
+      counter('boxed'),
+    );
+    const of = ofAfter(applyOps(currentDoc, boxed.ops));
+    expect(of).toBeDefined();
+    expect(of?.kind === 'text' && of.popStartSec).toBeUndefined();
+  });
+
   it("doesn't carry a pop on to the same word said again after a split", async () => {
     // "no" (0.6–0.95) ends before a split at 1 s, and the next "no" starts on it.
     const twice = transcriptOf(M, spoken('no no', 0.6));

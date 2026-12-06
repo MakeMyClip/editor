@@ -261,15 +261,20 @@ export async function planCaptions(
   // Captions that start with a word said across a plain split, which the clip
   // before captions too.
   const carried: TextClip[] = [];
-  // Captions that end on a word said on across a plain split, into the clip after.
+  // Where the clips captioned now end at a plain split, and the captions that
+  // end on a word said on across one, into the clip after.
+  const splitEnds: number[] = [];
   const runOn: TextClip[] = [];
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) => {
     const words = captionedWords(comp, transcript, clip);
     const isFirstCarried =
       Boolean(plainSplitBefore(comp, clip)) &&
       (transcript.words[words[0]?.index ?? -1]?.startSec ?? clip.sourceInSec) < clip.sourceInSec;
+    const isSplitAfter = hasPlainSplitAfter(comp, clip);
+    if (isSplitAfter) splitEnds.push(clipEndSec(clip));
     const isLastRunOn =
-      Boolean(plainSplitAfter(comp, clip)) &&
+      isSplitAfter &&
+      Boolean(style.pop) &&
       (transcript.words[words.at(-1)?.index ?? -1]?.endSec ?? clip.sourceOutSec) >
         clip.sourceOutSec;
     return groupCaptions(
@@ -322,21 +327,25 @@ export async function planCaptions(
     }
   }
 
-  // A caption kept after a plain split, on the word a new caption before the
-  // split pops in, carries that pop on too, as it would captioned with it.
+  // A caption kept at a plain split after a clip captioned now carries on the
+  // pop of the new caption before it that says its word on across the split,
+  // as it would captioned with it, and drops one that caption no longer gives.
   const repops = kept.flatMap((caption): CompositionOp[] => {
-    if (caption.kind !== 'text' || !caption.style.pop || caption.popStartSec !== undefined) {
+    if (
+      caption.kind !== 'text' ||
+      !caption.style.pop ||
+      !splitEnds.some((end) => Math.abs(end - caption.startSec) < 0.002)
+    ) {
       return [];
     }
     const popped = runOn.find(
-      (c) =>
-        Boolean(c.style.pop) &&
-        c.text === caption.text &&
-        Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
+      (c) => c.text === caption.text && Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
     );
-    if (!popped) return [];
-    const popStartSec = roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec);
-    return [{ op: 'setText', clipId: caption.id, popStartSec }];
+    const popStartSec = popped
+      ? roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec)
+      : undefined;
+    if (popStartSec === caption.popStartSec) return [];
+    return [{ op: 'setText', clipId: caption.id, popStartSec: popStartSec ?? null }];
   });
 
   const { picture } = videoLayers(comp);
@@ -442,12 +451,17 @@ function plainSplitBefore(comp: Composition, clip: MediaClip): MediaClip | undef
   );
 }
 
-/** The clip just after on a clip's track when it plays on where this one stops
+/** Whether the clip just after on a clip's track plays on where this one stops
  *  in the source, so the two meet at a plain split. */
-function plainSplitAfter(comp: Composition, clip: MediaClip): MediaClip | undefined {
+function hasPlainSplitAfter(comp: Composition, clip: MediaClip): boolean {
   const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
-  return (track?.clips ?? []).find(
-    (c): c is MediaClip => c.kind === 'media' && plainSplitBefore(comp, c)?.id === clip.id,
+  return (track?.clips ?? []).some(
+    (c) =>
+      c.kind === 'media' &&
+      c.id !== clip.id &&
+      c.mediaId === clip.mediaId &&
+      Math.abs(c.startSec - clipEndSec(clip)) < 1e-4 &&
+      Math.abs(c.sourceInSec - clip.sourceOutSec) < 1e-4,
   );
 }
 
