@@ -29,7 +29,7 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 
 ## What it does
 
-Version 0.6.0 turns a raw talking-head recording into a clean, captioned cut: vertical or square for social at an even loudness, or a project that opens in a pro editor:
+Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: vertical or square for social at an even loudness, or a project that opens in a pro editor:
 
 | Feature | What it does | CLI |
 |---|---|---|
@@ -38,16 +38,18 @@ Version 0.6.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Edit by transcript** | Cuts a range of words out of a clip | `clip timeline cut-words` |
 | **Remove repeated takes** | Cuts the earlier take of each phrase said twice in a row | `clip timeline remove-retakes` |
 | **Captions** | Burned-in captions timed to the words, as short phrases or one word at a time | `clip timeline captions` |
+| **Caption styles** | Ready short-form looks: outlined yellow words, white on a box, the spoken word highlighted or on a box, or one big word that pops in; any installed font by name, with outline, shadow and capitals | `clip timeline captions --style` |
 | **Reframe** | Turns a landscape cut into 9:16, 1:1 or 4:5, filling the frame and choosing the part that shows; zoom and position per clip | `clip timeline reframe` |
 | **Loudness** | Evens out the exported mp4's volume to a target (-14 LUFS for YouTube, Shorts, Reels and TikTok; -16 for podcasts), measured in two passes | `clip timeline loudness` |
 | **Shorts from a long recording** | Turns ranges of words from a long recording into a vertical short on a timeline of its own: captioned, at -14 LUFS, with the cuts already made on the recording; the long cut stays as it is | `clip timeline short` |
+| **Zoom presets** | Named moves over a stretch of the timeline: punch-in, push-in and pull-back, with cuts moved into nearby pauses | `clip timeline preset` |
 | **J- and L-cuts** | Lets the sound run across a cut: the next clip's picture comes in before its sound (L) or its sound before its picture (J), timed to the phrases in the transcript | `clip timeline split-edit` |
 | **Cut check** | Flags cuts where a word may be clipped, with a contact sheet of the frames on each side | `clip timeline check` |
 | **Export to Final Cut Pro and DaVinci Resolve** | FCPXML 1.10 project | `clip timeline export --format fcpxml` |
 | **Export to Premiere Pro** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
 | **Render** | mp4 of the finished cut | `clip timeline export` |
 
-All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts and J- and L-cuts aren't in the UI yet. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
+All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles and zoom presets aren't in the UI yet. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
 
 ---
 
@@ -354,7 +356,7 @@ No — nowhere. The CLI, the browser UI, the Claude Code skill, and the MCP serv
 ### Capabilities & limits
 
 **Is it production-ready?**
-This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1008 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
+This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1008 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
 
 **What's the maximum video size or duration?**
 No hardcoded limit. FFmpeg streams the file rather than loading it into memory, and the browser UI streams uploads to disk — multi-GB recordings work fine. This release isn't tuned for projects with hundreds of clips or runtime above 30 minutes; for those, drive the CLI directly.
@@ -416,7 +418,7 @@ MakeMyClip Editor is built for that job: an open-source video editor that Claude
 
 ### Is there an MCP server for video editing?
 
-Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech, reframe to 9:16, set loudness, make shorts, transitions, J- and L-cuts), check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
+Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech in a ready style, reframe to 9:16, set loudness, make shorts, transitions, J- and L-cuts, zoom presets), list caption fonts, check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
 
 ### How do I remove silence from a video automatically?
 
@@ -429,6 +431,18 @@ Yes. MakeMyClip Editor transcribes with whisper.cpp on your machine; install it 
 ### Can Claude add captions or subtitles to a video?
 
 Yes. After transcription, MakeMyClip Editor's `clip timeline captions` (or the UI's Captions button) puts captions timed to the words on a track above the video, and export burns them in. Captions come as short phrases or one word at a time, with your choice of size, color, position, and background. On a vertical canvas they sit above the bottom quarter, clear of the Shorts, Reels and TikTok buttons, and a line is never wider than fits at its font size. Non-Latin scripts use an installed font that has the glyphs. In the Premiere export, captions become `.srt` files. On Linux, the bundled FFmpeg can't draw text, so set `MAKEMYCLIP_FFMPEG_PATH` to an FFmpeg built with libfreetype and libharfbuzz.
+
+### Can Claude add TikTok-style captions that highlight each word?
+
+Yes. In MakeMyClip Editor, `clip timeline captions --style word-highlight` (or `caption_speech` with `style` from chat) captions the transcribed speech in white capitals, up to 3 words a line, and turns the spoken word yellow. `word-box` puts the spoken word on a purple box, `one-word` shows one big word at a time that pops in, `bold-yellow` sets outlined yellow words with no box, and `clean-box` sets calmer white subtitles on a dark box. Other flags override a style, such as `--color`, `--words`, `--outline` and `--uppercase`. The word highlight works in Latin, Greek, Cyrillic, Armenian, Georgian, Chinese, Japanese and Korean; other scripts get the whole line without the highlight. Past 300 highlighted words over one clip (about 2 minutes of speech), export draws that clip's captions whole and says so; `clip timeline split` on a long clip keeps the highlight. Highlights, pop-ins, outlines and shadows render in the mp4; the Final Cut Pro, Resolve and Premiere exports carry the words without them.
+
+### Can I caption a video in my own font?
+
+Yes. MakeMyClip Editor draws captions and text in any font family installed on your computer: `--font-family Montserrat --font-weight 900` on `clip timeline captions` or `clip timeline add-text` (`fontFamily` and `fontWeight` from chat). `clip fonts` lists four free fonts that suit captions (Montserrat, Noto Sans, Poppins and Anton), whether each is installed, and where to get it. The editor never downloads a font. Install a font's static files: variable fonts are skipped, since FFmpeg draws them at their default weight only. A family that isn't installed, or has no glyphs for the text, falls back to the system bold, and the reply's warnings say so.
+
+### Can Claude add punch-ins and zooms to a talking-head video?
+
+Yes. MakeMyClip Editor's `clip timeline preset punch-in 3.1 6.0` (or the `apply_preset` verb from chat) cuts to a tighter frame for that stretch and back. `push-in` zooms in slowly, then cuts back to wide, and `pull-back` cuts in tight, then zooms out. Each cut moves into a pause the audio shows within 0.5 s, and the warnings name any cut that found none. `--scale` sets how tight, and `clip timeline presets` says when each fits. Each preset is one edit that `undo` reverses. The range must lie on one recording. Zooms render in the mp4; the Final Cut Pro, Resolve and Premiere export refuses them for now and names the fix.
 
 ### Can it cut Shorts or Reels out of a podcast?
 
@@ -460,8 +474,8 @@ auto-editor is a mature open-source command-line tool that cuts silence or motio
 
 ## Roadmap
 
-- **Now (v0.6.0)** — vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
-- **Next** — the shorts workflow run end to end on a real 30–60 min recording ([#95](https://github.com/MakeMyClip/editor/issues/95)), a check that audio and video stay in sync over many cuts ([#94](https://github.com/MakeMyClip/editor/issues/94)), and cuts at the pauses the audio shows ([#96](https://github.com/MakeMyClip/editor/issues/96))
+- **Now (v0.7.0)** — caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
+- **Next** — the shorts workflow run end to end on a real 30–60 min recording ([#95](https://github.com/MakeMyClip/editor/issues/95)), keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98)), and split-screen and blurred-fill layouts ([#99](https://github.com/MakeMyClip/editor/issues/99))
 - **1.0** — frozen tool schemas, published Anthropic skill, docs site
 
 The full milestone log lives in PR descriptions on [GitHub](https://github.com/MakeMyClip/editor/pulls?q=is%3Apr+label%3Aui).
