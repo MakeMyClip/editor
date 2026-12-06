@@ -722,6 +722,68 @@ describe('planCaptions', () => {
     expect(of?.kind === 'text' && of.popStartSec).toBeUndefined();
   });
 
+  it('refreshes a carried pop through two splits in the same word', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      ...[
+        { id: 'a', start: 0, end: 0.835 },
+        { id: 'b', start: 0.835, end: 0.875 },
+        { id: 'c', start: 0.875, end: 2 },
+      ].map(({ id, start, end }) => ({
+        op: 'addClip' as const,
+        trackId: 'v0',
+        clip: mediaClip({ id, mediaId: M, sourceInSec: start, sourceOutSec: end, startSec: start }),
+      })),
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const all = await planCaptions(currentDoc, { preset: 'one-word' }, transcripts, counter());
+    currentDoc = applyOps(currentDoc, all.ops);
+    const last = (comp: Composition) => comp.tracks[1]?.clips.find((c) => c.startSec === 0.875);
+    expect(last(currentDoc)).toMatchObject({ text: 'of', popStartSec: -0.075 });
+
+    const first = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'clean-box' },
+      transcripts,
+      counter('boxed'),
+    );
+    expect(last(applyOps(currentDoc, first.ops))).toMatchObject({ text: 'of', popStartSec: -0.04 });
+  });
+
+  it('clears a carried pop when refreshing an empty predecessor', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const all = await planCaptions(
+      currentDoc,
+      { preset: 'one-word' },
+      lookup(new Map([[M, transcriptOf(M, spoken('of', 0.8))]])),
+      counter(),
+    );
+    currentDoc = applyOps(currentDoc, all.ops);
+    const [before, after] = currentDoc.tracks[1]?.clips ?? [];
+    if (!before || !after) throw new Error('the split needs two captions');
+    expect(after).toMatchObject({ popStartSec: -0.2 });
+    currentDoc = applyOps(currentDoc, [{ op: 'removeClip', clipId: before.id }]);
+    const empty = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      lookup(new Map([[M, transcriptOf(M, [])]])),
+      counter('empty'),
+    );
+    expect(empty.ops).toEqual([{ op: 'setText', clipId: after.id, popStartSec: null }]);
+  });
+
   it("doesn't carry a pop on to the same word said again after a split", async () => {
     // "no" (0.6–0.95) ends before a split at 1 s, and the next "no" starts on it.
     const twice = transcriptOf(M, spoken('no no', 0.6));

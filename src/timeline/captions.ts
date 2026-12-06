@@ -330,23 +330,39 @@ export async function planCaptions(
   // A caption kept at a plain split after a clip captioned now carries on the
   // pop of the new caption before it that says its word on across the split,
   // as it would captioned with it, and drops one that caption no longer gives.
-  const repops = kept.flatMap((caption): CompositionOp[] => {
-    if (
-      caption.kind !== 'text' ||
-      !caption.style.pop ||
-      !splitEnds.some((end) => Math.abs(end - caption.startSec) < 0.002)
-    ) {
-      return [];
+  const repops: { caption: TextClip; popStartSec: number | undefined }[] = [];
+  for (const caption of [...kept].sort((a, b) => a.startSec - b.startSec)) {
+    if (caption.kind !== 'text' || !caption.style.pop) continue;
+    let origin: number | undefined;
+    if (splitEnds.some((end) => Math.abs(end - caption.startSec) < 0.002)) {
+      const popped = runOn.find(
+        (c) => c.text === caption.text && Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
+      );
+      if (popped) origin = popped.startSec + (popped.popStartSec ?? 0);
+    } else {
+      if (caption.popStartSec === undefined) continue;
+      // A word can cross more than one split. A shared old origin identifies
+      // the continuation even when the preceding caption now pops on its own.
+      const oldOrigin = roundMs(caption.startSec + caption.popStartSec);
+      const previous = repops.find(
+        ({ caption: c }) =>
+          c.text === caption.text &&
+          Math.abs(clipEndSec(c) - caption.startSec) < 0.002 &&
+          roundMs(c.startSec + (c.popStartSec ?? 0)) === oldOrigin,
+      );
+      if (!previous) continue;
+      origin = previous.caption.startSec + (previous.popStartSec ?? 0);
     }
-    const popped = runOn.find(
-      (c) => c.text === caption.text && Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
-    );
-    const popStartSec = popped
-      ? roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec)
-      : undefined;
-    if (popStartSec === caption.popStartSec) return [];
-    return [{ op: 'setText', clipId: caption.id, popStartSec: popStartSec ?? null }];
-  });
+    const popStartSec = origin === undefined ? undefined : roundMs(origin - caption.startSec);
+    if (popStartSec !== caption.popStartSec) repops.push({ caption, popStartSec });
+  }
+  const repopOps = repops.map(
+    ({ caption, popStartSec }): CompositionOp => ({
+      op: 'setText',
+      clipId: caption.id,
+      popStartSec: popStartSec ?? null,
+    }),
+  );
 
   const { picture } = videoLayers(comp);
   // The caption track sits above the picture, so the picture can't hide it; one
@@ -386,7 +402,10 @@ export async function planCaptions(
     op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
   );
   return {
-    ops: added.length > 0 || removed > 0 || lift ? [...trackOps, ...repops, ...added] : [],
+    ops:
+      added.length > 0 || removed > 0 || lift || repopOps.length > 0
+        ? [...trackOps, ...repopOps, ...added]
+        : [],
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,

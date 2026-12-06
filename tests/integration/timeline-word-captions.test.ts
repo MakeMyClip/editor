@@ -223,6 +223,22 @@ describe.skipIf(!HAS_DRAWTEXT)('word-timed captions drawn by real FFmpeg', () =>
     expect(first?.x1).toBeGreaterThan(last?.x2 ?? Number.POSITIVE_INFINITY);
   }, 60_000);
 
+  it('highlights the first word on the first frame even when the next starts a millisecond later', async () => {
+    const quick = captioned(
+      'one two',
+      { fontSize: 120, color: 'white', highlight: { color: '#FFE600' } },
+      [
+        { text: 'one', startSec: 0 },
+        { text: 'two', startSec: 0.001 },
+      ],
+    );
+    const video = await exported(quick);
+    const firstWord = boxOf(await pixels(video, 0), isYellow);
+    const secondWord = boxOf(await pixels(video, 1), isYellow);
+    if (!firstWord || !secondWord) throw new Error('a spoken word has no highlight');
+    expect(firstWord.x2).toBeLessThan(secondWord.x1);
+  }, 60_000);
+
   it('pops a word in and settles it, the same in the export and a frame preview', async () => {
     const popped = captioned('WOW', { fontSize: 160, color: 'white', pop: true });
     const video = await exported(popped);

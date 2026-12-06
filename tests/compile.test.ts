@@ -11,6 +11,7 @@ import {
   compileTimeline,
   isDrawnByAdvances,
   MAX_HIGHLIGHTED_WORDS,
+  picturesPastHighlightBudget,
 } from '../src/timeline/compile.js';
 import {
   type Composition,
@@ -746,6 +747,20 @@ describe('compileTimeline — text over the picture (captions)', () => {
     expect(drawtexts(plan.steps[1]?.args)[0]?.enable).toBe('gte(t,-0.017)*lt(t,0.517)');
   });
 
+  it('waits until the next frame for text that starts a millisecond into a clip', () => {
+    const comp = captioned([caption('c1', 'late', 0.001, 0.5)]);
+    const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
+    expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,0.017)*lt(t,0.517)');
+  });
+
+  it('keeps the window edge between frames when a frame is shorter than a millisecond', () => {
+    const comp = { ...captioned([caption('c1', 'late', 0.0007, 0.5)]), fps: 1200 };
+    const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
+    const start = Number(drawtexts(plan.steps[0]?.args)[0]?.enable.match(/^gte\(t,([^)]+)/)?.[1]);
+    expect(start).toBeGreaterThan(0);
+    expect(start).toBeLessThan(1 / comp.fps);
+  });
+
   it('shows text a millisecond past a frame from the next frame on a slowed clip', () => {
     // At 0.25×, 0.501 s plays at 2.004 s, after frame 60 (2 s) at 30 fps.
     const comp = captioned([caption('c1', 'slow', 0.501, 0.5)], 0.25);
@@ -996,6 +1011,58 @@ describe('compileTimeline — text over the picture (captions)', () => {
       ]);
     });
 
+    it.each([0.001, 0.00005])(
+      'highlights the first word on frame zero before a change at %s s',
+      (at) => {
+        const clip = timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: 'one', startSec: 0 },
+            { text: 'big', startSec: at },
+          ],
+          { text: 'one big', startSec: 0 },
+        );
+        const filters = drawtexts(drawn(clip)[0]?.args);
+        expect(filters.slice(0, 2).map((f) => f.enable)).toEqual([
+          'gte(t,-0.017)*lt(t,0.017)',
+          'gte(t,0.017)*lt(t,0.983)',
+        ]);
+      },
+    );
+
+    it('highlights only the new word when a rounded cut lands on its start', () => {
+      const cut = 29 / 30;
+      const clip = timed(
+        { highlight: { color: 'yellow' } },
+        [
+          { text: 'one', startSec: -0.1 },
+          { text: 'big', startSec: 0 },
+        ],
+        { text: 'one big', startSec: 0.967 },
+      );
+      const comp = captioned([clip]);
+      const [first, second] = comp.tracks[0]?.clips ?? [];
+      if (first?.kind !== 'media' || !second) throw new Error('expected two picture clips');
+      first.sourceOutSec = first.sourceInSec + cut;
+      second.startSec = cut;
+      const step = compileTimeline(comp, ctx({ fontFor })).steps[1];
+      const yellow = drawtexts(step?.args).filter((f) => f.fontcolor === 'yellow');
+      expect(yellow.map((f) => f.textfile)).toEqual([step?.textFiles[1]?.path]);
+      expect(yellow[0]?.enable).toBe('gte(t,-0.017)*lt(t,1.017)');
+    });
+
+    it('preserves tab spacing by drawing the line whole', () => {
+      const clip = timed(
+        { highlight: { color: 'yellow' } },
+        [
+          { text: 'one', startSec: 0 },
+          { text: 'big', startSec: 0.5 },
+        ],
+        { text: 'one\tbig' },
+      );
+      expect(drawn(clip)[0]?.textFiles.map((f) => f.content)).toEqual(['ONE\tBIG']);
+    });
+
     it('asks for a font file it can measure for timed text on the main track too', () => {
       const asked: boolean[] = [];
       const recording = (_text: string, always: boolean) => {
@@ -1066,6 +1133,31 @@ describe('compileTimeline — text over the picture (captions)', () => {
       );
       expect(drawtexts(misspelled.steps[0]?.args)).toHaveLength(byWord.length + 1);
     });
+
+    it.each(['unmeasurable font', 'empty highlight'])(
+      'excludes a whole line with %s from the highlight cap',
+      (reason) => {
+        const text = Array(MAX_HIGHLIGHTED_WORDS).fill('A').join(' ');
+        const long = timed(
+          reason === 'empty highlight' ? { highlight: {} } : { highlight: { color: 'yellow' } },
+          Array.from({ length: MAX_HIGHLIGHTED_WORDS }, (_, i) => ({
+            text: 'A',
+            startSec: i / MAX_HIGHLIGHTED_WORDS,
+          })),
+          { text, startSec: 2 },
+        );
+        const comp = captioned([
+          timed({ highlight: { color: 'yellow' } }),
+          { ...long, id: 'long' },
+        ]);
+        const context = ctx({
+          fontFor: (line) => (reason === 'unmeasurable font' && line === text ? undefined : font),
+        });
+        const filters = drawtexts(compileTimeline(comp, context).steps[0]?.args);
+        expect(filters.filter((f) => f.fontcolor === 'yellow')).toHaveLength(3);
+        expect(picturesPastHighlightBudget(comp, context)).toEqual([]);
+      },
+    );
 
     it('changes the highlight on the same frame after a split of its caption', () => {
       const caption = timed(
@@ -1289,6 +1381,18 @@ describe('compileTimeline — text over the picture (captions)', () => {
     expect(drawtexts(carried.steps[0]?.args)[0]?.fontsize).toBe(
       '100*(1+0.14*clip(1-(t-(0.95))/0.1,0,1))',
     );
+  });
+
+  it('keeps a nonzero pop duration at high playback speeds', () => {
+    const clip = caption('c1', 'fast', 0, 1);
+    clip.style.pop = true;
+    const comp = captioned([clip], 250);
+    const [first, second] = comp.tracks[0]?.clips ?? [];
+    if (first?.kind !== 'media' || !second) throw new Error('expected two picture clips');
+    first.sourceOutSec = 1010;
+    second.startSec = 1000;
+    const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
+    expect(drawtexts(plan.steps[0]?.args)[0]?.fontsize).toContain('/0.0004,');
   });
 
   it('reports a missing font as a blocker on the text clip', () => {
