@@ -978,7 +978,9 @@ const BLUR_DIM = 0.75;
  * rate, the sharp branch gets one cloned frame and the background two, and
  * the overlay ends on the sharp clone: every frame of the source, no more. An
  * odd canvas side is rounded down to even, as `pad` rounds it for the other
- * fits.
+ * fits. The sharp picture's own sides may stay odd (`crop` keeps them with
+ * `exact`): `overlay` places it on even pixels anyway, and rounding a side
+ * under 2 px down to even would leave 0.
  */
 function blurredFillFilters(
   framing: Framing,
@@ -1004,9 +1006,9 @@ function blurredFillFilters(
   ];
   const picture = [
     'tpad=stop_mode=clone:stop=1',
-    `scale=${even(width * framing.scale)}:${even(height * framing.scale)}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv`,
+    `scale=${even(width * framing.scale)}:${even(height * framing.scale)}:force_original_aspect_ratio=decrease:out_range=tv`,
     `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
-      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
+      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}:exact=1`,
   ];
   return [
     `fps=${fps},split=2[blurbg][blurfg];` +

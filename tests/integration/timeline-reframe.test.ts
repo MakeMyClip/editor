@@ -202,6 +202,20 @@ describe.skipIf(!IS_CI)('blurred fill against real FFmpeg', () => {
     const odd = join(workspace, 'odd.mp4');
     await cli(['export', odd]);
     expect((await probe(odd)).video).toMatchObject({ width: 360, height: 640 });
+
+    // A picture fitted to under 2 px tall (a 256x108 clip on a 2x2 canvas is
+    // 2x1) still exports, as default contain does, instead of rounding to 0.
+    const wide = join(workspace, 'wide.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', 'color=c=red:s=256x108:r=30:d=1'],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', wide],
+    ]);
+    await cli(['new', '--width', '2', '--height', '2', '--fit', 'blur']);
+    await cli(['add-media', wide]);
+    const tiny = join(workspace, 'tiny.mp4');
+    await cli(['export', tiny]);
+    expect(await frameCount(tiny)).toBe(30);
   }, 60_000);
 
   it('fills 16:9 beside a 10-bit vertical clip without a color cast, and refuses the editor export', async () => {

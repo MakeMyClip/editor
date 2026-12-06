@@ -1646,8 +1646,8 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
         'scale=1080:1920[blurred];' +
         // The picture is framed as contain frames it, then laid over it.
         '[blurfg]tpad=stop_mode=clone:stop=1,' +
-        'scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,' +
-        "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5'[sharp];" +
+        'scale=1080:1920:force_original_aspect_ratio=decrease:out_range=tv,' +
+        "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5':exact=1[sharp];" +
         "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5':shortest=1,setsar=1,fps=30,format=yuv420p[v];" +
         '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
     );
@@ -1681,7 +1681,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
       '[blurbg]tpad=stop_mode=clone:stop=2,scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,',
     );
     expect(fc).toContain(
-      '[blurfg]tpad=stop_mode=clone:stop=1,scale=1404:2496:force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,',
+      '[blurfg]tpad=stop_mode=clone:stop=1,scale=1404:2496:force_original_aspect_ratio=decrease:out_range=tv,',
     );
     const crop = parseFilter(fc.slice(fc.indexOf('crop=w=')));
     expect(crop.options).toMatchObject({ x: '(iw-ow)*0.2', y: '(ih-oh)*0.5' });
