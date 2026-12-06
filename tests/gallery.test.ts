@@ -98,8 +98,12 @@ describe('example gallery', () => {
   });
 
   it('plans each hook by itself, then with captions and a name tag, measured or estimated', async () => {
+    // Without Montserrat (as on CI) planning notes the fallback font; only
+    // layout warnings matter here.
+    const notes = vi.spyOn(fonts, 'fontFamilyNotes').mockReturnValue([]);
+    onTestFinished(() => notes.mockRestore());
     for (const isEstimated of [false, true]) {
-      const fonts = isEstimated
+      const widths = isEstimated
         ? vi.spyOn(captions, 'captionFonts').mockReturnValue(() => undefined)
         : undefined;
       try {
@@ -117,7 +121,7 @@ describe('example gallery', () => {
           expect(hook?.atSec).toBe(together?.atSec);
         }
       } finally {
-        fonts?.mockRestore();
+        widths?.mockRestore();
       }
     }
   });
