@@ -647,6 +647,14 @@ export async function lowerVerb(
       const hasStyle = Object.keys(style).length > 0;
       if (text === undefined && !hasStyle) return [];
       const edited = findClip(comp, clipId)?.clip;
+      // An anchor asked for places the text up and down again, not its baseline.
+      if (
+        fields.anchor !== undefined &&
+        edited?.kind === 'text' &&
+        edited.style.baselineY !== undefined
+      ) {
+        style.baselineY = null;
+      }
       const isFontTouched = [text, fields.fontFamily, fields.fontWeight, fields.uppercase].some(
         (v) => v !== undefined,
       );

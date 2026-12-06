@@ -140,7 +140,15 @@ function titlePlacement(
         ? width / 2 - margin.x
         : 0;
   const rowOffset = height / 2 - margin.y - fontSize / 2;
-  const y = anchor.startsWith('top') ? rowOffset : anchor.startsWith('bottom') ? -rowOffset : 0;
+  // A line placed by its baseline: its capitals' middle sits about 0.35 em above it.
+  const y =
+    title.style.baselineY !== undefined
+      ? height / 2 - (title.style.baselineY - 0.35 * fontSize)
+      : anchor.startsWith('top')
+        ? rowOffset
+        : anchor.startsWith('bottom')
+          ? -rowOffset
+          : 0;
   return { position: `${num(x)} ${num(y)}`, alignment };
 }
 

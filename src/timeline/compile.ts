@@ -1157,11 +1157,14 @@ function wordLayout(clip: TextClip, fontFile: string | undefined): WordLayout | 
   // `ascent` above its baseline.
   const above = px(metrics.ascent * style.fontSize);
   const below = px(metrics.descent * style.fontSize);
-  const baseline = style.anchor.startsWith('top')
-    ? `${margin.y}+${above}`
-    : style.anchor.startsWith('bottom')
-      ? `h-${margin.y}-${below}`
-      : `(h+${above}-${below})/2`;
+  const baseline =
+    style.baselineY !== undefined
+      ? `${style.baselineY}`
+      : style.anchor.startsWith('top')
+        ? `${margin.y}+${above}`
+        : style.anchor.startsWith('bottom')
+          ? `h-${margin.y}-${below}`
+          : `(h+${above}-${below})/2`;
   const y = `${baseline}-ascent`;
   return { pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })), y };
 }
@@ -1209,7 +1212,7 @@ function drawtextFilter(
 ): string {
   const { style } = clip;
   const { enable, pop, place } = opts;
-  const pos = place ?? anchorPosition(style.anchor, style.margin);
+  const pos = place ?? anchorPosition(style.anchor, style.margin, style.baselineY);
   const highlight = place?.look === 'highlight' ? style.highlight : undefined;
   const size = pop
     ? // Clamped both ways, so a caption not yet on screen isn't sized huge.
@@ -1329,21 +1332,26 @@ export function wordGapPx(style: TextStyle): number {
 }
 
 /** drawtext x/y for an anchor, kept `margin` pixels in from the edges it is
- *  anchored to. */
+ *  anchored to; with a `baselineY`, y puts the baseline there instead, since
+ *  drawtext places text by its tallest letter's top, `ascent` above it. */
 function anchorPosition(
   anchor: string,
   margin: { x: number; y: number } = { x: TEXT_EDGE_PX, y: TEXT_EDGE_PX },
+  baselineY?: number,
 ): { x: string; y: string } {
   const x = anchor.endsWith('left')
     ? `${margin.x}`
     : anchor.endsWith('right')
       ? `w-text_w-${margin.x}`
       : '(w-text_w)/2';
-  const y = anchor.startsWith('top')
-    ? `${margin.y}`
-    : anchor.startsWith('bottom')
-      ? `h-text_h-${margin.y}`
-      : '(h-text_h)/2';
+  const y =
+    baselineY !== undefined
+      ? `${baselineY}-ascent`
+      : anchor.startsWith('top')
+        ? `${margin.y}`
+        : anchor.startsWith('bottom')
+          ? `h-text_h-${margin.y}`
+          : '(h-text_h)/2';
   return { x, y };
 }
 

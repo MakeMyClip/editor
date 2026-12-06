@@ -319,6 +319,31 @@ describe('interchange — FCPXML', () => {
     expect(position?.getAttribute('value')).toBe('0 -33');
   });
 
+  it('places a title with a baseline by its capitals, around 0.35 em above it', () => {
+    const root = fcpxml(
+      doc([
+        { id: 'v0', clips: [media('a', 0, 20, 30)] },
+        {
+          id: 'cards',
+          clips: [
+            textClip({
+              id: 't1',
+              text: 'Alex Rivera',
+              startSec: 1,
+              durationSec: 2,
+              style: { anchor: 'top-left', fontSize: 60, margin: { x: 52, y: 40 }, baselineY: 600 },
+            }),
+          ],
+        },
+      ]),
+    );
+    const position = all(one(root, 'title'), 'param').find(
+      (p) => p.getAttribute('name') === 'Position',
+    );
+    // x: −(1920/2 − 52); y: 1080/2 − (600 − 0.35 × 60) = −39.
+    expect(position?.getAttribute('value')).toBe('-908 -39');
+  });
+
   it('keeps one title across a transition, in output time', () => {
     const root = fcpxml(
       doc([

@@ -358,7 +358,14 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
         const style: Record<string, unknown> = op.replaceStyle ? set : { ...clip.style, ...set };
         // A font, outline or shadow set to null goes back to the default, which
         // the stored style leaves out.
-        for (const key of ['fontFamily', 'fontWeight', 'outline', 'shadow', 'highlight']) {
+        for (const key of [
+          'fontFamily',
+          'fontWeight',
+          'outline',
+          'shadow',
+          'highlight',
+          'baselineY',
+        ]) {
           if (style[key] === null) delete style[key];
         }
         clip.style = TextStyleSchema.parse(style);

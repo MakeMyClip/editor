@@ -175,6 +175,18 @@ describe('compileTimeline — text margins', () => {
     expect(placed({ anchor: 'bottom-center' })).toEqual({ x: '(w-text_w)/2', y: 'h-text_h-40' });
     expect(placed({ anchor: 'top-left' })).toEqual({ x: '40', y: '40' });
   });
+
+  it('puts the baseline at baselineY whatever the anchor, which still places the text across', () => {
+    const margin = { x: 163, y: 480 };
+    expect(placed({ anchor: 'top-left', margin, baselineY: 1180 })).toEqual({
+      x: '163',
+      y: '1180-ascent',
+    });
+    expect(placed({ anchor: 'bottom-center', margin, baselineY: 900 })).toEqual({
+      x: '(w-text_w)/2',
+      y: '900-ascent',
+    });
+  });
 });
 
 describe('compileTimeline — effects', () => {
@@ -929,6 +941,17 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(at('center-right')).toEqual([
         ['w-100-710+0', '(h+80-20)/2-ascent'],
         ['w-100-710+205', '(h+80-20)/2-ascent'],
+      ]);
+    });
+
+    it('lines the words up on baselineY when the style sets one', () => {
+      const filters = drawtexts(
+        drawn(timed({ anchor: 'top-left', baselineY: 1262, highlight: { color: 'yellow' } }))[0]
+          ?.args,
+      );
+      expect(filters.slice(0, 2).map((f) => [f.x, f.y])).toEqual([
+        ['100+0', '1262-ascent'],
+        ['100+205', '1262-ascent'],
       ]);
     });
 

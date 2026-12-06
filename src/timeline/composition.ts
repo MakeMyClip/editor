@@ -181,6 +181,11 @@ export const TextStyleSchema = z.object({
   /** Draw the text 14% larger as it appears, settling to its size over 0.1 s.
    *  A line drawn a word at a time, for a highlight, doesn't pop. */
   pop: z.boolean().optional(),
+  /** Pixels from the top of the frame down to the text's baseline. Set, it
+   *  places the text up and down instead of the anchor (which still places it
+   *  left, center or right), so lines sit where asked whatever letters they
+   *  hold. */
+  baselineY: z.number().int().nonnegative().optional(),
 });
 export type TextStyle = z.infer<typeof TextStyleSchema>;
 
@@ -212,6 +217,8 @@ export const TextStylePatchSchema = z.object({
   /** A highlight, or null for none. */
   highlight: TextStyleSchema.shape.highlight.unwrap().nullable().optional(),
   pop: TextStyleSchema.shape.pop,
+  /** A baseline, or null to place the text by its anchor again. */
+  baselineY: TextStyleSchema.shape.baselineY.unwrap().nullable().optional(),
 });
 
 // Fields shared by every clip kind. Spread into each discriminated member.
