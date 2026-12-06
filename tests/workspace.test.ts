@@ -1,4 +1,14 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -405,6 +415,17 @@ describe('resolveInWorkspace says why a path inside it could not be checked', ()
     expectUnchecked('l', 'permission denied');
   });
 
+  it.runIf(canLock)(
+    'a link to a folder it may not search, through the workspace as configured',
+    async () => {
+      // On macOS the workspace is under `/var`, a link the target goes through again.
+      await mkdir(join(workspace, 'locked'));
+      await symlink(join(workspace, 'locked', 'clip.mp4'), join(workspace, 'l'));
+      await chmod(join(workspace, 'locked'), 0o600);
+      expectUnchecked('l', 'permission denied');
+    },
+  );
+
   it('a link loop', async () => {
     await symlink('b', join(workspace, 'a'));
     await symlink('a', join(workspace, 'b'));
@@ -473,6 +494,60 @@ describe('resolveInWorkspace says why a path inside it could not be checked', ()
       expectOutside('l');
     },
   );
+
+  it('says why for a path in a workspace that is a link into another folder', async () => {
+    const base = await realpath(outside);
+    await mkdir(join(base, 'real', 'ws'), { recursive: true });
+    await mkdir(join(base, 'other'));
+    await symlink(join(base, 'real', 'ws'), join(base, 'other', 'ws'));
+    process.env.MAKEMYCLIP_WORKSPACE = join(base, 'other', 'ws');
+    await symlink('b', join(base, 'real', 'ws', 'a'));
+    await symlink('a', join(base, 'real', 'ws', 'b'));
+    expectUnchecked('a', 'too many links');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'counts the workspace links too, toward the most links the filesystem follows',
+    async () => {
+      const base = await realpath(outside);
+      await mkdir(join(base, 'real', 'ws'), { recursive: true });
+      await mkdir(join(base, 'other'));
+      await symlink(join(base, 'real', 'ws'), join(base, 'other', 'w0'));
+      for (let i = 1; i < 20; i++) await symlink(`w${i - 1}`, join(base, 'other', `w${i}`));
+      process.env.MAKEMYCLIP_WORKSPACE = join(base, 'other', 'w19');
+      await writeFile(join(base, 'real', 'ws', 'clip.mp4'), 'inside');
+      await symlink('clip.mp4', join(base, 'real', 'ws', 'l0'));
+      for (let i = 1; i < 25; i++) await symlink(`l${i - 1}`, join(base, 'real', 'ws', `l${i}`));
+      // Each part is within the limit; together they aren't.
+      await expect(stat(join(base, 'real', 'ws', 'l24'))).resolves.toBeDefined();
+      await expect(stat(join(base, 'other', 'w19', 'l24'))).rejects.toThrow(/ELOOP/);
+      expectUnchecked('l24', 'too many links');
+    },
+  );
+
+  it('says why in a workspace reached through two links', async () => {
+    // As `/tmp/current` on macOS, where `/tmp` is a link to `/private/tmp`.
+    const base = await realpath(outside);
+    await mkdir(join(base, 'private', 'tmp', 'actual'), { recursive: true });
+    await symlink(join(base, 'private', 'tmp'), join(base, 'tmp'));
+    await symlink('actual', join(base, 'private', 'tmp', 'current'));
+    process.env.MAKEMYCLIP_WORKSPACE = join(base, 'tmp', 'current');
+    await symlink('b', join(base, 'private', 'tmp', 'actual', 'a'));
+    await symlink('a', join(base, 'private', 'tmp', 'actual', 'b'));
+    expectUnchecked('a', 'too many links');
+  });
+
+  it('says only "outside" for a link beside the workspace that leads back into it', async () => {
+    // Real folders all the way, so the walk follows no link but the one beside it.
+    const base = await realpath(outside);
+    await mkdir(join(base, 'ws'));
+    process.env.MAKEMYCLIP_WORKSPACE = join(base, 'ws');
+    await symlink('b', join(base, 'ws', 'a'));
+    await symlink('a', join(base, 'ws', 'b'));
+    await symlink('ws', join(base, 'beside'));
+    expectUnchecked(join(base, 'ws', 'a'), 'too many links');
+    expectOutside(join(base, 'beside', 'a'));
+  });
 
   it('says only "outside" when a workspace link fails outside it', async () => {
     await writeFile(join(outside, 'f'), 'a file');
