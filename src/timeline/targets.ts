@@ -8,7 +8,7 @@ import {
   type Fit,
   type Transition,
 } from './composition.js';
-import { sourceRate } from './interchange-layout.js';
+import { standardRate } from './interchange-layout.js';
 import type { CompositionOp } from './ops.js';
 import { planReframe } from './reframe.js';
 import type { MediaId } from './schema.js';
@@ -320,13 +320,14 @@ export function planTarget(
   const framed = planReframe(comp, { ...target.canvas, fit, x: request.x });
   const ops = [...framed.ops];
 
-  const fps = targetFps(comp, target, frameRates, warnings);
+  let fps = targetFps(comp, target, frameRates, warnings);
   if (fps < comp.fps) {
     const short = shortenedSplitPicture(clips, comp.fps, fps);
     if (short) {
       warnings.push(
-        `At ${fps} fps, split edits leave clip "${short.id}" with less than one frame of picture. Shorten the split edits before exporting.`,
+        `At ${fps} fps, split edits would leave clip "${short.id}" with less than one frame of picture, so the canvas stays at ${comp.fps} fps. Shorten the split edits and set the target again.`,
       );
+      fps = comp.fps;
     }
   }
   if (fps !== comp.fps) {
@@ -354,11 +355,14 @@ export function planTarget(
   const durationSec = picture
     ? playbackDuration(clips, picture.transitions)
     : compositionDuration(comp);
-  // An exact limit can pick up floating-point error when clip times are added.
-  const broken = target.lengths.find((limit) => durationSec - limit.overSec > 1e-6);
+  // Export counts whole frames from the start, so the file runs to the
+  // nearest frame; at 29.97 fps exactly three minutes is 5,395 frames, a hair
+  // over. The tolerance absorbs floating-point error in the division.
+  const renderedSec = Math.round(durationSec * fps) / fps;
+  const broken = target.lengths.find((limit) => renderedSec - limit.overSec > 1e-6);
   if (broken) {
-    const duration = Math.round(durationSec) === broken.overSec ? 'just over ' : '';
-    warnings.push(`The timeline runs ${duration}${clock(durationSec)}; ${broken.warning}`);
+    const duration = Math.round(renderedSec) === broken.overSec ? 'just over ' : '';
+    warnings.push(`The timeline runs ${duration}${clock(renderedSec)}; ${broken.warning}`);
   }
 
   return {
@@ -442,13 +446,25 @@ function recordedRates(
   let hasUnknownRate = false;
   for (const mediaId of sources) {
     const fps = frameRates(mediaId);
-    // Audio and still images have no rate to follow.
-    if (fps === null || fps === 0) continue;
-    const rate = sourceRate(fps ?? 0);
-    if (rate) rates.add(Math.round((rate.den / rate.num) * 1000) / 1000);
-    else hasUnknownRate = true;
+    // Audio has no picture rate to follow.
+    if (fps === null) continue;
+    const rate = recordedRate(fps ?? 0);
+    if (rate === null) hasUnknownRate = true;
+    else rates.add(rate);
   }
   return { rates: [...rates].sort((a, b) => a - b), hasUnknownRate };
+}
+
+/** A source's rate as the canvas takes it: a standard rate when it is close,
+ *  whole frames within a tenth (phones record variable rates near 30), else
+ *  the probed rate, so a constant 12.5 stays 12.5. Null when the probe found
+ *  no rate. */
+function recordedRate(fps: number): number | null {
+  if (!(fps > 0)) return null;
+  const standard = standardRate(fps);
+  if (standard) return Math.round((standard.den / standard.num) * 1000) / 1000;
+  const whole = Math.round(fps);
+  return whole >= 1 && Math.abs(fps - whole) <= 0.1 ? whole : Math.round(fps * 1000) / 1000;
 }
 
 function definition(name: TargetName): TargetDefinition {

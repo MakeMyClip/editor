@@ -101,6 +101,19 @@ describe('planTarget', () => {
     expect(shorts(60)).toBe(60);
   });
 
+  it('keeps a constant fractional rate that is not a standard one', () => {
+    const shorts = (fps: number): number =>
+      planTarget(doc(), { target: 'shorts' }, rates({ [A]: fps })).canvas.fps;
+    expect(shorts(12.5)).toBe(12.5);
+    expect(shorts(14.99)).toBe(15);
+  });
+
+  it('tells 12.5 and 13 fps sources apart', () => {
+    const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, rates({ [A]: 12.5, [B]: 13 }));
+    expect(plan.canvas.fps).toBe(30);
+    expect(plan.warnings).toEqual([expect.stringContaining('recorded at 12.5, 13 fps')]);
+  });
+
   it('keeps the canvas rate and warns when sources were recorded at different rates', () => {
     const plan = planTarget(doc({}, [A, B]), { target: 'youtube' }, rates({ [A]: 30, [B]: 60 }));
     expect(plan.canvas.fps).toBe(30);
@@ -122,10 +135,10 @@ describe('planTarget', () => {
     expect(plan.warnings).toEqual([expect.stringMatching(/recorded frame rate is unknown/)]);
   });
 
-  it('follows the video when a still image sits beside it', () => {
+  it('counts a video the probe found no rate for as unknown', () => {
     const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, rates({ [A]: 60, [B]: 0 }));
-    expect(plan.canvas.fps).toBe(60);
-    expect(plan.warnings).toEqual([]);
+    expect(plan.canvas.fps).toBe(30);
+    expect(plan.warnings).toEqual([expect.stringMatching(/recorded frame rate is unknown/)]);
   });
 
   it('omits the recorded-rate warning when there is no media', () => {
@@ -246,6 +259,16 @@ describe('planTarget', () => {
     expect(plan.warnings).toEqual([expect.stringContaining('runs just over 3:00')]);
   });
 
+  it('warns when frame rounding puts an NTSC export past the limit', () => {
+    const plan = planTarget(
+      doc({ fps: 29.97 }, [A, B], 90),
+      { target: 'shorts' },
+      rates({ [A]: 29.97, [B]: 29.97 }),
+    );
+    expect(plan.canvas.fps).toBe(29.97);
+    expect(plan.warnings).toEqual([expect.stringContaining('runs just over 3:00')]);
+  });
+
   it('does not warn when fractional source trims sum to exactly three minutes', () => {
     const atLimit = doc({}, [A], 0.4, [
       {
@@ -263,7 +286,7 @@ describe('planTarget', () => {
     expect(planTarget(atLimit, { target: 'shorts' }, rates({ [A]: 30 })).warnings).toEqual([]);
   });
 
-  it('warns when the target rate makes a split edit too short to export', () => {
+  it('keeps the frame rate when the target rate would make a split edit too short to export', () => {
     const split = doc({ fps: 60 }, [A], 10, [
       {
         op: 'addClip',
@@ -276,11 +299,11 @@ describe('planTarget', () => {
     expect(checkExportable(split, media, '/').exportable).toBe(true);
 
     const plan = planTarget(split, { target: 'youtube' }, rates({ [A]: 24 }));
-    expect(checkExportable(applyOps(split, plan.ops), media, '/').blockers).toEqual([
-      expect.stringContaining('less than a frame of picture'),
-    ]);
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.ops.some((op) => op.op === 'setCanvas' && op.fps !== undefined)).toBe(false);
+    expect(checkExportable(applyOps(split, plan.ops), media, '/').exportable).toBe(true);
     expect(plan.warnings).toEqual([
-      'At 24 fps, split edits leave clip "c1" with less than one frame of picture. Shorten the split edits before exporting.',
+      'At 24 fps, split edits would leave clip "c1" with less than one frame of picture, so the canvas stays at 60 fps. Shorten the split edits and set the target again.',
     ]);
   });
 
