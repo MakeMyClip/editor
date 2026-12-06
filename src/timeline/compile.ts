@@ -90,7 +90,7 @@ export interface CompileContext {
   output: string;
   /**
    * Optional token mixed into intermediate (segment / text / fold) filenames.
-   * Those names are otherwise deterministic (`tl-seg-<index>-<clip>`), so a
+   * Those names are otherwise deterministic (`tl-seg-<index>-<clip key>`), so a
    * preview render and a concurrent export would write and `-y`-overwrite the
    * SAME files and unlink each other's. A per-request tag (the `clip ui` sets
    * one per frame request) gives the preview its own collision-free paths.
@@ -540,13 +540,10 @@ const TEXT_PREFIX = 'tl-text';
  *  id can match one. */
 const WORD_PREFIX = 'tl-word';
 
-/** A file-name key for a text clip drawn over a picture clip: hex, so no id
- *  leads out of the folder, and as short for a long id as for a short one. */
-function clipPairKey(pictureId: string, textId: string): string {
-  return createHash('sha256')
-    .update(JSON.stringify([pictureId, textId]))
-    .digest('hex')
-    .slice(0, 16);
+/** A file-name key for clip ids: hex, so no id leads out of the folder, and
+ *  as short for a long id as for a short one. */
+function clipKey(...ids: string[]): string {
+  return createHash('sha256').update(JSON.stringify(ids)).digest('hex').slice(0, 16);
 }
 
 /** A disambiguating infix for intermediate filenames — `<tag>-` when a tag is
@@ -556,7 +553,7 @@ function tagInfix(tag: string | undefined): string {
 }
 
 function segPath(dir: string, index: number, clipId: string, tag?: string): string {
-  return resolve(dir, `${SEG_PREFIX}-${tagInfix(tag)}${index}-${clipId}.mp4`);
+  return resolve(dir, `${SEG_PREFIX}-${tagInfix(tag)}${index}-${clipKey(clipId)}.mp4`);
 }
 
 /**
@@ -587,10 +584,7 @@ function clipChains(
   const segment = { startSec: clip.startSec, ratio };
 
   const wordFiles = (n: number, id: string): string =>
-    resolve(
-      ctx.dir,
-      `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${clipPairKey(clip.id, id)}`,
-    );
+    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${clipKey(clip.id, id)}`);
 
   const measured = new Map<TextClip, { file: string | undefined; words: WordLayout | null }>();
   const isWordByWord =
@@ -602,7 +596,10 @@ function clipChains(
     }) <= MAX_HIGHLIGHTED_WORDS;
 
   if (clip.kind === 'text') {
-    const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
+    const line = resolve(
+      ctx.dir,
+      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clipKey(clip.id)}.txt`,
+    );
     // Words drawn one at a time are placed by the font's measurements, so
     // they need its file even in Latin.
     const isTimed = Boolean(clip.style.highlight && clip.words?.length);
@@ -624,7 +621,7 @@ function clipChains(
     if (to - from <= ABUT_EPSILON) continue;
     const line = resolve(
       ctx.dir,
-      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}-${overlay.id}.txt`,
+      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clipKey(clip.id, overlay.id)}.txt`,
     );
     const layout = measured.get(overlay);
     const drawn = textDrawing(
