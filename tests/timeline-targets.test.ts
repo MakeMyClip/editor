@@ -390,6 +390,23 @@ describe('planTarget', () => {
     ]);
   });
 
+  it('keeps the frame rate when a caption over a sped-up clip would fall between frames', () => {
+    const fast = doc({ width: 1080, height: 1920, fit: 'cover', fps: 60 }, [A], 10, [
+      { op: 'addEffect', clipId: 'c0', effect: { type: 'speed', factor: 2 } },
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'captions',
+        clip: textClip({ id: 'cue', text: 'Go', durationSec: 0.05, startSec: 0.1 }),
+      },
+    ]);
+    const plan = planTarget(fast, { target: 'shorts' }, rates({ [A]: 24 }));
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.warnings).toEqual([
+      expect.stringContaining('clip "cue" would last less than one frame'),
+    ]);
+  });
+
   it('names an earlier short caption ahead of a later short card', () => {
     const captioned = doc({ width: 1080, height: 1920, fit: 'cover', fps: 60 }, [A], 10, [
       { op: 'addTrack', track: videoTrack({ id: 'captions' }) },

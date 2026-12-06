@@ -4,6 +4,7 @@ import {
   type Clip,
   type Composition,
   clipDuration,
+  clipEndSec,
   compositionDuration,
   type Fit,
   type Transition,
@@ -408,6 +409,20 @@ function clipUnderFrame(comp: Composition, fps: number): ShortPicture | undefine
   // A split picture can fail export, a sub-frame card can hang it, and a short
   // caption can fall between frames. Keep a margin for clips on the boundary.
   const frameSec = 1 / fps + 1e-6;
+  // Export retimes an overlay with the speed of the picture under it, so a
+  // caption over a sped-up clip plays shorter than its timeline length; the
+  // fastest clip it overlaps bounds how short.
+  const { picture: pictureTrack } = videoLayers(comp);
+  const speedUnder = (clip: Clip): number => {
+    const speeds = (pictureTrack?.clips ?? []).flatMap((under) =>
+      under.kind === 'media' &&
+      under.startSec < clipEndSec(clip) &&
+      clipEndSec(under) > clip.startSec
+        ? [speedFactor(under.effects)]
+        : [],
+    );
+    return speeds.length > 0 ? Math.max(...speeds) : 1;
+  };
   let first: ShortPicture | undefined;
   for (const track of comp.tracks) {
     if (track.kind !== 'video') continue;
@@ -415,7 +430,8 @@ function clipUnderFrame(comp: Composition, fps: number): ShortPicture | undefine
     const pictures = pictureClips(clips);
     for (const [i, clip] of clips.entries()) {
       const picture = pictures[i] ?? clip;
-      const durationSec = playbackSec(picture);
+      const retime = track === pictureTrack ? 1 : speedUnder(picture);
+      const durationSec = playbackSec(picture) / retime;
       if (durationSec >= frameSec || (first && picture.startSec >= first.startSec)) continue;
       first = {
         id: clip.id,
