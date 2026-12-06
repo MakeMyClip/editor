@@ -991,9 +991,11 @@ function textDrawing(
   const at = (sec: number): string => seconds((sec - segment.startSec) * segment.ratio);
   // A window shows the frames from the first at or after its start up to the
   // first at or after its end. Each edge sits halfway between that frame and
-  // the one before, so rounding the time can't move it across a frame.
+  // the one before, so rounding the time can't move it across a frame. Times
+  // are kept to the millisecond, so one up to a millisecond past a frame (a
+  // caption carried over a cut between milliseconds) is taken as that frame.
   const edge = (sec: number): string => {
-    const frame = Math.ceil((sec - segment.startSec) * segment.ratio * segment.fps - 1e-6);
+    const frame = Math.ceil((sec - segment.startSec - 0.001) * segment.ratio * segment.fps);
     return seconds((frame - 0.5) / segment.fps);
   };
   const during = (from: number, to: number): string => `gte(t,${edge(from)})*lt(t,${edge(to)})`;

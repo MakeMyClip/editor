@@ -724,6 +724,28 @@ describe('compileTimeline — text over the picture (captions)', () => {
     expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,0.483)*lt(t,1.483)');
   });
 
+  it('shows a caption from the first frame of a cut between milliseconds', () => {
+    // A cut at frame 29 (0.9666… s), and a caption carried over it from 0.967 s.
+    const cut = 29 / 30;
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: cut, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M1, sourceInSec: cut, sourceOutSec: 2, startSec: cut }),
+      },
+      { op: 'addClip', trackId: 'captions', clip: caption('c1', 'across', 0.967, 0.5) },
+    ]);
+    const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
+    expect(drawtexts(plan.steps[1]?.args)[0]?.enable).toBe('gte(t,-0.017)*lt(t,0.483)');
+  });
+
   it('shows text on the frame its time covers after a speed change', () => {
     // At 1.5×, 0.1 s plays at 1/15 s: frame 2 at 30 fps. Rounded to 0.067 s,
     // the start would fall after that frame and the end before frame 3.
