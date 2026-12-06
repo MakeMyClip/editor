@@ -8,7 +8,12 @@ import {
 } from '../ffmpeg/args/loudnorm.js';
 import { filterGraphFileOption, requireDrawtext, runFfmpeg } from '../ffmpeg/run.js';
 import { getWorkspace } from '../workspace.js';
-import { compileTimeline, type FfmpegPlan, type MediaInfo } from './compile.js';
+import {
+  compileTimeline,
+  type FfmpegPlan,
+  type MediaInfo,
+  picturesPastHighlightBudget,
+} from './compile.js';
 import type { Composition } from './composition.js';
 import { readComposition } from './document-store.js';
 import { buildMediaMap } from './media-registry.js';
@@ -165,6 +170,9 @@ export type TimelineExport =
       durationSec: number;
       durationMs: number;
       loudness?: LoudnessResult;
+      /** Why part of it renders differently than the document asks, such as
+       *  captions drawn without their word highlight. */
+      warnings?: string[];
     }
   | { timeline: string; error: string };
 
@@ -194,6 +202,7 @@ export async function exportTimelines(
         tag: `${run}-${timeline}`,
       });
       const result = await runPlan(plan);
+      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       results.push({
         timeline,
         rev: comp.rev,
@@ -201,6 +210,7 @@ export async function exportTimelines(
         durationSec: plan.durationSec,
         durationMs: result.durationMs,
         ...(result.loudness ? { loudness: result.loudness } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       });
     } catch (err) {
       results.push({ timeline, error: err instanceof Error ? err.message : String(err) });

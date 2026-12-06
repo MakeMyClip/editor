@@ -244,6 +244,16 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     );
   });
 
+  it('refuses a highlight color that is not a color', () => {
+    const highlight = (color: string) => ({
+      op: 'setText',
+      clipId: 't1',
+      style: { highlight: { color, background: color } },
+    });
+    expect(() => CompositionOpSchema.parse(highlight('yelow'))).toThrow(/not a color/);
+    expect(CompositionOpSchema.parse(highlight('#FFE600@0.5'))).toMatchObject({ op: 'setText' });
+  });
+
   it("splitClip (text) times the second half's words from its own start", () => {
     const doc = applyOps(richDoc(), [
       {

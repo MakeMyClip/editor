@@ -1,3 +1,3 @@
-# Text windows on the frame grid at a speed change
+# Text windows on the frame grid
 
-Export times each text clip's window, and each highlighted word's, in segment seconds rounded to the millisecond. Over a clip with a speed change those times fall between frames, and the rounding can move an edge by a frame: at 30 fps and 1.5×, a word said 0.1 source seconds in lights on frame 3 (`gte(t,0.067)`), not frame 2 (2/30 s). Put each edge halfway between the two frames it falls between, so the comparison picks the right frame however it rounds.
+Export times each text clip's window, and each highlighted word's, in segment seconds rounded to the millisecond. Where those times fall between frames, after a speed change or a cut between frames, the rounding can move an edge by a frame: at 30 fps and 1.5×, a word said 0.1 source seconds in lights on frame 3 (`gte(t,0.067)`), not frame 2 (2/30 s), and a window shorter than a frame can lose the one frame it covers (0.0666–0.0996 s rounds to 0.067–0.1). Put each edge halfway between the two frames it falls between, so the comparison picks the right frame however it rounds.

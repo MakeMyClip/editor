@@ -9,7 +9,6 @@ import {
 import {
   BOX_PADDING_PX,
   isDrawnByAdvances,
-  MAX_HIGHLIGHTED_WORDS,
   POP_SCALE,
   picturesPastHighlightBudget,
   speedFactor,
@@ -298,7 +297,8 @@ export async function planCaptions(
   });
   // Where the caption before the split popped the same text in, the one after
   // carries that pop on rather than popping again.
-  const captionsNow = [...kept, ...added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []))];
+  const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
+  const captionsNow = [...kept, ...addedClips];
   for (const caption of carried) {
     const popped = captionsNow.find(
       (c): c is TextClip =>
@@ -315,9 +315,39 @@ export async function planCaptions(
     }
   }
 
+  const { picture } = videoLayers(comp);
+  // A caption kept at the start of a clip after a plain split, whose word a new
+  // caption before it pops in, carries that pop on too, as it would captioned
+  // together with it.
+  const repopped = new Map<string, TextClip>();
+  for (const caption of kept) {
+    if (caption.kind !== 'text' || !caption.style.pop || caption.popStartSec !== undefined) {
+      continue;
+    }
+    const isAfterSplit = (picture?.clips ?? []).some(
+      (c) =>
+        c.kind === 'media' &&
+        Math.abs(c.startSec - caption.startSec) < 0.002 &&
+        Boolean(plainSplitBefore(comp, c)),
+    );
+    const popped = addedClips.find(
+      (c): c is TextClip =>
+        c.kind === 'text' &&
+        Boolean(c.style.pop) &&
+        c.text === caption.text &&
+        Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
+    );
+    if (isAfterSplit && popped) {
+      repopped.set(caption.id, {
+        ...caption,
+        popStartSec: roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec),
+      });
+    }
+  }
+  const keptNow = kept.map((c) => repopped.get(c.id) ?? c);
+
   // The caption track sits above the picture, so the picture can't hide it; one
   // left under it (the picture moved up a track since) is lifted to the top.
-  const { picture } = videoLayers(comp);
   const lift = Boolean(
     track && picture && comp.tracks.indexOf(track) < comp.tracks.indexOf(picture),
   );
@@ -326,21 +356,23 @@ export async function planCaptions(
   else if (lift) {
     trackOps = [
       { op: 'removeTrack', trackId },
-      { op: 'addTrack', track: { ...track, clips: kept, transitions: [] } },
+      { op: 'addTrack', track: { ...track, clips: keptNow, transitions: [] } },
     ];
   } else {
-    trackOps = track.clips
-      .filter((c) => !kept.includes(c))
-      .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id }));
+    trackOps = [
+      ...track.clips
+        .filter((c) => !kept.includes(c) || repopped.has(c.id))
+        .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id })),
+      ...[...repopped.values()].map((clip): CompositionOp => ({ op: 'addClip', trackId, clip })),
+    ];
   }
   // Pictures under the new captions that export draws them whole over, judged
   // the way export judges them: on every caption track, where each picture plays.
-  const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
   const planned: Composition = {
     ...comp,
     tracks: [
       ...comp.tracks.filter((t) => t.id !== trackId),
-      { ...(track ?? videoTrack({ id: trackId })), clips: [...kept, ...addedClips] },
+      { ...(track ?? videoTrack({ id: trackId })), clips: [...keptNow, ...addedClips] },
     ],
   };
   const overBudget = style.highlight
@@ -348,7 +380,7 @@ export async function planCaptions(
         .filter(({ clip }) =>
           addedClips.some((c) => c.startSec < clipEndSec(clip) && clipEndSec(c) > clip.startSec),
         )
-        .map(({ clip, words }) => ({ clipId: clip.id, words }))
+        .map(({ warning }) => warning)
     : [];
   const lines = added.flatMap((op) =>
     op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
@@ -365,10 +397,7 @@ export async function planCaptions(
             "Captions in a script FFmpeg shapes or orders itself (such as Arabic, Hebrew, Devanagari or Thai) are drawn without the word highlight, since their words can't be placed one at a time; pick a style without one (bold-yellow, clean-box or one-word) for these.",
           ]
         : []),
-      ...overBudget.map(
-        ({ clipId, words }) =>
-          `Captions over clip "${clipId}" have ${words} highlighted words, more than the ${MAX_HIGHLIGHTED_WORDS} export highlights over one clip, since every highlighted word slows it down; they're drawn whole, without the highlight. Split the clip (timeline split) into parts of up to ${MAX_HIGHLIGHTED_WORDS} words to keep it.`,
-      ),
+      ...overBudget,
       ...(style.highlight && style.background
         ? [
             'Captions on a box of their own are drawn without the word highlight, since FFmpeg sizes the box to the whole line and a word could fall outside it; drop the box (--background none, or background: null over MCP) to keep the highlight.',

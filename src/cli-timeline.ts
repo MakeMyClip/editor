@@ -13,6 +13,7 @@ import {
   checkExportable,
   clipFraming,
   compileTimeline,
+  picturesPastHighlightBudget,
 } from './timeline/compile.js';
 import {
   AnchorSchema,
@@ -1136,12 +1137,14 @@ export async function runTimeline(args: string[]): Promise<void> {
       const finalOutput = output ? resolveInput(output) : newOutputPath('timeline-export', 'mp4');
       const plan = compileTimeline(comp, { media, dir: getWorkspace(), output: finalOutput });
       const result = await runPlan(plan);
+      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       out({
         exported: result.output,
         steps: result.steps,
         durationSec: plan.durationSec,
         durationMs: result.durationMs,
         ...(result.loudness ? { loudness: result.loudness } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       });
       return;
     }

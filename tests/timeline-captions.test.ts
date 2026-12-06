@@ -604,6 +604,48 @@ describe('planCaptions', () => {
     ).toBeUndefined();
   });
 
+  it('carries a pop on over a plain split when the clip after it was captioned first', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const b = await planCaptions(
+      currentDoc,
+      { clipId: 'b', preset: 'one-word' },
+      transcripts,
+      counter('b'),
+    );
+    currentDoc = applyOps(currentDoc, b.ops);
+    const a = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter('a'),
+    );
+    const captions = applyOps(currentDoc, a.ops).tracks[1]?.clips ?? [];
+    expect(
+      captions
+        .map((c) => [c.kind === 'text' ? c.text : '', c.kind === 'text' && c.popStartSec])
+        .sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    ).toEqual([
+      ['first', undefined],
+      ['it', undefined],
+      ['of', undefined],
+      ['of', -0.2],
+      ['part', undefined],
+    ]);
+  });
+
   it('carries a pop on over a split between milliseconds', async () => {
     // At 29/30 s, the caption before ends on 0.966 s and the one after starts on 0.967 s.
     const at = 29 / 30;

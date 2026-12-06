@@ -1247,16 +1247,20 @@ function highlightedWordsOver(clip: Clip, overlays: readonly TextClip[]): number
 /**
  * The picture clips whose captions export draws whole, since more words over
  * them would be highlighted a word at a time than `MAX_HIGHLIGHTED_WORDS`:
- * each with the window its picture plays in and that word count.
+ * each with the window its picture plays in, that word count and a warning
+ * that says so.
  */
-export function picturesPastHighlightBudget(comp: Composition): { clip: Clip; words: number }[] {
+export function picturesPastHighlightBudget(
+  comp: Composition,
+): { clip: Clip; words: number; warning: string }[] {
   const { picture, overlays } = videoLayers(comp);
   if (!picture) return [];
   const text = overlays.flatMap((t) => t.clips).filter((c): c is TextClip => c.kind === 'text');
   const sorted = [...picture.clips].sort((a, b) => a.startSec - b.startSec);
   return pictureClips(sorted).flatMap((clip) => {
     const words = highlightedWordsOver(clip, text);
-    return words > MAX_HIGHLIGHTED_WORDS ? [{ clip, words }] : [];
+    const warning = `Captions over clip "${clip.id}" have ${words} highlighted words, more than the ${MAX_HIGHLIGHTED_WORDS} export highlights over one clip, since every highlighted word slows it down; they're drawn whole, without the highlight. Split the clip (timeline split) into parts of up to ${MAX_HIGHLIGHTED_WORDS} words to keep it.`;
+    return words > MAX_HIGHLIGHTED_WORDS ? [{ clip, words, warning }] : [];
   });
 }
 

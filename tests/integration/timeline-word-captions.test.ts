@@ -4,15 +4,20 @@ import { join } from 'node:path';
 import { execa } from 'execa';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { listFilters, resolveFfmpeg } from '../../src/ffmpeg/run.js';
-import { buildFrameAtPlan, compileTimeline } from '../../src/timeline/compile.js';
+import {
+  buildFrameAtPlan,
+  compileTimeline,
+  MAX_HIGHLIGHTED_WORDS,
+} from '../../src/timeline/compile.js';
 import {
   type Composition,
   emptyComposition,
   type TextStyle,
   type TextWord,
 } from '../../src/timeline/composition.js';
+import { resetComposition } from '../../src/timeline/document-store.js';
 import { applyOps, colorClip, textClip, videoTrack } from '../../src/timeline/ops.js';
-import { runPlan } from '../../src/timeline/run-plan.js';
+import { exportTimelines, runPlan } from '../../src/timeline/run-plan.js';
 
 // Word-timed captions drawn by real FFmpeg: the highlight must sit on the word
 // being spoken, every word on one baseline, and a frame preview must match the
@@ -232,6 +237,42 @@ describe.skipIf(!HAS_DRAWTEXT)('word-timed captions drawn by real FFmpeg', () =>
     expect(width(await pixels(video, 9))).toBe(settled);
     expect(Math.abs(width(await frameAt(popped, 0, 'pop-0')) - first)).toBeLessThanOrEqual(2);
     expect(Math.abs(width(await frameAt(popped, 0.2, 'pop-6')) - settled)).toBeLessThanOrEqual(2);
+  }, 60_000);
+
+  it('warns in the export result when it draws captions whole past the highlight cap', async () => {
+    const half = Math.ceil((MAX_HIGHLIGHTED_WORDS + 1) / 2);
+    const many = (id: string, startSec: number) =>
+      textClip({
+        id,
+        text: Array(half).fill('A').join(' '),
+        durationSec: 1,
+        startSec,
+        words: Array.from({ length: half }, (_, i) => ({ text: 'A', startSec: i / half })),
+        style: { fontSize: 40, color: 'white', highlight: { color: '#FFE600' } },
+      });
+    const crowded = applyOps(emptyComposition({ width: W, height: H, background: 'black' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: colorClip({ id: 'bg', color: 'black', durationSec: 3, startSec: 0 }),
+      },
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      { op: 'addClip', trackId: 'captions', clip: many('c1', 0) },
+      { op: 'addClip', trackId: 'captions', clip: many('c2', 1.5) },
+    ]);
+    const saved = process.env.MAKEMYCLIP_WORKSPACE;
+    process.env.MAKEMYCLIP_WORKSPACE = workspace;
+    try {
+      await resetComposition(crowded, 'crowded');
+      const [result] = await exportTimelines(['crowded'], join(workspace, 'out'));
+      expect(result).toMatchObject({
+        warnings: [expect.stringMatching(`clip "bg" have ${2 * half} highlighted words`)],
+      });
+    } finally {
+      if (saved === undefined) delete process.env.MAKEMYCLIP_WORKSPACE;
+      else process.env.MAKEMYCLIP_WORKSPACE = saved;
+    }
   }, 60_000);
 
   it('carries a pop on across a split of its caption', async () => {

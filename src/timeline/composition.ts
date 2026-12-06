@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { ColorSchema } from './color.js';
 import { MediaIdSchema } from './schema.js';
 
 /**
@@ -172,8 +173,8 @@ export const TextStyleSchema = z.object({
    *  (12 when absent), drawn instead of its outline. */
   highlight: z
     .object({
-      color: z.string().optional(),
-      background: z.string().optional(),
+      color: ColorSchema.optional(),
+      background: ColorSchema.optional(),
       padding: z.number().int().nonnegative().max(200).optional(),
     })
     .optional(),
