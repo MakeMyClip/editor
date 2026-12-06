@@ -46,13 +46,19 @@ async function dominant(video: string): Promise<'red' | 'blue'> {
   return r >= b ? 'red' : 'blue';
 }
 
-/** The color of a 4x4 block of a video's (or picture's) first frame, at x/y. */
-async function colorAt(file: string, x: number, y: number): Promise<[number, number, number]> {
+/** The color of a block of a video's (or picture's) first frame, 4 rows
+ *  tall and `width` columns wide, at x/y. */
+async function colorAt(
+  file: string,
+  x: number,
+  y: number,
+  width = 4,
+): Promise<[number, number, number]> {
   const { stdout } = await execa(
     ffmpegPath(),
     [
       ...['-hide_banner', '-loglevel', 'error', '-i', file, '-frames:v', '1'],
-      ...['-vf', `crop=4:4:${x}:${y},scale=1:1:flags=area`],
+      ...['-vf', `crop=${width}:4:${x}:${y}:exact=1,scale=1:1:flags=area`],
       ...['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
     ],
     { encoding: 'buffer' },
@@ -264,6 +270,17 @@ describe.skipIf(!IS_CI)('blurred fill against real FFmpeg', () => {
         expect(g, `${x},${y}`).toBeGreaterThan(70);
         expect(g, `${x},${y}`).toBeLessThan(gray - 15);
       }
+
+      // Laid against the right edge, the picture reaches the last column:
+      // its fitted width stays even, as the overlay's 4:2:0 offset does.
+      await client.callTool({
+        name: 'timeline_edit',
+        arguments: { verbs: [{ verb: 'reframe', width: 640, height: 360, fit: 'blur', x: 1 }] },
+      });
+      const right = join(workspace, 'right.mp4');
+      await client.callTool({ name: 'timeline_export', arguments: { output: right } });
+      const [edge] = await colorAt(right, 639, 90, 1);
+      expect(edge).toBeGreaterThan(gray - 8);
 
       const project = payload(
         await client.callTool({

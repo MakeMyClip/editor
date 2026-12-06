@@ -1645,9 +1645,10 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
         // shorter input, leaving its clone out: every source frame, on FFmpeg 6
         // and 7 alike.
         'fps=30,tpad=stop_mode=clone:stop=2[blurred];' +
-        // The picture is framed as contain frames it, then laid over it.
-        '[blurfg]scale=1080:1920:force_original_aspect_ratio=decrease:out_range=tv,' +
-        "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5':exact=1," +
+        // The picture is fitted as contain fits it, to even sides of at least
+        // 2 px, then laid over it.
+        "[blurfg]scale=w='max(2,round(min(1080,1920*iw/ih)/2)*2)':h='max(2,round(min(1920,1080*ih/iw)/2)*2)':out_range=tv," +
+        "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5'," +
         'fps=30,tpad=stop_mode=clone:stop=1[sharp];' +
         "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5':shortest=1,setsar=1,fps=30,format=yuv420p[v];" +
         '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
@@ -1682,7 +1683,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
       '[blurbg]scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,',
     );
     expect(fc).toContain(
-      '[blurfg]scale=1404:2496:force_original_aspect_ratio=decrease:out_range=tv,',
+      "[blurfg]scale=w='max(2,round(min(1404,2496*iw/ih)/2)*2)':h='max(2,round(min(2496,1404*ih/iw)/2)*2)':out_range=tv,",
     );
     const crop = parseFilter(fc.slice(fc.indexOf('crop=w=')));
     expect(crop.options).toMatchObject({ x: '(iw-ow)*0.2', y: '(ih-oh)*0.5' });

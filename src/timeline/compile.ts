@@ -979,9 +979,9 @@ const BLUR_DIM = 0.75;
  * repeated frame), the sharp branch gets one cloned frame and the background
  * two, and the overlay ends on the sharp clone: every frame of the source, no
  * more. An odd canvas side is rounded down to even, as `pad` rounds it for
- * the other fits. The sharp picture's own sides may stay odd (`crop` keeps
- * them with `exact`): `overlay` places it on even pixels anyway, and rounding
- * a side under 2 px down to even would leave 0.
+ * the other fits. The sharp picture is fitted to even sides, so `overlay`,
+ * which places it on even pixels, can lay it against the frame's edge, and to
+ * at least 2 px, where `force_divisible_by` would round a thinner side to 0.
  */
 function blurredFillFilters(
   framing: Framing,
@@ -996,6 +996,10 @@ function blurredFillFilters(
   const smallH = even(height / BLUR_DOWNSCALE);
   const sigma = decimal(Math.min(smallW, smallH) * BLUR_SIGMA_SHARE);
   const dim = (neutral: number): string => `${neutral}+(val-${neutral})*${BLUR_DIM}`;
+  const boxW = even(width * framing.scale);
+  const boxH = even(height * framing.scale);
+  const fitted = (box: number, across: number, along: string, other: string): string =>
+    quoteFilterArg(`max(2,round(min(${box},${across}*${along}/${other})/2)*2)`);
   const background = [
     `scale=${smallW}:${smallH}:force_original_aspect_ratio=increase:out_range=tv`,
     `crop=${smallW}:${smallH}`,
@@ -1007,9 +1011,9 @@ function blurredFillFilters(
     'tpad=stop_mode=clone:stop=2',
   ];
   const picture = [
-    `scale=${even(width * framing.scale)}:${even(height * framing.scale)}:force_original_aspect_ratio=decrease:out_range=tv`,
+    `scale=w=${fitted(boxW, boxH, 'iw', 'ih')}:h=${fitted(boxH, boxW, 'ih', 'iw')}:out_range=tv`,
     `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
-      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}:exact=1`,
+      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
     `fps=${fps}`,
     'tpad=stop_mode=clone:stop=1',
   ];
