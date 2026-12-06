@@ -276,6 +276,25 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     ]);
   });
 
+  it('splitClip (text) carries a pop-in on into the second half', () => {
+    const doc = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', style: { pop: true } }]);
+    const first: CompositionOp = { op: 'splitClip', clipId: 't1', atSec: 0.05, newClipId: 't1b' };
+    expectRoundtrip(doc, first);
+    const start = (comp: Composition, id: string) => {
+      const clip = comp.tracks.flatMap((t) => t.clips).find((c) => c.id === id);
+      return clip?.kind === 'text' ? clip.popStartSec : 'not text';
+    };
+    const once = applyOp(doc, first);
+    expect(start(once, 't1')).toBeUndefined();
+    expect(start(once, 't1b')).toBe(-0.05);
+    // Split again, the third part's pop started further back still.
+    const twice = applyOp(once, { op: 'splitClip', clipId: 't1b', atSec: 0.5, newClipId: 't1c' });
+    expect(start(twice, 't1c')).toBe(-0.5);
+    // Text that doesn't pop gets no pop start.
+    const plain = applyOp(richDoc(), { op: 'splitClip', clipId: 't1', atSec: 1, newClipId: 't1b' });
+    expect(start(plain, 't1b')).toBeUndefined();
+  });
+
   it('splitClip (media) WITH a following transition', () => {
     expectRoundtrip(richDoc(), { op: 'splitClip', clipId: 'c1', atSec: 2, newClipId: 'c1b' });
   });

@@ -554,7 +554,7 @@ describe('planCaptions', () => {
     ]);
   });
 
-  it("doesn't pop a word in again where a plain split runs through it", async () => {
+  it('carries a pop on where a plain split runs through its word', async () => {
     // "of" (0.8–1.15) runs across a split at 1 s that removes nothing.
     currentDoc = applyOps(emptyComposition(), [
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
@@ -576,15 +576,17 @@ describe('planCaptions', () => {
       counter(),
     );
     const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    // The second "of" pops as from 0.8 s, 0.2 s before its clip, so it doesn't pop again.
     expect(
-      captions.map((c) => [c.kind === 'text' ? c.text : '', c.kind === 'text' && c.style.pop]),
+      captions.map((c) => [c.kind === 'text' ? c.text : '', c.kind === 'text' && c.popStartSec]),
     ).toEqual([
-      ['first', true],
-      ['part', true],
-      ['of', true],
-      ['of', false],
-      ['it', true],
+      ['first', undefined],
+      ['part', undefined],
+      ['of', undefined],
+      ['of', -0.2],
+      ['it', undefined],
     ]);
+    expect(captions.every((c) => c.kind === 'text' && c.style.pop)).toBe(true);
   });
 
   it('adds no word to a plain split that the clip before it left out', async () => {

@@ -266,6 +266,10 @@ export const TextClipSchema = z.object({
   /** The text's words in order, timed to the speech, for a style's
    *  `highlight`. A change of text drops them. */
   words: TextWordsSchema.optional(),
+  /** When a `pop` style's pop-in started, in seconds from the clip's start: 0
+   *  when it pops in as it appears, less on a caption that carries on from
+   *  one split before it, so the pop carries on rather than starting again. */
+  popStartSec: z.number().max(0).optional(),
   // `.default(fn)` (not `.default({})`): the default value must be the schema's
   // OUTPUT type, so materialize it by parsing an empty object through the field
   // defaults rather than handing Zod a bare `{}`.

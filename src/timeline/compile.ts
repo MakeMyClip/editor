@@ -986,9 +986,13 @@ function textDrawing(
   const during = (from: number, to: number): string => `gte(t,${at(from)})*lt(t,${at(to)})`;
   const words = wordLayout(clip, fontFile);
   if (!words) {
-    // The pop starts at the clip's own start, so a clip over a cut doesn't pop again.
+    // The pop starts where the clip's pop began (its start, or before it on a
+    // caption split from one), so a clip over a cut doesn't pop again.
     const pop = clip.style.pop
-      ? { atSec: at(clip.startSec), sec: seconds(POP_SEC * segment.ratio) }
+      ? {
+          atSec: at(clip.startSec + (clip.popStartSec ?? 0)),
+          sec: seconds(POP_SEC * segment.ratio),
+        }
       : undefined;
     const path = paths.line;
     return {
@@ -1084,11 +1088,21 @@ function wordLayout(
   const lineEm = em(line);
   if (lineEm === null) return null;
   const width = lineEm * style.fontSize + (found.length - 1) * gap;
+  // An invisible character the font has no glyph for takes no room, and isn't
+  // drawn, or FFmpeg 6 would draw its missing-glyph box over the next word.
+  const shown = (text: string): string =>
+    [...text]
+      .filter((ch) => {
+        const cp = ch.codePointAt(0) ?? 0;
+        return widths(cp) !== undefined || !isInvisible(cp);
+      })
+      .join('');
   const pieces: { text: string; x: string; startSec: number }[] = [];
   for (const [i, word] of found.entries()) {
     const before = em(line.slice(0, word.at));
-    if (before === null) return null;
-    pieces.push({ ...word, x: px(before * style.fontSize + i * gap) });
+    const text = shown(word.text);
+    if (before === null || text === '') return null;
+    pieces.push({ text, startSec: word.startSec, x: px(before * style.fontSize + i * gap) });
   }
   const margin = style.margin ?? { x: TEXT_EDGE_PX, y: TEXT_EDGE_PX };
   const lineX = style.anchor.endsWith('left')

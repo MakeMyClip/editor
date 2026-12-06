@@ -993,6 +993,19 @@ describe('compileTimeline — text over the picture (captions)', () => {
       );
       // ♡ is 0.8 em and the space 0.25: "ONE" starts 105 px in.
       expect(filters.map((f) => f.x)).toEqual([0, 105, 0, 105].map((x) => `(w-285)/2+${x}`));
+      // Nor is it drawn, where an older FFmpeg would draw a missing-glyph box.
+      expect(
+        drawn(
+          timed(
+            { highlight: { color: 'yellow' } },
+            [
+              { text: '♡\uFE0F', startSec: 0 },
+              { text: 'one', startSec: 0.5 },
+            ],
+            { text: '♡\uFE0F one' },
+          ),
+        )[0]?.textFiles.map((f) => f.content),
+      ).toEqual(['♡', 'ONE']);
     });
 
     it('names word files apart from the line files, for the caption and the picture under it', () => {
@@ -1157,6 +1170,14 @@ describe('compileTimeline — text over the picture (captions)', () => {
     const fast = compileTimeline(captioned([popped(1)], 2), ctx({ fontFor: () => undefined }));
     expect(drawtexts(fast.steps[0]?.args)[0]?.fontsize).toBe(
       '100*(1+0.14*max(0,1-(t-(0.5))/0.05))',
+    );
+    // A caption split from one carries on the pop that started before it.
+    const carried = compileTimeline(
+      captioned([{ ...popped(1), popStartSec: -0.05 }]),
+      ctx({ fontFor: () => undefined }),
+    );
+    expect(drawtexts(carried.steps[0]?.args)[0]?.fontsize).toBe(
+      '100*(1+0.14*max(0,1-(t-(0.95))/0.1))',
     );
   });
 

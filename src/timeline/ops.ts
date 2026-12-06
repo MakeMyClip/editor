@@ -765,6 +765,10 @@ function splitClipInDraft(
         startSec: Math.round((w.startSec - offset) * 1000) / 1000,
       }));
     }
+    // A pop-in under way carries on into the second half, or stays over.
+    if (second.kind === 'text' && second.style.pop) {
+      second.popStartSec = Math.round(((second.popStartSec ?? 0) - offset) * 1000) / 1000;
+    }
   }
 
   // A transition that fired after the original clip now belongs after the new
@@ -907,12 +911,14 @@ export function textClip(params: {
   transform?: Partial<Transform>;
   effects?: Effect[];
   words?: TextWord[];
+  popStartSec?: number;
 }): TextClip {
   return TextClipSchema.parse({
     kind: 'text',
     id: params.id ?? makeClipId(),
     text: params.text,
     ...(params.words && { words: params.words }),
+    ...(params.popStartSec !== undefined && { popStartSec: params.popStartSec }),
     durationSec: params.durationSec,
     startSec: params.startSec,
     style: params.style,

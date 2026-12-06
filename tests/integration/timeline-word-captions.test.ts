@@ -107,8 +107,8 @@ async function frameAt(doc: Composition, sec: number, name: string): Promise<Buf
   return pixels(output);
 }
 
-async function exported(doc: Composition): Promise<string> {
-  const output = join(workspace, 'export.mp4');
+async function exported(doc: Composition, name = 'export'): Promise<string> {
+  const output = join(workspace, `${name}.mp4`);
   await runPlan(compileTimeline(doc, { media: new Map(), dir: workspace, output }));
   return output;
 }
@@ -232,5 +232,28 @@ describe.skipIf(!HAS_DRAWTEXT)('word-timed captions drawn by real FFmpeg', () =>
     expect(width(await pixels(video, 9))).toBe(settled);
     expect(Math.abs(width(await frameAt(popped, 0, 'pop-0')) - first)).toBeLessThanOrEqual(2);
     expect(Math.abs(width(await frameAt(popped, 0.2, 'pop-6')) - settled)).toBeLessThanOrEqual(2);
+  }, 60_000);
+
+  it('carries a pop on across a split of its caption', async () => {
+    const popped = captioned('WOW', { fontSize: 160, color: 'white', pop: true });
+    const split = applyOps(popped, [
+      { op: 'splitClip', clipId: 'c', atSec: 0.05, newClipId: 'c2' },
+    ]);
+    const width = (rgb: Buffer): number => {
+      const box = boxOf(rgb, isWhite);
+      return box ? box.x2 - box.x1 : 0;
+    };
+    const whole = await exported(popped);
+    const wholeWidths = await Promise.all(
+      [1, 2, 3, 6].map(async (n) => width(await pixels(whole, n))),
+    );
+    const halves = await exported(split, 'split');
+    // Frames 2 and 3 come after the split, still mid-pop and just settled.
+    for (const [i, n] of [1, 2, 3, 6].entries()) {
+      expect(
+        Math.abs(width(await pixels(halves, n)) - (wholeWidths[i] ?? 0)),
+        `frame ${n}`,
+      ).toBeLessThanOrEqual(2);
+    }
   }, 60_000);
 });
