@@ -1,0 +1,3 @@
+# A transition longer than the clip it leaves
+
+Export checks a transition against the whole timeline folded before it (`accDur` in `compile.ts`), not against the clip it leaves, and `addTransition` checks no length. So a 0.5 s dissolve out of a clip with 0.2 s of picture starts on the clip before it and cuts to the short clip mid-blend. This is on `main` too; a J-cut that shortens the incoming clip's picture is a new way to reach it. Check the outgoing segment's own picture and sound against the transition at export, and refuse the J-cut, trim or transition that leaves it too short. Found by Codex reviewing `next` against `main` for v0.7.0.
