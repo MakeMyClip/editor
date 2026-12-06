@@ -57,6 +57,8 @@ clip timeline preset name-tag 0.3 2.6 --name 'Alex Rivera' --role 'Founder, Nort
 
 A full-frame dark card after the picture: the name in white, a handle in yellow and a call to action in gray, centered.
 
+The first time is where the picture ends (`durationSec` in `clip timeline show`), not the last word, and the second adds how long the card plays: here 3 s.
+
 ![end-card](gallery/end-card.jpg)
 
 ```bash

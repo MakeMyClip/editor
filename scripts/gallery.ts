@@ -416,6 +416,7 @@ const endCardEntry: GalleryEntry = {
   commands: [
     `clip timeline preset end-card ${END_CARD.fromSec} ${END_CARD.toSec} --name ${shellArg(AUTHOR.name)} --handle ${shellArg(AUTHOR.handle)} --cta ${shellArg(AUTHOR.cta)}`,
   ],
+  note: `The first time is where the picture ends (\`durationSec\` in \`clip timeline show\`), not the last word, and the second adds how long the card plays: here ${END_CARD.toSec - END_CARD.fromSec} s.`,
   shoot: async (scene) => {
     const plan = await planPreset(
       hostTimeline(),
@@ -727,7 +728,9 @@ async function tile(
   await runFfmpeg([
     ...['-hide_banner', '-loglevel', 'error', '-y'],
     ...inputs,
-    ...['-filter_complex', graph.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '3', output],
+    // -update 1 writes one image to the path as given, so a % in it isn't read as a frame pattern.
+    ...['-filter_complex', graph.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '3'],
+    ...['-update', '1', output],
   ]);
 }
 
