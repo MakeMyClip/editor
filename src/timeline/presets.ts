@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { type CardPlan, planCard } from './cards.js';
 import { clipFraming, speedFactor, videoLayers } from './compile.js';
 import {
   type Clip,
@@ -21,11 +22,17 @@ import { DEFAULT_SPLIT_EDIT_SEC } from './split-edit.js';
  * them (when, the rule, good defaults), so an agent asks for a punch-in on a
  * stretch of the timeline instead of working out cuts and zoom values. Each
  * ready preset applies to a timeline range and plans ordinary, undoable ops
- * (splits and framing), so presets can be laid one after another to script a
- * whole video.
+ * (splits and framing, or an author card's clips), so presets can be laid one
+ * after another to script a whole video.
  */
 
-export const PresetNameSchema = z.enum(['punch-in', 'push-in', 'pull-back']);
+export const PresetNameSchema = z.enum([
+  'punch-in',
+  'push-in',
+  'pull-back',
+  'name-tag',
+  'end-card',
+]);
 export type PresetName = z.infer<typeof PresetNameSchema>;
 
 export interface PresetEntry {
@@ -74,6 +81,28 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     defaults: { scale: 1.4 },
     lowersTo:
       'Splits at fromSec (and at toSec when the range must change to fit cover, or meets a later move), then gives the pieces in the range a moving zoom (transform.motion) from scale back to their zoom. A moving zoom fills the frame (fit cover).',
+  },
+  {
+    name: 'name-tag',
+    status: 'ready',
+    summary:
+      "The speaker's name in white and their role in yellow, each on a dark box over the picture, at the safe side just above the caption line.",
+    when: 'When someone first speaks, so viewers know who is talking and why to listen.',
+    rule: 'Once per speaker, early, while they talk, and long enough to read both lines. Not over one-word captions, which sit where the tag goes.',
+    defaults: { nameSize: 62, roleSize: 38 },
+    lowersTo:
+      'Adds a text clip for the name and one for the role (if given) over fromSec–toSec, on the text track "cards" above the picture, each placed by its baseline (baselineY). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
+  {
+    name: 'end-card',
+    status: 'ready',
+    summary:
+      'A full-frame dark card after the picture: the name in white, a handle in yellow and a call to action in gray, centered.',
+    when: 'At the very end, to say who it was and where to follow them.',
+    rule: 'One short call to action ("Follow for part 2"), not a list. It plays after the picture: fromSec is where the picture ends (timeline show gives it).',
+    defaults: { nameSize: 104, handleSize: 60, ctaSize: 46 },
+    lowersTo:
+      'Adds a dark color clip on the picture track from fromSec to toSec, which makes the video that much longer with no sound, and a text clip for each line over it on the text track "cards", each placed by its baseline (baselineY). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
   },
   {
     name: 'split-edit',
@@ -150,6 +179,14 @@ export interface PresetRequest {
   toSec: number;
   /** How tight: punch-in's zoom, push-in's end zoom, pull-back's start zoom. */
   scale?: number;
+  /** An author card's lines: a name, with a name tag's role or an end card's
+   *  handle and call to action (cta). */
+  name?: string;
+  role?: string;
+  handle?: string;
+  cta?: string;
+  /** An author card's font family, instead of Montserrat. */
+  fontFamily?: string;
 }
 
 export interface PresetPlan {
@@ -199,8 +236,26 @@ export async function planPreset(
   request: PresetRequest,
   levels?: SpeechLevelsLookup,
   mintId: () => string = makeClipId,
-): Promise<PresetPlan> {
-  const { preset, fromSec, toSec } = request;
+): Promise<PresetPlan | CardPlan> {
+  const { preset, fromSec, toSec, name, role, handle, cta, fontFamily } = request;
+  if (preset === 'name-tag' || preset === 'end-card') {
+    if (request.scale !== undefined) {
+      throw new PresetError(`A ${preset} has no scale; it takes the lines to show.`);
+    }
+    if (name === undefined) throw new PresetError(`A ${preset} needs a name to show.`);
+    return planCard(
+      comp,
+      { card: preset, fromSec, toSec, name, role, handle, cta, fontFamily },
+      mintId,
+    );
+  }
+  const lines = { name, role, handle, cta, fontFamily };
+  const given = Object.keys(lines).filter((k) => lines[k as keyof typeof lines] !== undefined);
+  if (given.length > 0) {
+    throw new PresetError(
+      `A ${preset} frames the picture and shows no text, so it takes no ${given.join(', ')}.`,
+    );
+  }
   const entry = presetEntry(preset);
   if (entry?.status !== 'ready') throw new PresetError(`No preset "${preset}".`);
   if (!(fromSec >= 0 && toSec - fromSec >= MIN_RANGE_SEC)) {
