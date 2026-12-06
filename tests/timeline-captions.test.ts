@@ -820,6 +820,27 @@ describe('caption_speech verb', () => {
     expect(latin.warnings.join(' ')).not.toMatch(/right-to-left/);
   });
 
+  it('warns that captions on a box of their own are drawn without the word highlight', async () => {
+    currentDoc = cutRecording();
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const boxed = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight', style: { background: 'black@0.6' } },
+      transcripts,
+      counter(),
+    );
+    expect(boxed.warnings).toContainEqual(
+      expect.stringMatching(/on a box of their own are drawn without the word highlight/),
+    );
+    const plain = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      transcripts,
+      counter(),
+    );
+    expect(plain.warnings.join(' ')).not.toMatch(/box of their own/);
+  });
+
   it('spreads word-box words by the box padding, so fewer may fit a line', async () => {
     const vertical = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
     const lines = async (verb: Record<string, unknown>) =>

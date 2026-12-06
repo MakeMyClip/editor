@@ -169,6 +169,35 @@ describe.skipIf(!HAS_DRAWTEXT)('word-timed captions drawn by real FFmpeg', () =>
     }
   }, 60_000);
 
+  it("keeps a kerned line's words inside the line's box", async () => {
+    // FFmpeg 7.1 kerns "AV" pairs, which narrows the box it sizes to the
+    // line; words placed one by one by their advances would run past it.
+    const kerned = captioned(
+      'AVAVA I',
+      {
+        fontSize: 100,
+        color: 'white',
+        fontFamily: 'Times New Roman',
+        fontWeight: 700,
+        background: '#0000FF',
+        padding: 12,
+        highlight: { color: '#FFE600' },
+      },
+      [
+        { text: 'AVAVA', startSec: 0 },
+        { text: 'I', startSec: 1 },
+      ],
+    );
+    const rgb = await frameAt(kerned, 1.5, 'kerned');
+    const box = boxOf(rgb, (r, g, b) => b > 200 && r < 80 && g < 80);
+    const letters = boxOf(rgb, (r, g, b) => isWhite(r, g, b) || isYellow(r, g, b));
+    if (!box || !letters) throw new Error('the line or its box is missing');
+    expect(letters.x1).toBeGreaterThan(box.x1);
+    expect(letters.x2).toBeLessThan(box.x2);
+    expect(letters.y1).toBeGreaterThan(box.y1);
+    expect(letters.y2).toBeLessThan(box.y2);
+  }, 60_000);
+
   it('matches the export on each side of a word change', async () => {
     const video = await exported(doc);
     // At 30 fps, frame 29 is the last of "one" and frame 30 the first of "big".

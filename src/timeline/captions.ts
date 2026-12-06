@@ -322,6 +322,11 @@ export async function planCaptions(
             'Captions in a right-to-left script are drawn without the word highlight, since FFmpeg orders their words itself; pick a style without one (bold-yellow, clean-box or one-word) for these.',
           ]
         : []),
+      ...(style.highlight && style.background
+        ? [
+            'Captions on a box of their own are drawn without the word highlight, since FFmpeg sizes the box to the whole line and a word could fall outside it; drop the box (--background none, or background: null over MCP) to keep the highlight.',
+          ]
+        : []),
     ],
   };
 }

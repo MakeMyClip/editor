@@ -535,6 +535,17 @@ const TEXT_PREFIX = 'tl-text';
  *  apart from the line files, so no clip id can match one. */
 const WORD_PREFIX = 'tl-word';
 
+/** A clip id as part of a file name: every byte but a letter, digit, `-` or
+ *  `_` written as `%XX`, so no id leads out of the folder or matches another. */
+function fileToken(id: string): string {
+  let token = '';
+  for (const byte of new TextEncoder().encode(id)) {
+    const ch = String.fromCharCode(byte);
+    token += /[A-Za-z0-9_-]/.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return token;
+}
+
 /** A disambiguating infix for intermediate filenames — `<tag>-` when a tag is
  *  set (a preview's collision-free paths), empty otherwise (export's stable ones). */
 function tagInfix(tag: string | undefined): string {
@@ -573,7 +584,7 @@ function clipChains(
   const segment = { startSec: clip.startSec, ratio };
 
   const wordFiles = (n: number, id: string): string =>
-    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${id}`);
+    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${fileToken(id)}`);
 
   if (clip.kind === 'text') {
     const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
@@ -993,17 +1004,6 @@ function textDrawing(
   const filters: string[] = [];
   const unspoken: string[] = [];
   const files: StepSideFile[] = [];
-  if (clip.style.background) {
-    // The line's box, under the words: the whole line, its letters see-through.
-    const path = paths.line;
-    files.push({ path, content: drawnText(clip.text, clip.style) });
-    filters.push(
-      drawtextFilter(path, clip, fontFile, {
-        enable: during(from, to),
-        place: { x: words.lineX, y: words.y, look: 'box' },
-      }),
-    );
-  }
   words.pieces.forEach((piece, i) => {
     const path = `${paths.words}-${i}.txt`;
     files.push({ path, content: piece.text });
@@ -1036,15 +1036,18 @@ function textDrawing(
  * text as drawn, its drawtext x (from the line's left edge, set by the
  * anchor), and the line's drawtext y, which puts every word on one baseline.
  * Null when the line can't be laid out a word at a time: no font file, or
- * one whose metrics can't be read or lack a glyph of the text, or words that
- * don't spell the text.
+ * one whose metrics can't be read or lack a glyph of the text, words that
+ * don't spell the text, or a box of the line's own.
  */
 function wordLayout(
   clip: TextClip,
   fontFile: string | undefined,
-): { pieces: { text: string; x: string; startSec: number }[]; lineX: string; y: string } | null {
+): { pieces: { text: string; x: string; startSec: number }[]; y: string } | null {
   const { style, words } = clip;
-  if (!words?.length || !style.highlight || !fontFile) return null;
+  // FFmpeg sizes a line's box from the line as it shapes it, which can kern
+  // it narrower than the words placed here by their advances, leaving a word
+  // outside the box.
+  if (!words?.length || !style.highlight || style.background || !fontFile) return null;
   const widths = glyphWidthsOf(fontFile);
   const metrics = fontLineMetricsOf(fontFile);
   if (!widths || !metrics) return null;
@@ -1102,11 +1105,7 @@ function wordLayout(
       ? `h-${margin.y}-${below}`
       : `(h+${above}-${below})/2`;
   const y = `${baseline}-ascent`;
-  return {
-    pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })),
-    lineX,
-    y,
-  };
+  return { pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })), y };
 }
 
 /** Whether text has Hebrew, Arabic or a script written like them, which
@@ -1137,7 +1136,7 @@ function drawtextFilter(
   opts: {
     enable?: string;
     pop?: { atSec: string; sec: string };
-    place?: { x: string; y: string; look: 'word' | 'highlight' | 'box' };
+    place?: { x: string; y: string; look: 'word' | 'highlight' };
   } = {},
 ): string {
   const { style } = clip;
@@ -1147,7 +1146,7 @@ function drawtextFilter(
   const size = pop
     ? `${style.fontSize}*(1+${POP_SCALE}*max(0,1-(t-(${pop.atSec}))/${pop.sec}))`
     : `${style.fontSize}`;
-  const color = place?.look === 'box' ? 'black@0' : (highlight?.color ?? style.color);
+  const color = highlight?.color ?? style.color;
   const filterOpts = [`textfile=${quoteFilterArg(textfile)}`];
   if (fontFile) filterOpts.push(`fontfile=${quoteFilterArg(fontFile)}`);
   filterOpts.push(
@@ -1166,13 +1165,13 @@ function drawtextFilter(
             padding: highlight.padding ?? BOX_PADDING_PX,
           }
         : style.background && { color: style.background, padding: style.padding ?? BOX_PADDING_PX };
-  if (style.outline && place?.look !== 'box' && !highlight?.background) {
+  if (style.outline && !highlight?.background) {
     filterOpts.push(
       `borderw=${style.outline.width}`,
       `bordercolor=${quoteFilterArg(style.outline.color)}`,
     );
   }
-  if (style.shadow && place?.look !== 'box') {
+  if (style.shadow) {
     filterOpts.push(
       `shadowx=${style.shadow.x}`,
       `shadowy=${style.shadow.y}`,
@@ -1194,7 +1193,7 @@ export const BOX_PADDING_PX = 12;
 
 /** How much wider than a space the gap between highlighted words is: the
  *  highlight box's padding, so the box clears the words beside it. None on a
- *  line with a box of its own, which is drawn the line's own width. */
+ *  line with a box of its own, which is drawn whole. */
 export function wordGapPx(style: TextStyle): number {
   return style.highlight?.background && !style.background
     ? (style.highlight.padding ?? BOX_PADDING_PX)

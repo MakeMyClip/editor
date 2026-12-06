@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { type FontChoice, MissingFontError } from '../src/ffmpeg/font.js';
 import {
@@ -902,25 +902,14 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(said).not.toHaveProperty('borderw');
     });
 
-    it("draws the line's own box under the words, which keep their spacing", () => {
+    it('draws a line on a box of its own whole, since FFmpeg sizes the box to its shaped line', () => {
       const [step] = drawn(
         timed({ background: 'black@0.6', highlight: { background: '#7C3AED', padding: 10 } }),
       );
       const filters = drawtexts(step?.args);
-      expect(filters).toHaveLength(7);
-      expect(filters.map((f) => f.x)).toEqual(
-        ['', 0, 205, 410, 0, 205, 410].map((x) => `(w-710)/2${x === '' ? '' : `+${x}`}`),
-      );
-      expect(filters[0]).toMatchObject({
-        y: 'h-200-20-ascent',
-        fontcolor: 'black@0',
-        box: '1',
-        boxcolor: 'black@0.6',
-        enable: 'gte(t,1)*lt(t,2)',
-      });
-      expect(filters[0]).not.toHaveProperty('borderw');
-      expect(step?.textFiles[0]?.content).toBe('ONE BIG TRICK');
-      expect(filters[4]).not.toHaveProperty('box');
+      expect(filters).toHaveLength(1);
+      expect(filters[0]).toMatchObject({ box: '1', boxcolor: 'black@0.6', fontcolor: 'white' });
+      expect(step?.textFiles.map((f) => f.content)).toEqual(['ONE BIG TRICK']);
     });
 
     it('lines the words up from the anchor', () => {
@@ -1026,6 +1015,27 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(paths.filter((p) => p.includes('tl-word-'))).toEqual(
         [0, 1, 2].map((i) => `/ws/tl-word-0-1-c1-${i}.txt`),
       );
+    });
+
+    it('keeps word files in the folder whatever the clip id', () => {
+      for (const id of ['/..', '../../x', 'a/b', 'a\\b', '..']) {
+        const plan = compileTimeline(
+          captioned([{ ...timed({ highlight: { color: 'yellow' } }), id }]),
+          ctx({ fontFor }),
+        );
+        const words = (plan.steps[0]?.textFiles ?? []).filter((f) => f.path.includes('tl-word-'));
+        expect(words, id).toHaveLength(3);
+        for (const file of words) expect(dirname(file.path), id).toBe('/ws');
+      }
+      const named = (id: string) =>
+        compileTimeline(
+          captioned([{ ...timed({ highlight: { color: 'yellow' } }), id }]),
+          ctx({ fontFor }),
+        ).steps[0]?.textFiles.find((f) => f.path.includes('tl-word-'))?.path;
+      expect(named('a/b')).toBe('/ws/tl-word-0-1-a%2Fb-0.txt');
+      // Two ids never share a name.
+      expect(named('a_b')).not.toBe(named('a/b'));
+      expect(named('a%2Fb')).not.toBe(named('a/b'));
     });
 
     it('knows right-to-left scripts, in and past the Basic Multilingual Plane', () => {
