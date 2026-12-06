@@ -6,7 +6,6 @@ import {
   clipDuration,
   compositionDuration,
   type Fit,
-  type Track,
   type Transition,
 } from './composition.js';
 import { standardRate } from './interchange-layout.js';
@@ -26,6 +25,7 @@ import type { MediaId } from './schema.js';
 
 export const TargetNameSchema = z.enum(['tiktok', 'reels', 'shorts', 'youtube']);
 export type TargetName = z.infer<typeof TargetNameSchema>;
+export const TargetPositionSchema = z.number().min(0).max(1);
 
 /** When the sources below were read. */
 const CHECKED = '2026-12-06';
@@ -287,8 +287,7 @@ export interface TargetPlan {
   warnings: string[];
 }
 
-/** Recorded frame rate (0 for a still image), null for audio-only media, or
- *  undefined when unknown. */
+/** Recorded frame rate, null for audio-only media, or 0 or undefined when unknown. */
 export type FrameRateLookup = (mediaId: MediaId) => number | null | undefined;
 
 /** Whether planning `target` on `comp` reads the sources' recorded frame
@@ -323,10 +322,14 @@ export function planTarget(
 
   let fps = targetFps(comp, target, frameRates, warnings);
   if (fps < comp.fps) {
-    const short = clipUnderFrame(comp, picture, clips, fps);
+    const short = clipUnderFrame(comp, fps);
     if (short) {
+      const duration = short.durationSec < 1 / fps ? 'less than one frame' : 'about one frame';
+      const fix = short.isShortenedBySplit
+        ? 'Shorten the split edits next to it'
+        : 'Lengthen or remove it';
       warnings.push(
-        `At ${fps} fps, clip "${short.id}" would last less than one frame, so the canvas stays at ${comp.fps} fps. ${short.fix} and set the target again.`,
+        `At ${fps} fps, clip "${short.id}" would last ${duration}, so the canvas stays at ${comp.fps} fps. ${fix} and set the target again.`,
       );
       fps = comp.fps;
     }
@@ -394,37 +397,35 @@ function playbackSec(clip: Clip): number {
   return clipDuration(clip) / (clip.kind === 'media' ? speedFactor(clip.effects) : 1);
 }
 
-/**
- * The first clip that would play for less than one frame at `fps`. Export
- * refuses such a picture next to a split edit and can hang on such a card,
- * and a caption that short can fall between frames. It guards rather than
- * repeating export's frame rounding, so a clip of about one frame counts too.
- */
-function clipUnderFrame(
-  comp: Composition,
-  picture: Track | undefined,
-  sorted: Clip[],
-  fps: number,
-): { id: string; fix: string } | undefined {
+interface ShortPicture {
+  id: string;
+  startSec: number;
+  durationSec: number;
+  isShortenedBySplit: boolean;
+}
+
+function clipUnderFrame(comp: Composition, fps: number): ShortPicture | undefined {
+  // A split picture can fail export, a sub-frame card can hang it, and a short
+  // caption can fall between frames. Keep a margin for clips on the boundary.
   const frameSec = 1 / fps + 1e-6;
-  const hasSplit = (clip: Clip | undefined): boolean =>
-    clip?.kind === 'media' && Boolean(clip.pictureOffsetSec);
-  const pictures = pictureClips(sorted);
-  for (const [i, clip] of sorted.entries()) {
-    const shown = pictures[i] ?? clip;
-    if (playbackSec(shown) >= frameSec) continue;
-    const isSplit = hasSplit(clip) || hasSplit(sorted[i + 1]);
-    return {
-      id: clip.id,
-      fix: isSplit ? 'Shorten the split edits next to it' : 'Lengthen or remove it',
-    };
-  }
+  let first: ShortPicture | undefined;
   for (const track of comp.tracks) {
-    if (track.kind !== 'video' || track === picture) continue;
-    const clip = track.clips.find((c) => playbackSec(c) < frameSec);
-    if (clip) return { id: clip.id, fix: 'Lengthen or remove it' };
+    if (track.kind !== 'video') continue;
+    const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
+    const pictures = pictureClips(clips);
+    for (const [i, clip] of clips.entries()) {
+      const picture = pictures[i] ?? clip;
+      const durationSec = playbackSec(picture);
+      if (durationSec >= frameSec || (first && picture.startSec >= first.startSec)) continue;
+      first = {
+        id: clip.id,
+        startSec: picture.startSec,
+        durationSec,
+        isShortenedBySplit: picture !== clip && playbackSec(clip) >= frameSec,
+      };
+    }
   }
-  return undefined;
+  return first;
 }
 
 function targetFps(
@@ -444,8 +445,12 @@ function targetFps(
       const [only] = rates;
       if (rates.length === 1 && only !== undefined && !hasUnknownRate) return only;
       if (rates.length > 1) {
+        const sources = hasUnknownRate ? 'Some sources were' : 'The sources were';
+        const unknown = hasUnknownRate
+          ? ', and the recorded frame rate is unknown for one or more other sources'
+          : '';
         warnings.push(
-          `The sources were recorded at ${rates.join(', ')} fps; ${target.platform} asks for the recorded frame rate, so the canvas stays at ${comp.fps} fps.`,
+          `${sources} recorded at ${rates.join(', ')} fps${unknown}; ${target.platform} asks for the recorded frame rate, so the canvas stays at ${comp.fps} fps.`,
         );
       } else if (hasUnknownRate) {
         warnings.push(
@@ -490,7 +495,9 @@ function recordedRate(fps: number): number | null {
   const standard = standardRate(fps);
   if (standard) return Math.round((standard.den / standard.num) * 1000) / 1000;
   const whole = Math.round(fps);
-  return whole >= 1 && Math.abs(fps - whole) <= 0.1 ? whole : Math.round(fps * 1000) / 1000;
+  if (whole >= 1 && Math.abs(fps - whole) <= 0.1) return whole;
+  const rounded = Math.round(fps * 1000) / 1000;
+  return rounded > 0 ? rounded : fps;
 }
 
 function definition(name: TargetName): TargetDefinition {

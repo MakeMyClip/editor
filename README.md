@@ -42,7 +42,7 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Reframe** | Turns a landscape cut into 9:16, 1:1 or 4:5, filling the frame and choosing the part that shows; zoom and position per clip | `clip timeline reframe` |
 | **Blurred fill** | Shows a clip of another shape whole over a blurred, darkened copy of itself instead of bars: a landscape clip in 9:16, or a phone video in 16:9 | `clip timeline reframe 9:16 --fit blur` |
 | **Loudness** | Evens out the exported mp4's volume to a target (-14 LUFS for YouTube, Shorts, Reels and TikTok; -16 for podcasts), measured in two passes | `clip timeline loudness` |
-| **Platform targets** | Readies a timeline for TikTok, Reels, Shorts or YouTube in one step: the canvas, how the picture fills it and the frame rate the platform publishes, plus the editor's -14 LUFS, with a warning when the video runs too long for it | `clip timeline target` |
+| **Platform targets** | Readies a timeline for TikTok, Reels, Shorts or YouTube in one edit: the canvas, how the picture fills it and, where the platform asks for one, the frame rate, plus the editor's -14 LUFS, with a warning when the video runs too long for it | `clip timeline target` |
 | **Shorts from a long recording** | Turns ranges of words from a long recording into a vertical short on a timeline of its own: captioned, at -14 LUFS, with the cuts already made on the recording; the long cut stays as it is | `clip timeline short` |
 | **Editing presets** | Named moves over a stretch of the timeline: punch-in, push-in and pull-back zooms with cuts moved into nearby pauses, a name tag that says who is talking, a hook title over a short's first seconds, and an end card after the picture | `clip timeline preset` |
 | **Starter recipes** | Zooms on the lines you pick, styled captions, and an end card in one edit. `talking-head` and `explainer` also add a name tag. | `clip timeline recipe` |
@@ -469,10 +469,12 @@ Run MakeMyClip Editor's `clip timeline target <tiktok|reels|shorts|youtube>` (or
 
 - **TikTok, Reels and Shorts:** a 1080x1920 canvas, with a picture of another shape cropped to fill it; `--x` picks the part that shows.
 - **YouTube:** 1920x1080, showing the whole picture, with bars where its shape differs.
-- **Frame rate:** the recorded one for YouTube and Shorts, and at least 30 fps for Reels; TikTok's is left as it is. It stays as it is, with a warning, when the sources disagree or a clip would last less than a frame at the lower rate.
+- **Frame rate:** the recorded one for YouTube and Shorts; Reels raises anything slower than 30 fps to 30 (29.97 counts as 30); TikTok's is left as it is. The rate stays as it is, with a warning, when a source's rate is unknown, the sources disagree, or a clip would last about a frame or less at the lower rate.
 - **Loudness:** -14 LUFS for all four. No platform publishes a level, so this is the editor's own.
 
-Clips with a fit or zoom of their own keep it. It warns when the video runs past a platform's limit: 60 minutes on TikTok, 3 minutes for a Short, 3 minutes (when Reels stops showing it to new audiences) and 20 minutes on Reels, and 15 minutes on an unverified YouTube account or 12 hours on any. `clip timeline targets youtube` lists each value with the platform page it comes from. Set the target before making captions, which are placed for the canvas they're made on. For a vertical and a YouTube version of one edit, export after `target tiktok`, then run `target youtube`, make the captions again and export again.
+Clips with a fit or zoom of their own keep it. A clip with a moving zoom that takes its fit from the canvas stops `target youtube`, and the error gives the `framing` command that fixes it. Set the target before making captions, which are placed for the canvas they're made on. For a vertical and a YouTube version of one edit, export after `target tiktok`, then run `target youtube`, make the captions again and export again.
+
+It warns when the video runs past what a platform takes: 60 minutes on TikTok, 3 minutes for a Short, 20 minutes on Reels and 12 hours on YouTube. It also warns past 3 minutes on Reels, which Instagram does not recommend to new audiences, and past 15 minutes on YouTube, which needs a verified account. `clip timeline targets youtube` lists each value with the platform page it comes from.
 
 ### Can Claude make J-cuts and L-cuts?
 

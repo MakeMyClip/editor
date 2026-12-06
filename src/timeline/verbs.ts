@@ -46,7 +46,13 @@ import { MAIN_TIMELINE, type MediaId, type MediaRef, TimelineIdSchema } from './
 import { checkShortTimelines, planShort, type SpeechLevelsLookup } from './shorts.js';
 import { SensitivitySchema, type SilenceCut } from './silence.js';
 import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
-import { needsRecordedRates, planTarget, TARGET_CATALOG, TargetNameSchema } from './targets.js';
+import {
+  needsRecordedRates,
+  planTarget,
+  TARGET_CATALOG,
+  TargetNameSchema,
+  TargetPositionSchema,
+} from './targets.js';
 import {
   clipWords,
   findRetakes,
@@ -506,18 +512,13 @@ const EDITABLE_VERB_SCHEMAS = [
   z.strictObject({
     verb: z.literal('set_target'),
     target: TargetNameSchema.describe(
-      `Platform to make the timeline ready for, in one edit: canvas, fill, frame rate and the editor's -14 LUFS (no platform publishes a level). Warnings name what the platform won't take, such as the length; run it again after later edits to re-check.\n${TARGET_CATALOG.map(
+      `Platform to make the timeline ready for, in one edit: canvas, fill, frame rate and the editor's -14 LUFS (no platform publishes a level). Warnings name what it can't fix, such as the length or a frame rate it had to keep; run it again after later edits to re-check.\n${TARGET_CATALOG.map(
         (t) => `- ${t.name}: ${t.summary}`,
       ).join('\n')}`,
     ),
-    x: z
-      .number()
-      .min(0)
-      .max(1)
-      .optional()
-      .describe(
-        'Horizontal position of the picture on every media clip now on the timeline: 0 shows the left edge of the source, 0.5 the center, 1 the right edge. Keeps the speaker in frame on a vertical target.',
-      ),
+    x: TargetPositionSchema.optional().describe(
+      'Horizontal position of the picture on every media clip now on the picture track: 0 shows the left edge of the source, 0.5 the center, 1 the right edge. Keeps the speaker in frame on a vertical target.',
+    ),
   }),
   z.object({
     verb: z.literal('make_short'),

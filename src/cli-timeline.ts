@@ -88,6 +88,7 @@ import {
   planTarget,
   TARGET_CATALOG,
   TargetNameSchema,
+  TargetPositionSchema,
   targetEntry,
 } from './timeline/targets.js';
 import {
@@ -811,7 +812,11 @@ export async function runTimeline(args: string[]): Promise<void> {
     }
 
     case 'targets': {
-      const [name] = positional;
+      const [name, ...extra] = positional;
+      const hasUnsupportedOption = args.some((arg) => arg.startsWith('--') && arg !== '--timeline');
+      if (extra.length > 0 || hasUnsupportedOption) {
+        throw new Error(`Usage: clip timeline targets [${TargetNameSchema.options.join('|')}]`);
+      }
       if (name === undefined) {
         out({
           targets: TARGET_CATALOG.map(({ name, platform, summary }) => ({
@@ -835,6 +840,7 @@ export async function runTimeline(args: string[]): Promise<void> {
 
     case 'target': {
       // The shared parser can swallow a mistyped dry-run option and allow a write.
+      let x: number | undefined;
       for (let index = 0; index < args.length; index++) {
         const flag = args[index] ?? '';
         if (!flag.startsWith('--') || flag === '--dry-run') continue;
@@ -845,6 +851,13 @@ export async function runTimeline(args: string[]): Promise<void> {
         if (!value?.trim() || /^-(?:-|[a-z])\S*$/i.test(value)) {
           throw new Error(`${flag} needs a value.`);
         }
+        if (flag === '--timeline') {
+          timelineId(value);
+        } else {
+          const position = TargetPositionSchema.safeParse(optionalNum('x', value));
+          if (!position.success) throw new Error('--x must be between 0 and 1.');
+          x = position.data;
+        }
         index++;
       }
       const [name, ...extra] = positional;
@@ -854,7 +867,6 @@ export async function runTimeline(args: string[]): Promise<void> {
           `Usage: clip timeline target <${TargetNameSchema.options.join('|')}> [--x 0..1] [--dry-run]`,
         );
       }
-      const x = optionalNum('x', flags.x);
       const comp = await readComposition(timeline);
       const refs = needsRecordedRates(comp, target.data) ? await buildMediaRefs() : undefined;
       const plan = planTarget(comp, { target: target.data, x }, (mediaId) => {

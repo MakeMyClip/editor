@@ -32,6 +32,7 @@ import { lowerVerb, type VerbContext } from '../src/timeline/verbs.js';
 
 const A = 'm_aaaaaaaaaaaa' as MediaId;
 const B = 'm_bbbbbbbbbbbb' as MediaId;
+const C = 'm_cccccccccccc' as MediaId;
 
 /** A doc with one media clip per source, back to back on v0, `sec` long each. */
 function doc(
@@ -109,6 +110,11 @@ describe('planTarget', () => {
     expect(shorts(14.99)).toBe(15);
   });
 
+  it('keeps a positive recorded rate that would round to zero', () => {
+    const plan = planTarget(doc({}, [A], 3600), { target: 'youtube' }, rates({ [A]: 0.0004 }));
+    expect(plan.canvas.fps).toBe(0.0004);
+  });
+
   it('tells 12.5 and 13 fps sources apart', () => {
     const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, rates({ [A]: 12.5, [B]: 13 }));
     expect(plan.canvas.fps).toBe(30);
@@ -134,6 +140,14 @@ describe('planTarget', () => {
     const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, rates({ [A]: 60 }));
     expect(plan.canvas.fps).toBe(30);
     expect(plan.warnings).toEqual([expect.stringMatching(/recorded frame rate is unknown/)]);
+  });
+
+  it('reports an unknown source rate alongside conflicting known rates', () => {
+    const plan = planTarget(doc({}, [A, B, C]), { target: 'youtube' }, rates({ [A]: 24, [B]: 60 }));
+    expect(plan.canvas.fps).toBe(30);
+    expect(plan.warnings).toEqual([
+      expect.stringMatching(/recorded at 24, 60 fps.*recorded frame rate is unknown/),
+    ]);
   });
 
   it('counts a video the probe found no rate for as unknown', () => {
@@ -354,6 +368,76 @@ describe('planTarget', () => {
     ]);
   });
 
+  it('checks split-edit pictures even when the document has multiple picture tracks', () => {
+    const split = doc({ fps: 60 }, [A], 10, [
+      { op: 'addTrack', track: videoTrack({ id: 'v1' }) },
+      {
+        op: 'addClip',
+        trackId: 'v1',
+        clip: mediaClip({ id: 'v1-first', mediaId: A, sourceOutSec: 10, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v1',
+        clip: mediaClip({ id: 'v1-tail', mediaId: A, sourceOutSec: 0.52, startSec: 10 }),
+      },
+      { op: 'setSplitEdit', clipId: 'v1-tail', pictureOffsetSec: 0.5 },
+    ]);
+    const plan = planTarget(split, { target: 'youtube' }, rates({ [A]: 24 }));
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.warnings).toEqual([
+      expect.stringContaining('clip "v1-tail" would last less than one frame'),
+    ]);
+  });
+
+  it('names an earlier short caption ahead of a later short card', () => {
+    const captioned = doc({ width: 1080, height: 1920, fit: 'cover', fps: 60 }, [A], 10, [
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'captions',
+        clip: textClip({ id: 'cue', text: 'Go', durationSec: 0.02, startSec: 1 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: colorClip({ id: 'card', durationSec: 0.02, startSec: 10 }),
+      },
+    ]);
+    expect(planTarget(captioned, { target: 'shorts' }, rates({ [A]: 24 })).warnings).toEqual([
+      expect.stringContaining('clip "cue" would last less than one frame'),
+    ]);
+  });
+
+  it('suggests lengthening a short clip when its split edit already extends the picture', () => {
+    const split = doc({ fps: 60 }, [A], 0.02, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'next', mediaId: A, sourceOutSec: 1, startSec: 0.02 }),
+      },
+      { op: 'setSplitEdit', clipId: 'next', pictureOffsetSec: 0.01 },
+    ]);
+    expect(planTarget(split, { target: 'youtube' }, rates({ [A]: 24 })).warnings).toEqual([
+      expect.stringMatching(/clip "c0".*Lengthen or remove it/),
+    ]);
+  });
+
+  it('keeps the conservative guard and accurately describes a one-frame card', () => {
+    const card = doc({ fps: 60 }, [A], 10, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: colorClip({ id: 'card', durationSec: 1 / 25, startSec: 10 }),
+      },
+    ]);
+    const plan = planTarget(card, { target: 'youtube' }, rates({ [A]: 25 }));
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.warnings).toEqual([
+      expect.stringContaining('clip "card" would last about one frame'),
+    ]);
+  });
+
   it('lowers the frame rate when every clip lasts at least a frame at it', () => {
     const plan = planTarget(
       doc({ fps: 60 }, [A, B]),
@@ -476,10 +560,25 @@ describe('clip timeline target and targets', () => {
     { extra: ['--x'], error: '--x needs a value.' },
     { extra: ['--x', '--dry-run'], error: '--x needs a value.' },
     { extra: ['youtube'], error: 'Usage: clip timeline target' },
+    { extra: ['--x', '2', '--x', '0.3'], error: '--x must be between 0 and 1.' },
+    { extra: ['--timeline', 'BAD', '--timeline', 'main'], error: 'Invalid timeline id "BAD"' },
   ])('refuses extra target arguments $extra before writing', async ({ extra, error }) => {
     const before = await resetComposition(doc({ fps: 25 }));
     await expect(runTimeline(['target', 'tiktok', ...extra])).rejects.toThrow(error);
     expect(await readComposition()).toEqual(before);
+  });
+
+  it.each([
+    { args: ['youtube', 'shorts'] },
+    { args: ['--dry-rnu'] },
+    { args: ['youtube', '--x', '0.2'] },
+  ])('refuses extra targets arguments $args', async ({ args }) => {
+    await expect(runTimeline(['targets', ...args])).rejects.toThrow('Usage: clip timeline targets');
+  });
+
+  it('lists a target even when a global timeline option names another timeline', async () => {
+    await runTimeline(['--timeline', 'cut', 'targets', 'youtube']);
+    expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('"name": "youtube"'));
   });
 
   it('dry-runs, applies, undoes and redoes a target on a named timeline', async () => {
