@@ -31,6 +31,17 @@ describe.skipIf(process.platform === 'win32')('writeSideFile', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('writes a name as long as the file system allows', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mmc-side-'));
+    try {
+      const side = join(dir, `${'a'.repeat(251)}.txt`);
+      await writeSideFile(side, 'line');
+      expect(await readFile(side, 'utf-8')).toBe('line');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('spillLongGraph', () => {

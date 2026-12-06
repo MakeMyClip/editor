@@ -64,11 +64,12 @@ export function spillLongGraph(
 }
 
 /**
- * Write a side file under a fresh name, then move it over `path`, so a link
- * already at `path` is replaced rather than followed.
+ * Write a side file under a fresh short name beside it, then move it over
+ * `path`, so a link already at `path` is replaced rather than followed, and a
+ * name that fits the file system's limit still fits while it's written.
  */
 export async function writeSideFile(path: string, content: string): Promise<void> {
-  const fresh = `${path}.${randomBytes(4).toString('hex')}.tmp`;
+  const fresh = join(dirname(path), `.side-${randomBytes(6).toString('hex')}.tmp`);
   await writeFile(fresh, content, { encoding: 'utf-8', flag: 'wx' });
   try {
     await rename(fresh, path);
