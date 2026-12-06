@@ -580,7 +580,7 @@ function clipChains(
   // a speed effect scales.
   const ratio = clipDuration(clip) > 0 ? outDur / clipDuration(clip) : 1;
   const end = clipEndSec(clip);
-  const segment = { startSec: clip.startSec, ratio, fps };
+  const segment = { startSec: clip.startSec, ratio };
 
   const wordFiles = (n: number, id: string): string =>
     resolve(
@@ -987,34 +987,21 @@ const POP_SEC = 0.1;
 /**
  * The drawtext filters, and the text files they read, for a text clip over a
  * segment that starts at `segment.startSec` on the timeline and plays
- * `segment.ratio` times as long, at `segment.fps`; `window` is the part of the
- * clip inside it, when the clip isn't the segment itself. Supplying a word
- * layout draws each word separately.
+ * `segment.ratio` times as long; `window` is the part of the clip inside it,
+ * when the clip isn't the segment itself. Supplying a word layout draws each
+ * word separately; otherwise the line is drawn whole.
  * `paths` are the line's text file and the start of its words' file names.
  */
 function textDrawing(
   clip: TextClip,
   fontFile: string | undefined,
   paths: { line: string; words: string },
-  segment: { startSec: number; ratio: number; fps: number },
+  segment: { startSec: number; ratio: number },
   words: WordLayout | null | undefined,
   window?: { from: number; to: number },
 ): { filters: string[]; files: StepSideFile[] } {
   const at = (sec: number): string => seconds((sec - segment.startSec) * segment.ratio);
-  // A window shows the frames from the first at or after its start up to the
-  // first at or after its end. Each edge sits halfway between that frame and
-  // the one before, so rounding the time can't move it across a frame.
-  const edge = (sec: number): string => {
-    const frame = Math.ceil((sec - segment.startSec) * segment.ratio * segment.fps - 1e-6);
-    const midpoint = (frame - 0.5) / segment.fps;
-    return segment.fps < 1000 ? seconds(midpoint) : String(midpoint);
-  };
-  const during = (from: number, to: number): string => `gte(t,${edge(from)})*lt(t,${edge(to)})`;
-  // A cue rounded to the cut's millisecond still belongs on its first frame.
-  const from =
-    window && window.from === Math.round(segment.startSec * 1000) / 1000
-      ? segment.startSec
-      : (window?.from ?? clip.startSec);
+  const during = (from: number, to: number): string => `gte(t,${at(from)})*lt(t,${at(to)})`;
   if (!words) {
     // The pop starts where the clip's pop began (its start, or before it on a
     // caption split from one), so a clip over a cut doesn't pop again.
@@ -1028,18 +1015,15 @@ function textDrawing(
     return {
       filters: [
         drawtextFilter(path, clip, fontFile, {
-          enable: window && during(from, window.to),
+          enable: window && during(window.from, window.to),
           pop,
         }),
       ],
       files: [{ path, content: drawnText(clip.text, clip.style) }],
     };
   }
+  const from = window?.from ?? clip.startSec;
   const to = window?.to ?? clipEndSec(clip);
-  const wordAt = (offset: number): number => {
-    const sec = clip.startSec + offset;
-    return offset <= 0 ? Math.min(sec, from) : sec;
-  };
   const filters: string[] = [];
   const unspoken: string[] = [];
   const files: StepSideFile[] = [];
@@ -1047,9 +1031,9 @@ function textDrawing(
     const path = `${paths.words}-${i}.txt`;
     files.push({ path, content: piece.text });
     const next = words.pieces[i + 1];
-    const start = Math.max(from, wordAt(piece.startSec));
-    const end = Math.min(to, next ? wordAt(next.startSec) : clipEndSec(clip));
-    const isSpoken = end > start;
+    const start = Math.max(from, clip.startSec + piece.startSec);
+    const end = Math.min(to, next ? clip.startSec + next.startSec : clipEndSec(clip));
+    const isSpoken = end - start > ABUT_EPSILON;
     if (isSpoken) {
       filters.push(
         drawtextFilter(path, clip, fontFile, {
