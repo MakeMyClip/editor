@@ -335,8 +335,9 @@ export function recordedFrameRate(
     if (ref.durationSec === 0 && STILL_CODECS.has(video.codec)) {
       return { frameSec: 1 / video.fps };
     }
-    if (ref.durationSec > 0 && ref.durationSec * video.fps <= 1 + 1e-6) {
-      return { frameSec: ref.durationSec };
+    // FFmpeg prints durations in hundredths, so one 60 fps frame reads 0.02 s.
+    if (ref.durationSec > 0 && ref.durationSec <= 1 / video.fps + 0.005 + 1e-6) {
+      return { frameSec: Math.min(ref.durationSec, 1 / video.fps) };
     }
   }
   return video.fps;
@@ -567,7 +568,8 @@ function recordedRates(
 
 /** The earliest clip of a still image whose one frame export would drop at
  *  `fps`. Export keeps the frame when it covers half a frame at the canvas
- *  rate; the check asks for a little more. */
+ *  rate, and again after a speed effect retimes it; the check asks for a
+ *  little more. */
 function droppedStill(
   comp: Composition,
   stills: Map<MediaId, number>,
@@ -579,7 +581,10 @@ function droppedStill(
     for (const clip of track.clips) {
       if (clip.kind !== 'media') continue;
       const frameSec = stills.get(clip.mediaId);
-      if (frameSec === undefined || frameSec * fps >= 0.5 + 1e-6) continue;
+      if (frameSec === undefined) continue;
+      const frames = frameSec * fps;
+      const retimed = Math.min(frames, Math.round(frames)) / speedFactor(clip.effects);
+      if (frames >= 0.5 + 1e-6 && retimed >= 0.5 + 1e-6) continue;
       if (!earliest || clip.startSec < earliest.startSec) {
         earliest = { id: clip.id, frameSec, startSec: clip.startSec };
       }

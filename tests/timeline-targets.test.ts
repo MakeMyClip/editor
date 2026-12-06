@@ -662,6 +662,21 @@ describe('recordedFrameRate', () => {
     expect(plan(15).warnings).toEqual([]);
   });
 
+  it('counts a speed effect on a still image when checking that export keeps its frame', () => {
+    const refs = new Map([
+      [A, media('png', 0, 25)],
+      [B, media('h264', 10, 24)],
+    ]);
+    const speedUp = doc({ fps: 60 }, [A, B], 10, [
+      { op: 'addEffect', clipId: 'c0', effect: { type: 'speed', factor: 2 } },
+    ]);
+    const plan = planTarget(speedUp, { target: 'shorts' }, (id) => recordedFrameRate(refs.get(id)));
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.warnings).toEqual([
+      'At 24 fps, export would drop the still image in clip "c0", whose one frame lasts 0.04 s, so the canvas stays at 60 fps. Remove it and set the target again.',
+    ]);
+  });
+
   it('gives no rate to other image formats or to a source one frame long', () => {
     expect(recordedFrameRate(media('jpeg2000', 0, 25))).toEqual({ frameSec: 0.04 });
     expect(recordedFrameRate(media('jpegxl', 0, 25))).toEqual({ frameSec: 0.04 });
@@ -670,6 +685,9 @@ describe('recordedFrameRate', () => {
     expect(recordedFrameRate(media('jpeg2000', 10, 24))).toBe(24);
     expect(recordedFrameRate(media('h264', 0.08, 25))).toBe(25);
     expect(recordedFrameRate(media('h264', 10, 0))).toBe(0);
+    // FFmpeg prints durations in hundredths: one 60 fps frame reads as 0.02 s.
+    expect(recordedFrameRate(media('h264', 0.02, 60))).toEqual({ frameSec: 1 / 60 });
+    expect(recordedFrameRate(media('h264', 0.07, 30))).toBe(30);
   });
 
   it('keeps the rate of a video with no duration, and no rate for audio or a missing source', () => {
