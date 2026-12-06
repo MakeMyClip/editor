@@ -22,6 +22,7 @@ import {
   CompileError,
   checkExportable,
   compileTimeline,
+  picturesPastHighlightBudget,
 } from '../timeline/compile.js';
 import { canRedo, canUndo } from '../timeline/doc-op-log.js';
 import {
@@ -504,11 +505,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         args: { timeline, rev: comp.rev },
         result: { path: result.output, durationSec: plan.durationSec, ...loudness },
       });
+      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       return c.json({
         id: entry.id,
         output: result.output,
         durationSec: plan.durationSec,
         ...loudness,
+        ...(warnings.length > 0 ? { warnings } : {}),
       });
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) return c.json({ error: err.message }, 403);

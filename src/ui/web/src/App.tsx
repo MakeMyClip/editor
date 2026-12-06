@@ -31,7 +31,12 @@ import { applyTimelineVerbs, type Verb } from './lib/verbs.js';
 
 /** A short `POST /api/timelines/export` rendered, or why it couldn't. */
 type ExportedShort =
-  | { timeline: string; output: string; loudness?: { outputLufs: number | null } }
+  | {
+      timeline: string;
+      output: string;
+      loudness?: { outputLufs: number | null };
+      warnings?: string[];
+    }
   | { timeline: string; error: string };
 
 export function App() {
@@ -180,13 +185,17 @@ export function App() {
       const failed = json.exported.flatMap((e) =>
         'error' in e ? [`${e.timeline} didn't render: ${e.error}`] : [],
       );
+      const warned = json.exported.flatMap((e) =>
+        'error' in e ? [] : (e.warnings ?? []).map((w) => `${e.timeline}: ${w}`),
+      );
       setNotice({
-        kind: failed.length > 0 ? 'warn' : 'info',
+        kind: failed.length > 0 || warned.length > 0 ? 'warn' : 'info',
         lines: [
           ...(saved.length > 0
             ? [`Saved ${saved.length} in ${json.dir ?? 'the workspace'}: ${saved.join(', ')}.`]
             : []),
           ...failed,
+          ...warned,
         ],
       });
     } catch (err) {
@@ -220,10 +229,11 @@ export function App() {
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
       });
-      const json = (await res.json()) as { id?: string; error?: string };
+      const json = (await res.json()) as { id?: string; error?: string; warnings?: string[] };
       if (!res.ok || !json.id) throw new Error(json.error ?? `HTTP ${res.status}`);
       await refresh(); // the export op now shows in Outputs
       selectOp(json.id); // and plays in the inspector
+      if (json.warnings?.length) setNotice({ kind: 'warn', lines: json.warnings });
     } catch (err) {
       setSafetyError(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {

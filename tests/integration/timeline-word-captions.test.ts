@@ -18,6 +18,7 @@ import {
 import { resetComposition } from '../../src/timeline/document-store.js';
 import { applyOps, colorClip, textClip, videoTrack } from '../../src/timeline/ops.js';
 import { exportTimelines, runPlan } from '../../src/timeline/run-plan.js';
+import { startUiServer } from '../../src/ui/server.js';
 
 // Word-timed captions drawn by real FFmpeg: the highlight must sit on the word
 // being spoken, every word on one baseline, and a frame preview must match the
@@ -239,7 +240,7 @@ describe.skipIf(!HAS_DRAWTEXT)('word-timed captions drawn by real FFmpeg', () =>
     expect(Math.abs(width(await frameAt(popped, 0.2, 'pop-6')) - settled)).toBeLessThanOrEqual(2);
   }, 60_000);
 
-  it('warns in the export result when it draws captions whole past the highlight cap', async () => {
+  it('warns in each export result when it draws captions whole past the highlight cap', async () => {
     const half = Math.ceil((MAX_HIGHLIGHTED_WORDS + 1) / 2);
     const many = (id: string, startSec: number) =>
       textClip({
@@ -265,10 +266,22 @@ describe.skipIf(!HAS_DRAWTEXT)('word-timed captions drawn by real FFmpeg', () =>
     process.env.MAKEMYCLIP_WORKSPACE = workspace;
     try {
       await resetComposition(crowded, 'crowded');
-      const [result] = await exportTimelines(['crowded'], join(workspace, 'out'));
-      expect(result).toMatchObject({
+      const warned = {
         warnings: [expect.stringMatching(`clip "bg" have ${2 * half} highlighted words`)],
-      });
+      };
+      const [result] = await exportTimelines(['crowded'], join(workspace, 'out'));
+      expect(result).toMatchObject(warned);
+      const server = await startUiServer({ openBrowser: false });
+      try {
+        const res = await fetch(`${server.url}/api/timeline/export?timeline=crowded`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        expect(await res.json()).toMatchObject(warned);
+      } finally {
+        await server.stop();
+      }
     } finally {
       if (saved === undefined) delete process.env.MAKEMYCLIP_WORKSPACE;
       else process.env.MAKEMYCLIP_WORKSPACE = saved;
