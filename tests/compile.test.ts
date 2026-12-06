@@ -829,6 +829,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
         [
           [0x20, 0x20, 0.25],
           [0x41, 0x5a, 0.6],
+          [0xad, 0xad, 0.39],
           [0x5d0, 0x5ea, 0.5],
           [0x900, 0x97f, 0.5],
           [0x2661, 0x2661, 0.8],
@@ -970,6 +971,54 @@ describe('compileTimeline — text over the picture (captions)', () => {
         { text: 'one\tbig' },
       );
       expect(drawn(clip)[0]?.textFiles.map((f) => f.content)).toEqual(['ONE\tBIG']);
+    });
+
+    it('preserves a space missing from the font by drawing the line whole', () => {
+      const text = 'BONJOUR\u202fMONDE';
+      const [step] = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: 'BONJOUR', startSec: 0 },
+            { text: 'MONDE', startSec: 0.5 },
+          ],
+          { text },
+        ),
+      );
+      expect(drawtexts(step?.args)).toHaveLength(1);
+      expect(step?.textFiles.map((f) => f.content)).toEqual([text]);
+    });
+
+    it('lets FFmpeg shape a soft hyphen even when its glyph has an advance', () => {
+      const text = 'CAP\u00adTION WORDS';
+      const [step] = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: 'CAP\u00adTION', startSec: 0 },
+            { text: 'WORDS', startSec: 0.5 },
+          ],
+          { text },
+        ),
+      );
+      expect(drawtexts(step?.args)).toHaveLength(1);
+      expect(step?.textFiles.map((f) => f.content)).toEqual([text]);
+    });
+
+    it('draws the line whole when a timed word is just a space', () => {
+      const [step] = drawn(
+        timed(
+          { highlight: { background: '#7C3AED' } },
+          [
+            { text: 'one', startSec: 0 },
+            { text: ' ', startSec: 0.3 },
+            { text: 'big', startSec: 0.5 },
+          ],
+          { text: 'one big' },
+        ),
+      );
+      expect(drawtexts(step?.args)).toHaveLength(1);
+      expect(step?.textFiles.map((f) => f.content)).toEqual(['ONE BIG']);
     });
 
     it('asks for a font file it can measure for timed text on the main track too', () => {

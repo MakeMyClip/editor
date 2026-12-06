@@ -776,14 +776,17 @@ function shownMs(startSec: number, endSec: number): number {
 // ー are Common by script but belong to kana.
 const NO_SPACE_SCRIPT =
   /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/u;
-const CLOSING_PUNCTUATION = /^[,.!?;:%)\]}。，、！？：；）」』]+/u;
+const CLOSING_PUNCTUATION = /^[,.!?;:%)\]}。，、！？：；）」』]/u;
+// Marks that only ever close, so a token of them alone belongs to the word
+// before it; a straight quote or a guillemet can open as well.
+const CLOSING_MARKS = /^[,.!?;:%。，、！？：；…”’\p{Pe}]+$/u;
 
 function withAttachedPunctuation(transcript: Transcript): Transcript {
   const words: Transcript['words'] = [];
   // Attach marks before clipping so a cut between a word and its punctuation
   // doesn't leave the punctuation on its own or remove it from the word.
   for (const word of transcript.words) {
-    if (word.text.match(CLOSING_PUNCTUATION)?.[0] === word.text) {
+    if (CLOSING_MARKS.test(word.text)) {
       const previous = words.at(-1);
       if (previous) previous.text += word.text;
     } else {

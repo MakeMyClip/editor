@@ -1084,6 +1084,7 @@ function spelledWords(clip: TextClip): { text: string; at: number; startSec: num
   let cursor = 0;
   for (const word of clip.words ?? []) {
     const text = drawnText(word.text, clip.style);
+    if (text.trim() === '') return null;
     const at = line.indexOf(text, cursor);
     if (at < 0 || line.slice(cursor, at).trim() !== '') return null;
     found.push({ text, at, startSec: word.startSec });
@@ -1111,8 +1112,10 @@ function wordLayout(clip: TextClip, fontFile: string | undefined): WordLayout | 
     for (const ch of text) {
       const cp = ch.codePointAt(0) ?? 0;
       const width = widths(cp);
-      // A variation selector or joiner the font has no glyph for takes no room.
-      if (width === undefined && !isInvisible(cp)) return null;
+      // FFmpeg can give a missing space an advance when it shapes the line.
+      if (width === undefined && (!isInvisible(cp) || /\p{White_Space}/u.test(ch))) return null;
+      // A mapped soft hyphen or selector can still lose its advance in shaping.
+      if (width && /[\p{Cf}\p{Variation_Selector}]/u.test(ch)) return null;
       sum += width ?? 0;
     }
     return sum;

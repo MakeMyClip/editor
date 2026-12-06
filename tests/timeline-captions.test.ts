@@ -1089,6 +1089,20 @@ describe('caption_speech verb', () => {
     },
   );
 
+  it('attaches an ellipsis and closing quotes given as tokens of their own', async () => {
+    currentDoc = cutRecording();
+    const transcripts = lookup(new Map([[M, transcriptOf(M, spoken('Wait … really ” ok'))]]));
+    const plan = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter(),
+    );
+    expect(
+      applyOps(currentDoc, plan.ops).tracks[1]?.clips.map((c) => c.kind === 'text' && c.text),
+    ).toEqual(['Wait…', 'really”', 'ok']);
+  });
+
   it('attaches punctuation across a source split and carries the spoken word’s pop', async () => {
     currentDoc = applyOps(cutRecording(), [
       { op: 'splitClip', clipId: 'a', atSec: 1, newClipId: 'a2' },
