@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type CaptionStyleName, planCaptions } from './captions.js';
+import { CaptionError, type CaptionStyleName, planCaptions } from './captions.js';
 import type { CardPlan } from './cards.js';
 import { videoLayers } from './compile.js';
 import { type Composition, clipEndSec, makeClipId } from './composition.js';
@@ -20,6 +20,11 @@ export type RecipeName = z.infer<typeof RecipeNameSchema>;
 /** The stretches of the timeline a recipe's beats go on. */
 export const RecipeRangeNameSchema = z.enum(['hook', 'key', 'reveal', 'tag']);
 export type RecipeRangeName = z.infer<typeof RecipeRangeNameSchema>;
+
+export const RecipeTimeRangeSchema = z.strictObject({
+  fromSec: z.number().nonnegative(),
+  toSec: z.number().positive(),
+});
 
 export interface TimeRange {
   fromSec: number;
@@ -99,6 +104,11 @@ export interface RecipeRequest {
   cta?: string;
   /** The captions' and cards' font family, instead of Montserrat. */
   fontFamily?: string;
+}
+
+interface CheckedRecipeRequest extends RecipeRequest {
+  endCardSec: number;
+  name: string;
 }
 
 /** What `planRecipe` reads beyond the document: stored transcripts for the
@@ -202,18 +212,17 @@ export async function planRecipe(
   let doc = comp;
   for (const beat of entry.beats) {
     const label = beatLabel(beat);
-    let planned: BeatPlan;
     try {
-      planned = await planBeat(doc, beat, request, sources, mintId);
+      const planned = await planBeat(doc, beat, request, sources, mintId);
+      doc = applyOps(doc, planned.ops);
+      ops.push(...planned.ops);
+      beats.push(planned.report);
+      warnings.push(...planned.warnings.map((w) => `${label}: ${w}`));
     } catch (err) {
       // Keep the error's own class, which callers sort refusals by.
       if (err instanceof Error) err.message = `${label}: ${err.message}`;
       throw err;
     }
-    ops.push(...planned.ops);
-    doc = applyOps(doc, planned.ops);
-    beats.push(planned.report);
-    warnings.push(...planned.warnings.map((w) => `${label}: ${w}`));
   }
   return { ops, recipe: entry.name, beats, warnings };
 }
@@ -227,7 +236,7 @@ interface BeatPlan {
 async function planBeat(
   doc: Composition,
   beat: RecipeBeat,
-  request: RecipeRequest,
+  request: CheckedRecipeRequest,
   sources: RecipeSources,
   mintId: () => string,
 ): Promise<BeatPlan> {
@@ -257,6 +266,11 @@ async function planBeat(
         (clipId, transcriptId) => sources.transcript(doc, clipId, transcriptId),
         mintId,
       );
+      if (plan.captions === 0) {
+        throw new CaptionError(
+          'No caption cues can be made from the stored transcripts. Check that the current cut includes transcribed speech.',
+        );
+      }
       return {
         ops: plan.ops,
         report: {
@@ -286,7 +300,7 @@ async function planBeat(
         {
           preset: 'end-card',
           fromSec,
-          toSec: fromSec + (request.endCardSec ?? 0),
+          toSec: fromSec + request.endCardSec,
           name,
           handle,
           cta,
@@ -316,7 +330,10 @@ function cardPlan(plan: CardPlan, on?: RecipeRangeName): BeatPlan {
 }
 
 /** Refuse a missing input, or one the recipe has no beat for. */
-function checkInputs(entry: RecipeEntry, request: RecipeRequest): void {
+function checkInputs(
+  entry: RecipeEntry,
+  request: RecipeRequest,
+): asserts request is CheckedRecipeRequest {
   const ranges = rangesOf(entry);
   for (const range of RecipeRangeNameSchema.options) {
     const isUsed = ranges.includes(range);

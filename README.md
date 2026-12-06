@@ -43,7 +43,7 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Loudness** | Evens out the exported mp4's volume to a target (-14 LUFS for YouTube, Shorts, Reels and TikTok; -16 for podcasts), measured in two passes | `clip timeline loudness` |
 | **Shorts from a long recording** | Turns ranges of words from a long recording into a vertical short on a timeline of its own: captioned, at -14 LUFS, with the cuts already made on the recording; the long cut stays as it is | `clip timeline short` |
 | **Zoom presets** | Named moves over a stretch of the timeline: punch-in, push-in and pull-back, with cuts moved into nearby pauses | `clip timeline preset` |
-| **Starter recipes** | A named set of presets laid in one edit: zooms on the lines you pick, captions in a ready style, a name tag and an end card | `clip timeline recipe` |
+| **Starter recipes** | Zooms on the lines you pick, styled captions, and an end card in one edit. `talking-head` and `explainer` also add a name tag. | `clip timeline recipe` |
 | **J- and L-cuts** | Lets the sound run across a cut: the next clip's picture comes in before its sound (L) or its sound before its picture (J), timed to the phrases in the transcript | `clip timeline split-edit` |
 | **Cut check** | Flags cuts where a word may be clipped, with a contact sheet of the frames on each side | `clip timeline check` |
 | **Export to Final Cut Pro and DaVinci Resolve** | FCPXML 1.10 project | `clip timeline export --format fcpxml` |
@@ -447,7 +447,7 @@ Yes. MakeMyClip Editor's `clip timeline preset punch-in 3.1 6.0` (or the `apply_
 
 ### Can Claude add captions, zooms and an end card in one step?
 
-Yes. MakeMyClip Editor's starter recipes lay several presets as one edit. `clip timeline recipe talking-head --hook 0.3-2.9 --key 6.8-9.4 --tag 3.1-6.2 --end-card 3 --name "Alex Rivera"` (or the `apply_recipe` verb from chat) puts a slow push-in on the hook, a punch-in on the key line, bold yellow captions, a name tag and a 3 s end card on a transcribed video, and one `undo` takes it all back. `explainer` and `word-pop` lay other presets, and `clip timeline presets` lists each recipe's steps. You pick the lines and give the text; a recipe doesn't time or write anything for you.
+Yes. MakeMyClip Editor's starter recipes lay several presets as one edit. `clip timeline recipe talking-head --hook 0.3-2.9 --key 6.8-9.4 --tag 3.1-6.2 --end-card 3 --name "Alex Rivera"` (or the `apply_recipe` verb from chat) puts a slow push-in on the hook, a punch-in on the key line, bold yellow captions, a name tag and a 3 s end card on a transcribed video, and one `undo` takes it all back. `clip timeline presets` lists the recipes, and `clip timeline presets <recipe>` shows the steps and inputs for a specific recipe. Choose the timeline ranges and supply the card text and duration. The recipe replaces existing captions on the default caption track.
 
 ### Can it cut Shorts or Reels out of a podcast?
 

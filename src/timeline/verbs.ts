@@ -76,7 +76,7 @@ const FontFamilyField = TextStyleSchema.shape.fontFamily
 /** A recipe's range input, described with the recipes that use it. */
 function recipeRange(range: RecipeRangeName, what: string) {
   return z
-    .object({
+    .strictObject({
       fromSec: z.number().nonnegative().describe('Timeline second it starts at.'),
       toSec: z.number().positive().describe('Timeline second it ends at.'),
     })
@@ -443,10 +443,10 @@ const EDITABLE_VERB_SCHEMAS = [
       `name-tag and end-card: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
     ),
   }),
-  z.object({
+  z.strictObject({
     verb: z.literal('apply_recipe'),
     recipe: RecipeNameSchema.describe(
-      `Starter recipe: catalog presets laid in one edit, each beat on the range you give:\n${RECIPE_CATALOG.map(
+      `Apply a starter recipe as one edit. Give the timeline ranges for zooms and name tags. Captions use stored transcripts. The end card starts after the picture.\n${RECIPE_CATALOG.map(
         (r) => {
           const { summary, when, beats } = recipeListing(r);
           return `- ${r.name}: ${summary} When: ${when} Beats, in order: ${beats.join('; ')}.`;

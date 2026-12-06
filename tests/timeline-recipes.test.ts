@@ -15,7 +15,7 @@ import {
 } from '../src/timeline/composition.js';
 import { readComposition, readDocOpLog, writeComposition } from '../src/timeline/document-store.js';
 import * as registry from '../src/timeline/media-registry.js';
-import { applyOps, mediaClip, videoTrack } from '../src/timeline/ops.js';
+import { applyOps, mediaClip, textClip, videoTrack } from '../src/timeline/ops.js';
 import type { SpeechLevels } from '../src/timeline/pauses.js';
 import { PRESET_CATALOG, PresetError, PresetNameSchema } from '../src/timeline/presets.js';
 import {
@@ -384,6 +384,25 @@ describe('planRecipe — refusals', () => {
       /^captions \(bold-yellow\): No clip has a transcript yet\. Transcribe one first \(`clip timeline transcribe`/,
     );
   });
+
+  it('names the beat when its operations fail validation', async () => {
+    await expect(
+      planRecipe(
+        talk(),
+        {
+          recipe: 'explainer',
+          reveal: { fromSec: 0, toSec: 2 },
+          tag: { fromSec: 3.1, toSec: 6.2 },
+          ...LINES,
+        },
+        { transcript: storedTranscripts() },
+        () => 'a',
+      ),
+    ).rejects.toMatchObject({
+      name: 'CompositionOpError',
+      message: 'captions (clean-box): Clip "a" already exists.',
+    });
+  });
 });
 
 describe('apply_recipe verb', () => {
@@ -432,6 +451,16 @@ describe('apply_recipe verb', () => {
     expect(EditableVerbSchema.safeParse({ ...VERB, name: '' }).success).toBe(false);
     expect(EditableVerbSchema.safeParse({ ...VERB, hook: '0.3-2.85' }).success).toBe(false);
     expect(EditableVerbSchema.safeParse({ ...VERB, recipe: 'punch-in' }).success).toBe(false);
+  });
+
+  it('rejects unknown arguments instead of discarding them', () => {
+    expect(EditableVerbSchema.safeParse({ ...VERB, fontFamly: 'Noto Sans' }).success).toBe(false);
+    expect(
+      EditableVerbSchema.safeParse({
+        ...VERB,
+        hook: { ...VERB.hook, startSec: 9 },
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -505,6 +534,33 @@ describe('clip timeline recipe', () => {
     ]);
   });
 
+  it('leaves existing captions and history intact when the transcript supplies no cues', async () => {
+    const doc = applyOps(talk(), [
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'captions',
+        clip: textClip({
+          id: 'existing-caption',
+          text: 'Keep this caption',
+          startSec: 1,
+          durationSec: 1,
+        }),
+      },
+    ]);
+    await writeComposition(doc);
+    const before = await readComposition();
+    const history = await readDocOpLog();
+    vi.mocked(transcripts.storedTranscriptForClip).mockImplementation(async (current, clipId) => ({
+      clip: findClip(current, clipId)?.clip as MediaClip,
+      transcript: { ...TRANSCRIPT, words: [] },
+    }));
+
+    await expect(runTimeline(ARGS)).rejects.toThrow(/^captions \(bold-yellow\): No caption cues/);
+    expect(await readComposition()).toEqual(before);
+    expect(await readDocOpLog()).toEqual(history);
+  });
+
   it('refuses a malformed range or a missing value before writing', async () => {
     const before = await readComposition();
     await expect(runTimeline([...ARGS, '--reveal', '3.1'])).rejects.toThrow(
@@ -520,6 +576,30 @@ describe('clip timeline recipe', () => {
       'word-pop is a recipe: run clip timeline recipe word-pop',
     );
     expect(await readComposition()).toEqual(before);
+  });
+
+  it.each([
+    { extra: ['--font-famly', 'Noto Sans'], error: 'Unknown recipe option "--font-famly".' },
+    { extra: ['--dry-rnu'], error: 'Unknown recipe option "--dry-rnu".' },
+    { extra: ['unused'], error: 'Usage: clip timeline recipe' },
+  ])('refuses extra recipe arguments $extra before writing', async ({ extra, error }) => {
+    const before = await readComposition();
+    const history = await readDocOpLog();
+    await expect(runTimeline([...ARGS, ...extra])).rejects.toThrow(error);
+    expect(await readComposition()).toEqual(before);
+    expect(await readDocOpLog()).toEqual(history);
+  });
+
+  it('accepts decimal ranges without a leading zero and with spaces around the dash', async () => {
+    const args = ARGS.map((arg) => (arg === '0.3-2.85' ? '.3 - 2.85' : arg));
+    await runTimeline([...args, '--dry-run']);
+    const reply = JSON.parse(String(vi.mocked(process.stdout.write).mock.calls.at(-1)?.[0]));
+    expect(reply.beats[0]).toMatchObject({
+      beat: 'push-in',
+      on: 'hook',
+      fromSec: 0.3,
+      toSec: 2.867,
+    });
   });
 
   it('lists recipes next to the presets, and shows one by name', async () => {

@@ -63,6 +63,7 @@ import {
   RecipeNameSchema,
   type RecipeRangeName,
   RecipeRangeNameSchema,
+  RecipeTimeRangeSchema,
   recipeEntry,
   recipeListing,
   type TimeRange,
@@ -235,11 +236,12 @@ function wordIndex(value: string | undefined): number {
 
 /** A recipe's range flag, `<fromSec>-<toSec>` such as `0.3-2.85`. */
 function rangeFlag(range: RecipeRangeName, value: string): TimeRange {
-  const match = /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/.exec(value.trim());
-  if (!match) {
-    throw new Error(`--${range} takes <fromSec>-<toSec>, such as 0.3-2.85, got "${value}".`);
-  }
-  return { fromSec: Number(match[1]), toSec: Number(match[2]) };
+  const match = /^(\d+(?:\.\d*)?|\.\d+)\s*-\s*(\d+(?:\.\d*)?|\.\d+)$/.exec(value.trim());
+  const parsed = RecipeTimeRangeSchema.safeParse(
+    match && { fromSec: Number(match[1]), toSec: Number(match[2]) },
+  );
+  if (parsed.success) return parsed.data;
+  throw new Error(`--${range} takes <fromSec>-<toSec>, such as 0.3-2.85, got "${value}".`);
 }
 
 /** `off`, or a loudness target within the export's range. */
@@ -707,9 +709,13 @@ export async function runTimeline(args: string[]): Promise<void> {
           throw new Error(`${flag} needs a value.`);
         }
       }
-      const [name] = positional;
+      // A mistyped option would be dropped, and a mistyped --dry-run would apply the recipe.
+      const known = new Set([...valueFlags, '--dry-run'].map((f) => f.slice(2)));
+      const unknown = Object.keys(flags).find((key) => !known.has(key));
+      if (unknown !== undefined) throw new Error(`Unknown recipe option "--${unknown}".`);
+      const [name, ...extra] = positional;
       const recipe = RecipeNameSchema.safeParse(name);
-      if (!recipe.success) {
+      if (!recipe.success || extra.length > 0) {
         throw new Error(
           'Usage: clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]. clip timeline presets <recipe> lists its beats and the ranges it takes.',
         );
