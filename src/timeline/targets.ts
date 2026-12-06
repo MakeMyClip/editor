@@ -568,8 +568,8 @@ function recordedRates(
 
 /** The earliest clip of a still image whose one frame export would drop at
  *  `fps`. Export keeps the frame when it covers half a frame at the canvas
- *  rate, and again after a speed effect retimes it; the check asks for a
- *  little more. */
+ *  rate; a speed effect then resamples those frames and keeps only whole
+ *  ones. The check asks for a little more. */
 function droppedStill(
   comp: Composition,
   stills: Map<MediaId, number>,
@@ -583,8 +583,12 @@ function droppedStill(
       const frameSec = stills.get(clip.mediaId);
       if (frameSec === undefined) continue;
       const frames = frameSec * fps;
-      const retimed = Math.min(frames, Math.round(frames)) / speedFactor(clip.effects);
-      if (frames >= 0.5 + 1e-6 && retimed >= 0.5 + 1e-6) continue;
+      const speed = speedFactor(clip.effects);
+      const isKept =
+        speed === 1
+          ? frames >= 0.5 + 1e-6
+          : Math.min(frames, Math.round(frames)) / speed >= 1 - 1e-9;
+      if (isKept) continue;
       if (!earliest || clip.startSec < earliest.startSec) {
         earliest = { id: clip.id, frameSec, startSec: clip.startSec };
       }

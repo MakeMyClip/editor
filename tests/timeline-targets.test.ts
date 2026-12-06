@@ -677,6 +677,26 @@ describe('recordedFrameRate', () => {
     ]);
   });
 
+  it.each([
+    [1.5, 24, 60, 60],
+    [2, 60, 120, 60],
+    [2.5, 60, 120, 120],
+    [0.5, 24, 60, 24],
+  ] as const)(
+    'keeps a still at %sx only when whole frames are left: %s fps footage on %s fps',
+    (factor, footageFps, canvasFps, expected) => {
+      const refs = new Map([
+        [A, media('png', 0, 25)],
+        [B, media('h264', 10, footageFps)],
+      ]);
+      const comp = doc({ fps: canvasFps }, [A, B], 10, [
+        { op: 'addEffect', clipId: 'c0', effect: { type: 'speed', factor } },
+      ]);
+      const plan = planTarget(comp, { target: 'shorts' }, (id) => recordedFrameRate(refs.get(id)));
+      expect(plan.canvas.fps).toBe(expected);
+    },
+  );
+
   it('gives no rate to other image formats or to a source one frame long', () => {
     expect(recordedFrameRate(media('jpeg2000', 0, 25))).toEqual({ frameSec: 0.04 });
     expect(recordedFrameRate(media('jpegxl', 0, 25))).toEqual({ frameSec: 0.04 });
