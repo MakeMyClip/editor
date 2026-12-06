@@ -277,7 +277,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe(`Caption track id (default "${DEFAULT_CAPTION_TRACK}"), kept above the video.`),
     style: CaptionStyleNameSchema.optional().describe(
-      'A caption look to start from; the fields below override it. bold-yellow: yellow, heavy, black outline and shadow, up to 3 words, no box, for short-form talking videos. clean-box: white on a dark box, up to 5 words, sentence case, for calmer or explainer videos. Both use Montserrat where it is installed (`clip fonts`), else the system bold.',
+      'A caption look to start from; the fields below override it. bold-yellow: yellow, heavy, black outline and shadow, up to 3 words, no box, for short-form talking videos. clean-box: white on a dark box, up to 5 words, sentence case, for calmer or explainer videos. word-highlight: white capitals, up to 3 words, the spoken word in yellow. word-box: white capitals, up to 3 words, the spoken word on a purple box. one-word: one big word at a time that pops in. All use Montserrat where it is installed (`clip fonts`), else the system bold.',
     ),
     fontSize: z.number().int().positive().optional(),
     color: z.string().optional().describe('Text color (default white).'),
@@ -664,6 +664,20 @@ export async function lowerVerb(
         };
         const uppercase = fields.uppercase ?? edited.style.uppercase;
         warnFont(ctx, face, drawnText(text ?? edited.text, { uppercase }));
+      }
+      if (edited?.kind === 'text' && edited.words && text !== undefined && text !== edited.text) {
+        ctx.warn?.(
+          `Text clip "${clipId}" drops its word timings with the new text, so its highlight no longer follows the speech. Run timeline captions again to time it.`,
+        );
+      } else if (
+        edited?.kind === 'text' &&
+        edited.words &&
+        edited.style.highlight &&
+        fields.background
+      ) {
+        ctx.warn?.(
+          `Text clip "${clipId}" on a box of its own is drawn whole, without the word highlight, since FFmpeg sizes the box to the whole line and a word could fall outside it; take the box off (background: null) to keep the highlight.`,
+        );
       }
       return [
         {

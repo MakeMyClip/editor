@@ -107,6 +107,39 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     lowersTo:
       'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style clean-box (over MCP, caption_speech with style "clean-box"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
   },
+  {
+    name: 'word-highlight',
+    status: 'own-command',
+    summary:
+      'Captions in white capitals with a black outline, up to 3 words at a time, the word being spoken in yellow.',
+    when: 'Fast short-form talking videos, where following each word keeps people watching.',
+    rule: "The highlight moves to each word as it is spoken, from the transcript's word timings. Inside the portrait safe area, like bold-yellow.",
+    defaults: { fontSize: 78, fontWeight: 900, outline: 7, maxWords: 3 },
+    lowersTo:
+      'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style word-highlight (over MCP, caption_speech with style "word-highlight"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
+  {
+    name: 'word-box',
+    status: 'own-command',
+    summary:
+      'Captions in white capitals, up to 3 words at a time, the word being spoken on a colored box.',
+    when: 'Short-form videos on a busy picture, where a color change alone would get lost.',
+    rule: "The box moves to each word as it is spoken, from the transcript's word timings; the words sit a little apart so the box clears its neighbors.",
+    defaults: { fontSize: 74, fontWeight: 900, padding: 10, maxWords: 3 },
+    lowersTo:
+      'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style word-box (over MCP, caption_speech with style "word-box"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
+  {
+    name: 'one-word',
+    status: 'own-command',
+    summary:
+      'One big word at a time in white capitals with a black outline, popping in as it is spoken.',
+    when: 'Punchy hooks and fast cuts, where each word lands on its own.',
+    rule: 'Each word grows 14% larger as it appears and settles over 0.1 s. It sits 40% of the way up the frame, above the usual caption line.',
+    defaults: { fontSize: 132, fontWeight: 900, outline: 9, maxWords: 1 },
+    lowersTo:
+      'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style one-word (over MCP, caption_speech with style "one-word"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
+  },
 ];
 
 export interface PresetRequest {

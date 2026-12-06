@@ -3,9 +3,13 @@ import { fontFileFor, type GlyphWidths, glyphWidthsOf } from '../src/ffmpeg/font
 /**
  * A minimal font file holding only the tables caption fitting reads (`cmap`,
  * `head`, `hhea`, `hmtx`). Each [first, last, advance] range maps its code
- * points to consecutive glyphs, each `advance` em wide.
+ * points to consecutive glyphs, each `advance` em wide; `lines` are how far
+ * above and below the baseline the font's ascender and descender lines sit, in em.
  */
-export function metricFont(ranges: [number, number, number][]): Buffer {
+export function metricFont(
+  ranges: [number, number, number][],
+  lines: { ascender?: number; descender?: number } = {},
+): Buffer {
   const unitsPerEm = 1000;
   const sub = Buffer.alloc(16 + ranges.length * 12);
   sub.writeUInt16BE(12, 0);
@@ -27,6 +31,8 @@ export function metricFont(ranges: [number, number, number][]): Buffer {
   const head = Buffer.alloc(54);
   head.writeUInt16BE(unitsPerEm, 18);
   const hhea = Buffer.alloc(36);
+  hhea.writeInt16BE(Math.round((lines.ascender ?? 0) * unitsPerEm), 4);
+  hhea.writeInt16BE(-Math.round((lines.descender ?? 0) * unitsPerEm), 6);
   hhea.writeUInt16BE(advances.length, 34);
   const hmtx = Buffer.alloc(advances.length * 4);
   advances.forEach((a, g) => {

@@ -144,6 +144,40 @@ describe('lowerVerb', () => {
     ).toBe(false);
   });
 
+  it('warns when new text drops the word timings a highlight follows', async () => {
+    const warnings: string[] = [];
+    const warned: VerbContext = { ...ctx(), warn: (w) => warnings.push(w) };
+    const timed = applyOps(empty, [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({
+          id: 't1',
+          text: 'hi there',
+          startSec: 0,
+          durationSec: 2,
+          words: [
+            { text: 'hi', startSec: 0 },
+            { text: 'there', startSec: 0.4 },
+          ],
+          style: { highlight: { color: 'yellow' } },
+        }),
+      },
+    ]);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', text: 'hi there' }, warned);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', color: 'red' }, warned);
+    expect(warnings).toEqual([]);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', text: 'hello there' }, warned);
+    expect(warnings).toEqual([expect.stringMatching(/drops its word timings.*timeline captions/)]);
+    // A box of its own draws the line whole, without the highlight.
+    warnings.length = 0;
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', background: null }, warned);
+    expect(warnings).toEqual([]);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', background: 'black@0.6' }, warned);
+    expect(warnings).toEqual([expect.stringMatching(/box of its own.*without the word highlight/)]);
+  });
+
   it('text verbs take an outline, a shadow and capitals, with colors checked', async () => {
     const look = {
       outline: { width: 6, color: 'black' },

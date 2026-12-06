@@ -19,7 +19,7 @@ import {
   type TranscriptLookup,
   textWidthEm,
 } from '../src/timeline/captions.js';
-import { checkExportable } from '../src/timeline/compile.js';
+import { checkExportable, MAX_HIGHLIGHTED_WORDS } from '../src/timeline/compile.js';
 import {
   type Composition,
   type Effect,
@@ -84,7 +84,7 @@ describe('groupCaptions', () => {
 
   it('shows one word at a time with maxWords 1, holding each until the next', () => {
     const cues = groupCaptions(spoken('hello big world'), 10, 1);
-    expect(cues).toEqual([
+    expect(cues).toMatchObject([
       { text: 'hello', startSec: 0, endSec: 0.4 },
       { text: 'big', startSec: 0.4, endSec: 0.8 },
       // The last holds 0.4 s past its word.
@@ -128,7 +128,7 @@ describe('groupCaptions', () => {
 
   it('gives a zero-length word a short caption instead of dropping it', () => {
     const cues = groupCaptions([{ index: 0, text: 'hm', startSec: 1, endSec: 1 }], 5, 7);
-    expect(cues).toEqual([{ text: 'hm', startSec: 1, endSec: 1.4 }]);
+    expect(cues).toMatchObject([{ text: 'hm', startSec: 1, endSec: 1.4 }]);
   });
 
   it('keeps words that start together in one caption, even one word at a time', () => {
@@ -137,14 +137,33 @@ describe('groupCaptions', () => {
     expect(groupCaptions(together, 5, 1).map((c) => c.text)).toEqual(['over lap', 'next']);
     // The same after a sentence end.
     const sentence = [word(0, 'Done.', 1, 1.3), word(1, 'Next', 1, 1.6)];
-    expect(groupCaptions(sentence, 5, 7)).toEqual([{ text: 'Done. Next', startSec: 1, endSec: 2 }]);
+    expect(groupCaptions(sentence, 5, 7)).toMatchObject([
+      { text: 'Done. Next', startSec: 1, endSec: 2 },
+    ]);
     // Starts 1.1 ms apart that round to the same millisecond: no
     // zero-length caption either.
     const rounded = groupCaptions([word(0, 'a', 1.0006, 1.3), word(1, 'b', 1.0017, 1.6)], 5, 1);
-    expect(rounded).toEqual([{ text: 'a b', startSec: 1.001, endSec: 2 }]);
+    expect(rounded).toMatchObject([{ text: 'a b', startSec: 1.001, endSec: 2 }]);
     // A millisecond apart is time on screen, so the words split.
     const apart = groupCaptions([word(0, 'a', 1, 1.3), word(1, 'b', 1.001, 1.6)], 5, 1);
     expect(apart.map((c) => c.text)).toEqual(['a', 'b']);
+  });
+
+  it('counts the wider gaps between the words of each line it measures', () => {
+    const words = spoken('ab cd ab');
+    const two = textWidthEm('ab cd');
+    // Two words and their one gap fit, at any number of words a line.
+    for (const maxWords of [3, 12]) {
+      expect(
+        groupCaptions(words, 10, maxWords, two + 0.15, undefined, 1, undefined, 0.1).map(
+          (c) => c.text,
+        ),
+      ).toEqual(['ab cd', 'ab']);
+    }
+    // A gap wider than the room left splits them.
+    expect(
+      groupCaptions(words, 10, 12, two + 0.15, undefined, 1, undefined, 0.2).map((c) => c.text),
+    ).toEqual(['ab', 'cd', 'ab']);
   });
 
   it('gives each caption at least a frame at the given rate', () => {
@@ -168,14 +187,14 @@ describe('groupCaptions', () => {
     const end = [word(0, 'Done.', 0, 0.3), word(1, 'And', 0, 0.4), word(2, 'then', 0.503, 0.51)];
     expect(
       groupCaptions(end, 0.51, 2, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: 'Done. And', startSec: 0, endSec: 0.476 },
       { text: 'then', startSec: 0.476, endSec: 0.51 },
     ]);
     const last = [word(0, 'a', 1, 1.3), word(1, 'b', 4.98, 5)];
     expect(
       groupCaptions(last, 5, 1, Number.POSITIVE_INFINITY, undefined, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: 'a', startSec: 1, endSec: 1.7 },
       { text: 'b', startSec: 4.966, endSec: 5 },
     ]);
@@ -535,6 +554,306 @@ describe('planCaptions', () => {
     ]);
   });
 
+  it('carries a pop on where a plain split runs through its word', async () => {
+    // "of" (0.8–1.15) runs across a split at 1 s that removes nothing.
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const plan = await planCaptions(currentDoc, { preset: 'one-word' }, transcripts, counter());
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    // The second "of" pops as from 0.8 s, 0.2 s before its clip, so it doesn't pop again.
+    expect(
+      captions.map((c) => [c.kind === 'text' ? c.text : '', c.kind === 'text' && c.popStartSec]),
+    ).toEqual([
+      ['first', undefined],
+      ['part', undefined],
+      ['of', undefined],
+      ['of', -0.2],
+      ['it', undefined],
+    ]);
+    expect(captions.every((c) => c.kind === 'text' && c.style.pop)).toBe(true);
+    // Captioned in a look that doesn't pop before the split, the word pops in
+    // after it as a new caption would.
+    const unpopped = applyOps(
+      currentDoc,
+      (await planCaptions(currentDoc, { preset: 'bold-yellow' }, transcripts, counter())).ops,
+    );
+    const after = await planCaptions(
+      unpopped,
+      { clipId: 'b', preset: 'one-word' },
+      transcripts,
+      counter('again'),
+    );
+    const firstAfter = after.ops.find((op) => op.op === 'addClip');
+    expect(firstAfter?.op === 'addClip' && firstAfter.clip).toMatchObject({ text: 'of' });
+    expect(
+      firstAfter?.op === 'addClip' &&
+        firstAfter.clip.kind === 'text' &&
+        firstAfter.clip.popStartSec,
+    ).toBeUndefined();
+  });
+
+  it('carries a pop on over a plain split when the clip after it was captioned first', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const b = await planCaptions(
+      currentDoc,
+      { clipId: 'b', preset: 'one-word' },
+      transcripts,
+      counter('b'),
+    );
+    currentDoc = applyOps(currentDoc, b.ops);
+    const a = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter('a'),
+    );
+    const captions = applyOps(currentDoc, a.ops).tracks[1]?.clips ?? [];
+    expect(
+      captions
+        .map((c) => [c.kind === 'text' ? c.text : '', c.kind === 'text' && c.popStartSec])
+        .sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    ).toEqual([
+      ['first', undefined],
+      ['it', undefined],
+      ['of', undefined],
+      ['of', -0.2],
+      ['part', undefined],
+    ]);
+  });
+
+  it('keeps a transition after a caption that carries a pop on', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const b = await planCaptions(
+      currentDoc,
+      { clipId: 'b', preset: 'one-word' },
+      transcripts,
+      counter('b'),
+    );
+    currentDoc = applyOps(currentDoc, b.ops);
+    const of = currentDoc.tracks[1]?.clips.find((c) => c.kind === 'text' && c.text === 'of');
+    currentDoc = applyOps(currentDoc, [
+      { op: 'addTransition', trackId: b.track, transition: { afterClipId: of?.id ?? '' } },
+    ]);
+    const a = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter('a'),
+    );
+    const track = applyOps(currentDoc, a.ops).tracks[1];
+    expect(track?.clips.find((c) => c.id === of?.id)).toMatchObject({ popStartSec: -0.2 });
+    expect(track?.transitions.map((t) => t.afterClipId)).toEqual([of?.id]);
+  });
+
+  it('drops a carried pop when the clip before the split is recaptioned without one', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const both = await planCaptions(currentDoc, { preset: 'one-word' }, transcripts, counter());
+    currentDoc = applyOps(currentDoc, both.ops);
+    const ofAfter = (doc: typeof currentDoc) =>
+      doc.tracks[1]?.clips.find((c) => c.kind === 'text' && c.text === 'of' && c.startSec === 1);
+    expect(ofAfter(currentDoc)).toMatchObject({ popStartSec: -0.2 });
+    // Popping again before the split keeps the carried pop as it is.
+    const again = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter('again'),
+    );
+    expect(again.ops.some((op) => op.op === 'setText')).toBe(false);
+    const boxed = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'clean-box' },
+      transcripts,
+      counter('boxed'),
+    );
+    const of = ofAfter(applyOps(currentDoc, boxed.ops));
+    expect(of).toBeDefined();
+    expect(of?.kind === 'text' && of.popStartSec).toBeUndefined();
+  });
+
+  it('refreshes a carried pop through two splits in the same word', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      ...[
+        { id: 'a', start: 0, end: 0.835 },
+        { id: 'b', start: 0.835, end: 0.875 },
+        { id: 'c', start: 0.875, end: 2 },
+      ].map(({ id, start, end }) => ({
+        op: 'addClip' as const,
+        trackId: 'v0',
+        clip: mediaClip({ id, mediaId: M, sourceInSec: start, sourceOutSec: end, startSec: start }),
+      })),
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const all = await planCaptions(currentDoc, { preset: 'one-word' }, transcripts, counter());
+    currentDoc = applyOps(currentDoc, all.ops);
+    const last = (comp: Composition) => comp.tracks[1]?.clips.find((c) => c.startSec === 0.875);
+    expect(last(currentDoc)).toMatchObject({ text: 'of', popStartSec: -0.075 });
+
+    const first = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'clean-box' },
+      transcripts,
+      counter('boxed'),
+    );
+    expect(last(applyOps(currentDoc, first.ops))).toMatchObject({ text: 'of', popStartSec: -0.04 });
+  });
+
+  it('clears a carried pop when refreshing an empty predecessor', async () => {
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const all = await planCaptions(
+      currentDoc,
+      { preset: 'one-word' },
+      lookup(new Map([[M, transcriptOf(M, spoken('of', 0.8))]])),
+      counter(),
+    );
+    currentDoc = applyOps(currentDoc, all.ops);
+    const [before, after] = currentDoc.tracks[1]?.clips ?? [];
+    if (!before || !after) throw new Error('the split needs two captions');
+    expect(after).toMatchObject({ popStartSec: -0.2 });
+    currentDoc = applyOps(currentDoc, [{ op: 'removeClip', clipId: before.id }]);
+    const empty = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      lookup(new Map([[M, transcriptOf(M, [])]])),
+      counter('empty'),
+    );
+    expect(empty.ops).toEqual([{ op: 'setText', clipId: after.id, popStartSec: null }]);
+  });
+
+  it("doesn't carry a pop on to the same word said again after a split", async () => {
+    // "no" (0.6–0.95) ends before a split at 1 s, and the next "no" starts on it.
+    const twice = transcriptOf(M, spoken('no no', 0.6));
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, twice]]));
+    const b = await planCaptions(
+      currentDoc,
+      { clipId: 'b', preset: 'one-word' },
+      transcripts,
+      counter('b'),
+    );
+    currentDoc = applyOps(currentDoc, b.ops);
+    const a = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter('a'),
+    );
+    const captions = applyOps(currentDoc, a.ops).tracks[1]?.clips ?? [];
+    expect(
+      captions
+        .map((c) => [c.startSec, c.kind === 'text' && c.text, c.kind === 'text' && c.popStartSec])
+        .sort((x, y) => Number(x[0]) - Number(y[0])),
+    ).toEqual([
+      [0.6, 'no', undefined],
+      [1, 'no', undefined],
+    ]);
+  });
+
+  it('carries a pop on over a split between milliseconds', async () => {
+    // At 29/30 s, the caption before ends on 0.966 s and the one after starts on 0.967 s.
+    const at = 29 / 30;
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: at, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: at, sourceOutSec: 2, startSec: at }),
+      },
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'one-word' },
+      lookup(new Map([[M, RECORDING]])),
+      counter(),
+    );
+    const of = applyOps(currentDoc, plan.ops)
+      .tracks[1]?.clips.filter((c) => c.kind === 'text' && c.text === 'of')
+      .map((c) => [c.startSec, c.kind === 'text' && c.popStartSec]);
+    expect(of?.[1]?.[0]).toBe(0.967);
+    expect(of?.[1]?.[1]).toBeCloseTo(0.8 - 0.967, 6);
+  });
+
   it('adds no word to a plain split that the clip before it left out', async () => {
     // A cut left only the end of "part" (0.4–0.75) on x, which then split at 0.7.
     currentDoc = applyOps(emptyComposition(), [
@@ -681,6 +1000,390 @@ describe('caption_speech verb', () => {
     expect(() => EditableVerbSchema.parse({ verb: 'caption_speech', style: 'neon' })).toThrow();
   });
 
+  it('times the word-timed looks to each word, from the caption start', async () => {
+    const vertical = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
+    const captionsOf = async (comp: Composition, style: string) =>
+      (await lowerVerb(comp, { verb: 'caption_speech', clipId: 'a', style }, verbCtx())).flatMap(
+        (op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip] : []),
+      );
+    const highlighted = await captionsOf(vertical, 'word-highlight');
+    expect(highlighted.map((c) => [c.text, c.startSec, c.words])).toEqual([
+      [
+        'first part of',
+        0,
+        [
+          { text: 'first', startSec: 0 },
+          { text: 'part', startSec: 0.4 },
+          { text: 'of', startSec: 0.8 },
+        ],
+      ],
+      ['it', 1.2, [{ text: 'it', startSec: 0 }]],
+    ]);
+    expect(highlighted[0]?.style).toMatchObject({
+      color: 'white',
+      uppercase: true,
+      highlight: { color: '#FFE600' },
+    });
+    expect((await captionsOf(vertical, 'word-box'))[0]?.style.highlight).toEqual({
+      background: '#7C3AED',
+      padding: 10,
+    });
+    // One word at a time, popping in, 40% of the way up, higher than a
+    // caption line. It needs no word timings: each caption is one word.
+    const single = await captionsOf(vertical, 'one-word');
+    expect(single.map((c) => c.text)).toEqual(['first', 'part', 'of', 'it']);
+    expect(single[0]?.style).toMatchObject({
+      anchor: 'bottom-center',
+      pop: true,
+      margin: { x: 160, y: 768 },
+    });
+    expect(single[0]).not.toHaveProperty('words');
+    expect((await captionsOf(cutRecording(), 'one-word'))[0]?.style).toMatchObject({
+      anchor: 'bottom-center',
+      margin: { x: 40, y: 432 },
+    });
+    // A margin asked for moves it, on any canvas.
+    const lowered = await lowerVerb(
+      cutRecording(),
+      { verb: 'caption_speech', clipId: 'a', style: 'one-word', margin: 120 },
+      verbCtx(),
+    );
+    expect(lowered[1]).toMatchObject({ clip: { style: { margin: { y: 120 } } } });
+  });
+
+  it.each(['word-highlight', 'word-box', 'one-word'] as const)(
+    '%s attaches closing punctuation to the spoken word without using its time',
+    async (preset) => {
+      currentDoc = cutRecording();
+      const transcripts = lookup(new Map([[M, transcriptOf(M, spoken('! Well , hello !)'))]]));
+      const plan = await planCaptions(currentDoc, { clipId: 'a', preset }, transcripts, counter());
+      const clips = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+      if (preset === 'one-word') {
+        expect(clips).toMatchObject([
+          { text: 'Well,', startSec: 0.4, durationSec: 0.75 },
+          { text: 'hello!)', startSec: 1.2, durationSec: 0.75 },
+        ]);
+      } else {
+        expect(clips).toMatchObject([
+          {
+            text: 'Well, hello!)',
+            startSec: 0.4,
+            words: [
+              { text: 'Well,', startSec: 0 },
+              { text: 'hello!)', startSec: 0.8 },
+            ],
+          },
+        ]);
+      }
+      const plain = await planCaptions(
+        currentDoc,
+        { clipId: 'a', preset: 'bold-yellow' },
+        transcripts,
+        counter(),
+      );
+      expect(applyOps(currentDoc, plain.ops).tracks[1]?.clips).toMatchObject([
+        { text: '!', startSec: 0 },
+        { text: 'Well, hello', startSec: 0.4 },
+        { text: '!)', startSec: 1.6 },
+      ]);
+    },
+  );
+
+  it('attaches an ellipsis and closing quotes given as tokens of their own', async () => {
+    currentDoc = cutRecording();
+    const transcripts = lookup(new Map([[M, transcriptOf(M, spoken('Wait … really ” ok'))]]));
+    const plan = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word' },
+      transcripts,
+      counter(),
+    );
+    expect(
+      applyOps(currentDoc, plan.ops).tracks[1]?.clips.map((c) => c.kind === 'text' && c.text),
+    ).toEqual(['Wait…', 'really”', 'ok']);
+  });
+
+  it('attaches punctuation across a source split and carries the spoken word’s pop', async () => {
+    currentDoc = applyOps(cutRecording(), [
+      { op: 'splitClip', clipId: 'a', atSec: 1, newClipId: 'a2' },
+    ]);
+    const transcript = transcriptOf(M, [
+      word(0, 'Hello', 0.8, 1.15),
+      word(1, '!', 1.2, 1.5),
+      word(2, 'Again', 1.6, 1.95),
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'one-word' },
+      lookup(new Map([[M, transcript]])),
+      counter(),
+    );
+    expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips).toMatchObject([
+      { text: 'Hello!', startSec: 0.8 },
+      { text: 'Hello!', startSec: 1, popStartSec: -0.2 },
+      { text: 'Again', startSec: 1.6 },
+    ]);
+  });
+
+  it("lights a caption's first word from its start, and no word before the one ahead", async () => {
+    currentDoc = cutRecording();
+    // "late" is said 10 ms before the clip ends, so its caption starts a frame
+    // earlier; "b" and "c" come back from the transcript out of order.
+    const words = [
+      word(0, 'a', 0, 0.3),
+      word(1, 'b', 0.6, 0.8),
+      word(2, 'c', 0.4, 0.9),
+      word(3, 'late', 1.99, 2),
+    ];
+    const plan = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'word-highlight' },
+      lookup(new Map([[M, transcriptOf(M, words)]])),
+      counter(),
+    );
+    const clips = plan.ops.flatMap((op) =>
+      op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip] : [],
+    );
+    expect(clips.map((c) => [c.text, c.startSec < 1.99, c.words])).toEqual([
+      [
+        'a b c',
+        true,
+        [
+          { text: 'a', startSec: 0 },
+          { text: 'b', startSec: 0.6 },
+          { text: 'c', startSec: 0.6 },
+        ],
+      ],
+      ['late', true, [{ text: 'late', startSec: 0 }]],
+    ]);
+  });
+
+  it('fits a popping word at the size it pops to', () => {
+    const vertical = emptyComposition({ width: 1080, height: 1920 });
+    const style = defaultCaptionStyle(vertical, captionLook('one-word', vertical).style);
+    const word = 'UNBELIEVABLY';
+    const popped = fitCaptionStyle(word, style, vertical);
+    const still = fitCaptionStyle(word, { ...style, pop: false }, vertical);
+    expect(still.fontSize).toBeLessThan(style.fontSize);
+    // The still fit is the room over the word's width, rounded down; the
+    // popped one is that over 1.14, rounded down.
+    expect(popped.fontSize).toBeGreaterThanOrEqual(Math.floor(still.fontSize / 1.14));
+    expect(popped.fontSize).toBeLessThanOrEqual(Math.floor((still.fontSize + 1) / 1.14));
+  });
+
+  it('keeps the one-word landscape margin wide enough for an overridden shadow', async () => {
+    const comp = cutRecording();
+    const ops = await lowerVerb(
+      comp,
+      {
+        verb: 'caption_speech',
+        clipId: 'a',
+        style: 'one-word',
+        anchor: 'bottom-left',
+        shadow: { x: -60, y: 0, color: 'black' },
+      },
+      verbCtx(),
+    );
+    expect(ops[1]).toMatchObject({ clip: { style: { margin: { x: 69, y: 432 } } } });
+  });
+
+  it('warns that right-to-left captions are drawn without the word highlight', async () => {
+    currentDoc = cutRecording();
+    const hebrew = lookup(new Map([[M, transcriptOf(M, spoken('שלום עולם'))]]));
+    const highlighted = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      hebrew,
+      counter(),
+    );
+    expect(highlighted.warnings).toContainEqual(
+      expect.stringMatching(
+        /script FFmpeg shapes or orders itself .* drawn without the word highlight/,
+      ),
+    );
+    const plain = await planCaptions(currentDoc, { preset: 'bold-yellow' }, hebrew, counter());
+    expect(plain.warnings.join(' ')).not.toMatch(/shapes or orders/);
+    const latin = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      lookup(new Map([[M, RECORDING]])),
+      counter(),
+    );
+    expect(latin.warnings.join(' ')).not.toMatch(/shapes or orders/);
+  });
+
+  it.each(['\t', '\n'])('warns that %j prevents a word highlight', async (separator) => {
+    currentDoc = cutRecording();
+    const transcript = transcriptOf(M, spoken(`hello${separator}there again`));
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      lookup(new Map([[M, transcript]])),
+      counter(),
+    );
+    expect(plan.warnings).toContainEqual(
+      expect.stringMatching(/tabs or line breaks.*drawn without the word highlight/),
+    );
+  });
+
+  it('warns when one clip has more highlighted words than export highlights', async () => {
+    const long = (words: number) =>
+      applyOps(emptyComposition(), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({
+            id: 'a',
+            mediaId: M,
+            sourceInSec: 0,
+            sourceOutSec: words * 0.4,
+            startSec: 0,
+          }),
+        },
+      ]);
+    const talk = (words: number) =>
+      lookup(new Map([[M, transcriptOf(M, spoken(Array(words).fill('word').join(' ')))]]));
+    const over = MAX_HIGHLIGHTED_WORDS + 1;
+    currentDoc = long(over);
+    const highlighted = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      talk(over),
+      counter(),
+    );
+    expect(highlighted.warnings).toContainEqual(
+      expect.stringMatching(
+        new RegExp(`clip "a" have ${over} highlighted words.*drawn whole.*timeline split`),
+      ),
+    );
+    const plain = await planCaptions(currentDoc, { preset: 'bold-yellow' }, talk(over), counter());
+    expect(plain.warnings.join(' ')).not.toMatch(/drawn whole/);
+    currentDoc = long(MAX_HIGHLIGHTED_WORDS);
+    const fits = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      talk(MAX_HIGHLIGHTED_WORDS),
+      counter(),
+    );
+    expect(fits.warnings.join(' ')).not.toMatch(/drawn whole/);
+    // Counted over every caption track on the clip.
+    const half = Math.ceil(over / 2);
+    currentDoc = long(half);
+    const first = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      talk(half),
+      counter(),
+    );
+    expect(first.warnings.join(' ')).not.toMatch(/drawn whole/);
+    currentDoc = applyOps(currentDoc, first.ops);
+    const second = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight', track: 'captions-2' },
+      talk(half),
+      counter('second'),
+    );
+    expect(second.warnings).toContainEqual(
+      expect.stringMatching(new RegExp(`clip "a" have ${2 * half} highlighted words`)),
+    );
+    // Captions on a box of their own are drawn whole, so their words don't count.
+    const boxed = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight', track: 'captions-2', style: { background: 'black@0.6' } },
+      talk(half),
+      counter('boxed'),
+    );
+    expect(boxed.warnings.join(' ')).not.toMatch(/highlighted words/);
+  });
+
+  it("warns for the picture a J-cut holds over the next clip's captions", async () => {
+    // "a" says MAX - 2 words; its picture holds 1 s into "b", under b's first caption.
+    const own = MAX_HIGHLIGHTED_WORDS - 2;
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'a',
+          mediaId: M,
+          sourceInSec: 0,
+          sourceOutSec: own * 0.4,
+          startSec: 0,
+        }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: {
+          ...mediaClip({
+            id: 'b',
+            mediaId: M,
+            sourceInSec: 160,
+            sourceOutSec: 164,
+            startSec: own * 0.4,
+          }),
+          pictureOffsetSec: 1,
+        },
+      },
+    ]);
+    const talk = lookup(new Map([[M, transcriptOf(M, spoken(Array(500).fill('word').join(' ')))]]));
+    const all = await planCaptions(currentDoc, { preset: 'word-highlight' }, talk, counter());
+    expect(all.warnings).toContainEqual(
+      expect.stringMatching(new RegExp(`clip "a" have ${own + 3} highlighted words`)),
+    );
+    // Captioning "b" alone warns for the picture its captions start under.
+    currentDoc = applyOps(currentDoc, all.ops);
+    const b = await planCaptions(
+      currentDoc,
+      { clipId: 'b', preset: 'word-highlight' },
+      talk,
+      counter('b'),
+    );
+    expect(b.warnings).toContainEqual(expect.stringMatching(/clip "a" have \d+ highlighted words/));
+  });
+
+  it('warns that captions on a box of their own are drawn without the word highlight', async () => {
+    currentDoc = cutRecording();
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const boxed = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight', style: { background: 'black@0.6' } },
+      transcripts,
+      counter(),
+    );
+    expect(boxed.warnings).toContainEqual(
+      expect.stringMatching(/on a box of their own are drawn without the word highlight/),
+    );
+    const plain = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      transcripts,
+      counter(),
+    );
+    expect(plain.warnings.join(' ')).not.toMatch(/box of their own/);
+  });
+
+  it('spreads word-box words by the box padding, so fewer may fit a line', async () => {
+    const vertical = applyOps(cutRecording(), [{ op: 'setCanvas', width: 1080, height: 1920 }]);
+    const lines = async (verb: Record<string, unknown>) =>
+      (
+        await lowerVerb(vertical, { verb: 'caption_speech', clipId: 'a', ...verb }, verbCtx())
+      ).flatMap((op) => (op.op === 'addClip' && op.clip.kind === 'text' ? [op.clip.text] : []));
+    // The same font, outline and side margins, so only the gaps differ: at
+    // some sizes a line that fits word-highlight is too wide for word-box.
+    const outline = { width: 10, color: 'black' };
+    let narrower = 0;
+    for (let fontSize = 60; fontSize <= 140; fontSize++) {
+      const plain = await lines({ style: 'word-highlight', fontSize, outline });
+      const boxed = await lines({ style: 'word-box', fontSize, outline });
+      expect(boxed.length).toBeGreaterThanOrEqual(plain.length);
+      if (boxed.length > plain.length) narrower++;
+    }
+    expect(narrower).toBeGreaterThan(0);
+  });
+
   it('lowers style options onto the caption clips', async () => {
     const ops = await lowerVerb(
       cutRecording(),
@@ -734,7 +1437,7 @@ describe('caption_speech verb', () => {
         ['captions', '--style', ''],
       ]) {
         await expect(runTimeline(args)).rejects.toThrow(
-          '--style must be one of bold-yellow, clean-box, got "".',
+          '--style must be one of bold-yellow, clean-box, word-highlight, word-box, one-word, got "".',
         );
       }
       for (const args of [
@@ -1101,7 +1804,7 @@ describe('captions no single font can draw', () => {
     const words = [word(0, '😀', 1, 1.3), word(1, 'дом', 1, 1.6), word(2, '😀', 1.01, 1.5)];
     expect(
       groupCaptions(words, 5, 7, Number.POSITIVE_INFINITY, fontFor, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: '😀', startSec: 1, endSec: 1.034 },
       { text: 'дом', startSec: 1.034, endSec: 1.068 },
       { text: '😀', startSec: 1.068, endSec: 1.9 },
@@ -1111,7 +1814,7 @@ describe('captions no single font can draw', () => {
     const late = [word(0, '😀', 4.933, 4.96), word(1, 'дом', 4.96, 5)];
     expect(
       groupCaptions(late, 5, 1, Number.POSITIVE_INFINITY, fontFor, captionFrameMs(30)),
-    ).toEqual([
+    ).toMatchObject([
       { text: '😀', startSec: 4.933, endSec: 4.96 },
       { text: 'дом', startSec: 4.96, endSec: 5 },
     ]);
@@ -1119,7 +1822,7 @@ describe('captions no single font can draw', () => {
     // or behind a caption a frame later.
     const frame = captionFrameMs(30);
     const together = [word(0, '😀', 4.99, 5), word(1, 'дом', 4.99, 5)];
-    expect(groupCaptions(together, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toEqual([
+    expect(groupCaptions(together, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
       { text: '😀', startSec: 4.99, endSec: 4.991 },
       { text: 'дом', startSec: 4.991, endSec: 5 },
     ]);
@@ -1128,7 +1831,7 @@ describe('captions no single font can draw', () => {
       [/[a-z]/u, /😀/u, /\p{Script=Cyrillic}/u].filter((re) => re.test(text)).length > 1
         ? null
         : undefined;
-    expect(groupCaptions(chain, 4.09, 7, Number.POSITIVE_INFINITY, scripts, frame)).toEqual([
+    expect(groupCaptions(chain, 4.09, 7, Number.POSITIVE_INFINITY, scripts, frame)).toMatchObject([
       { text: 'hi', startSec: 4, endSec: 4.034 },
       { text: '😀', startSec: 4.034, endSec: 4.035 },
       { text: 'дом', startSec: 4.035, endSec: 4.09 },
@@ -1136,7 +1839,7 @@ describe('captions no single font can draw', () => {
     // Within 2 ms of the clip's end, the words stay together, and export
     // names the caption it has no font for.
     const last = [word(0, '😀', 4.999, 5), word(1, 'дом', 4.999, 5)];
-    expect(groupCaptions(last, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toEqual([
+    expect(groupCaptions(last, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
       { text: '😀 дом', startSec: 4.999, endSec: 5 },
     ]);
   });

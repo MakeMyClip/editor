@@ -6,7 +6,16 @@ import {
   type GlyphWidths,
   glyphWidthsOf,
 } from '../ffmpeg/font.js';
-import { BOX_PADDING_PX, speedFactor, TEXT_EDGE_PX, videoLayers } from './compile.js';
+import {
+  BOX_PADDING_PX,
+  POP_SCALE,
+  picturesPastHighlightBudget,
+  speedFactor,
+  TEXT_EDGE_PX,
+  videoLayers,
+  wordGapPx,
+  wordLayoutTextIssue,
+} from './compile.js';
 import {
   type Anchor,
   type Clip,
@@ -15,8 +24,10 @@ import {
   drawnText,
   type MediaClip,
   makeClipId,
+  type TextClip,
   type TextStyle,
   TextStyleSchema,
+  type TextWord,
 } from './composition.js';
 import { type CompositionOp, textClip, videoTrack } from './ops.js';
 import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './transcript.js';
@@ -60,14 +71,20 @@ export interface CaptionRequest {
 }
 
 /** The caption looks `--style` picks. */
-export const CaptionStyleNameSchema = z.enum(['bold-yellow', 'clean-box']);
+export const CaptionStyleNameSchema = z.enum([
+  'bold-yellow',
+  'clean-box',
+  'word-highlight',
+  'word-box',
+  'one-word',
+]);
 export type CaptionStyleName = z.infer<typeof CaptionStyleNameSchema>;
 
 interface CaptionLook {
   maxWords: number;
   /** The style in pixels of a canvas 1080 px on its short side; `px` scales
    *  a size to the canvas, up to `max`. */
-  style: (px: (size: number, max?: number) => number) => Partial<TextStyle>;
+  style: (px: (size: number, max?: number) => number, comp: Composition) => Partial<TextStyle>;
 }
 
 // The style's limits, which a look scaled up for a big canvas would pass.
@@ -101,6 +118,49 @@ const CAPTION_LOOKS: Record<CaptionStyleName, CaptionLook> = {
       padding: px(18, PADDING_MAX),
     }),
   },
+  'word-highlight': {
+    maxWords: 3,
+    style: (px) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: px(78),
+      color: 'white',
+      background: null,
+      uppercase: true,
+      outline: { width: px(7, OUTLINE_MAX), color: 'black' },
+      shadow: { x: 0, y: px(6, SHADOW_MAX), color: 'black@0.55' },
+      highlight: { color: '#FFE600' },
+    }),
+  },
+  'word-box': {
+    maxWords: 3,
+    style: (px) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: px(74),
+      color: 'white',
+      background: null,
+      uppercase: true,
+      outline: { width: px(4, OUTLINE_MAX), color: 'black@0.85' },
+      highlight: { background: '#7C3AED', padding: px(10, PADDING_MAX) },
+    }),
+  },
+  'one-word': {
+    maxWords: 1,
+    style: (px, comp) => ({
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: px(132),
+      color: 'white',
+      background: null,
+      uppercase: true,
+      outline: { width: px(9, OUTLINE_MAX), color: 'black' },
+      shadow: { x: 0, y: px(8, SHADOW_MAX), color: 'black@0.5' },
+      pop: true,
+      // One big word sits higher than a caption line: 40% of the way up.
+      margin: { x: safeArea(comp).side, y: Math.round(comp.height * 0.4) },
+    }),
+  },
 };
 
 /** A caption look sized to the canvas: its style and words per caption. */
@@ -112,8 +172,10 @@ export function captionLook(
   const look = CAPTION_LOOKS[name];
   return {
     maxWords: look.maxWords,
-    style: look.style((size, max = Number.POSITIVE_INFINITY) =>
-      Math.min(max, Math.max(1, Math.round(size * scale))),
+    style: look.style(
+      (size, max = Number.POSITIVE_INFINITY) =>
+        Math.min(max, Math.max(1, Math.round(size * scale))),
+      comp,
     ),
   };
 }
@@ -147,6 +209,8 @@ export interface CaptionCue {
   text: string;
   startSec: number;
   endSec: number;
+  /** Its words and when each is spoken, in timeline seconds. */
+  words: { text: string; startSec: number }[];
 }
 
 /**
@@ -186,43 +250,130 @@ export async function planCaptions(
   const look = request.preset ? captionLook(request.preset, comp) : undefined;
   const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
   // The margins are made for what is drawn, the options included.
-  const style = defaultCaptionStyle(comp, { ...look?.style, ...request.style });
-  const maxWidth = captionWidthBudget(comp, style);
+  const { margin: presetMargin, ...lookStyle } = look?.style ?? {};
+  const style = defaultCaptionStyle(comp, { ...lookStyle, ...request.style }, presetMargin);
+  // A pop draws the line larger at first, and a highlight box widens the
+  // gaps between words, which the line must fit too.
+  const maxWidth = captionWidthBudget(comp, style) / popGrowth(style);
+  const gapEm = wordGapPx(style) / style.fontSize;
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor = captionFonts(face);
   const drawn = (text: string): string => drawnText(text, style);
-  const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
-    groupCaptions(
-      captionedWords(comp, transcript, clip),
+  // Captions that start with a word said across a plain split, which the clip
+  // before captions too.
+  const carried: TextClip[] = [];
+  // Where the clips captioned now end at a plain split, and the captions that
+  // end on a word said on across one, into the clip after.
+  const splitEnds: number[] = [];
+  const runOn: TextClip[] = [];
+  const timedTranscripts = new Map<Transcript, Transcript>();
+  const added: CompositionOp[] = sources.flatMap(({ clip, transcript: original }) => {
+    const transcript =
+      style.highlight || request.preset === 'one-word'
+        ? (timedTranscripts.get(original) ?? withAttachedPunctuation(original))
+        : original;
+    timedTranscripts.set(original, transcript);
+    const words = captionedWords(comp, transcript, clip);
+    const isFirstCarried =
+      Boolean(plainSplitBefore(comp, clip)) &&
+      (transcript.words[words[0]?.index ?? -1]?.startSec ?? clip.sourceInSec) < clip.sourceInSec;
+    const isSplitAfter = hasPlainSplitAfter(comp, clip);
+    if (isSplitAfter) splitEnds.push(clipEndSec(clip));
+    const isLastRunOn =
+      isSplitAfter &&
+      Boolean(style.pop) &&
+      (transcript.words[words.at(-1)?.index ?? -1]?.endSec ?? clip.sourceOutSec) >
+        clip.sourceOutSec;
+    return groupCaptions(
+      words,
       clipEndSec(clip),
       maxWords,
       maxWidth,
       widthsFor,
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
       drawn,
-    ).map(
-      (cue): CompositionOp => ({
-        op: 'addClip',
-        trackId,
-        clip: textClip({
-          id: mintId(),
-          text: cue.text,
-          startSec: cue.startSec,
-          durationSec: roundMs(cue.endSec - cue.startSec),
-          style: fitCaptionStyle(
-            drawn(cue.text),
-            style,
-            comp,
-            widthsFor(drawn(cue.text)) ?? undefined,
-          ),
-        }),
-      }),
-    ),
+      gapEm,
+    ).map((cue, i, cues): CompositionOp => {
+      const caption = textClip({
+        id: mintId(),
+        text: cue.text,
+        startSec: cue.startSec,
+        durationSec: roundMs(cue.endSec - cue.startSec),
+        // A highlight draws the word being spoken, so it keeps when each is.
+        ...(style.highlight && { words: wordTimes(cue) }),
+        style: fitCaptionStyle(
+          drawn(cue.text),
+          style,
+          comp,
+          widthsFor(drawn(cue.text)) ?? undefined,
+          (cue.words.length - 1) * wordGapPx(style),
+        ),
+      });
+      if (i === 0 && isFirstCarried) carried.push(caption);
+      if (i === cues.length - 1 && isLastRunOn) runOn.push(caption);
+      return { op: 'addClip', trackId, clip: caption };
+    });
+  });
+  // Where the caption before the split popped the same text in, the one after
+  // carries that pop on rather than popping again.
+  const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
+  const captionsNow = [...kept, ...addedClips];
+  for (const caption of carried) {
+    const popped = captionsNow.find(
+      (c): c is TextClip =>
+        c.kind === 'text' &&
+        c !== caption &&
+        Boolean(c.style.pop && caption.style.pop) &&
+        c.text === caption.text &&
+        // A cue's end rounds down to the millisecond and its start to the
+        // nearest one, so the two can sit a millisecond apart at a split.
+        Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
+    );
+    if (popped) {
+      caption.popStartSec = roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec);
+    }
+  }
+
+  // A caption kept at a plain split after a clip captioned now carries on the
+  // pop of the new caption before it that says its word on across the split,
+  // as it would captioned with it, and drops one that caption no longer gives.
+  const repops: { caption: TextClip; popStartSec: number | undefined }[] = [];
+  for (const caption of [...kept].sort((a, b) => a.startSec - b.startSec)) {
+    if (caption.kind !== 'text' || !caption.style.pop) continue;
+    let origin: number | undefined;
+    if (splitEnds.some((end) => Math.abs(end - caption.startSec) < 0.002)) {
+      const popped = runOn.find(
+        (c) => c.text === caption.text && Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
+      );
+      if (popped) origin = popped.startSec + (popped.popStartSec ?? 0);
+    } else {
+      if (caption.popStartSec === undefined) continue;
+      // A word can cross more than one split. A shared old origin identifies
+      // the continuation even when the preceding caption now pops on its own.
+      const oldOrigin = roundMs(caption.startSec + caption.popStartSec);
+      const previous = repops.find(
+        ({ caption: c }) =>
+          c.text === caption.text &&
+          Math.abs(clipEndSec(c) - caption.startSec) < 0.002 &&
+          roundMs(c.startSec + (c.popStartSec ?? 0)) === oldOrigin,
+      );
+      if (!previous) continue;
+      origin = previous.caption.startSec + (previous.popStartSec ?? 0);
+    }
+    const popStartSec = origin === undefined ? undefined : roundMs(origin - caption.startSec);
+    if (popStartSec !== caption.popStartSec) repops.push({ caption, popStartSec });
+  }
+  const repopOps = repops.map(
+    ({ caption, popStartSec }): CompositionOp => ({
+      op: 'setText',
+      clipId: caption.id,
+      popStartSec: popStartSec ?? null,
+    }),
   );
 
+  const { picture } = videoLayers(comp);
   // The caption track sits above the picture, so the picture can't hide it; one
   // left under it (the picture moved up a track since) is lifted to the top.
-  const { picture } = videoLayers(comp);
   const lift = Boolean(
     track && picture && comp.tracks.indexOf(track) < comp.tracks.indexOf(picture),
   );
@@ -238,18 +389,70 @@ export async function planCaptions(
       .filter((c) => !kept.includes(c))
       .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id }));
   }
+  // Pictures under the new captions that export draws them whole over, judged
+  // the way export judges them: on every caption track, where each picture plays.
+  const planned: Composition = {
+    ...comp,
+    tracks: [
+      ...comp.tracks.filter((t) => t.id !== trackId),
+      { ...(track ?? videoTrack({ id: trackId })), clips: [...kept, ...addedClips] },
+    ],
+  };
+  const overBudget = style.highlight
+    ? picturesPastHighlightBudget(planned)
+        .filter(({ clip }) =>
+          addedClips.some((c) => c.startSec < clipEndSec(clip) && clipEndSec(c) > clip.startSec),
+        )
+        .map(({ warning }) => warning)
+    : [];
+  const lines = added.flatMap((op) =>
+    op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
+  );
+  const layoutIssues = new Set(style.highlight ? lines.map(wordLayoutTextIssue) : []);
   return {
-    ops: added.length > 0 || removed > 0 || lift ? [...trackOps, ...added] : [],
+    ops:
+      added.length > 0 || removed > 0 || lift || repopOps.length > 0
+        ? [...trackOps, ...repopOps, ...added]
+        : [],
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
-    warnings: fontFamilyNotes(
-      face,
-      added.flatMap((op) =>
-        op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
-      ),
-    ),
+    warnings: [
+      ...fontFamilyNotes(face, lines),
+      ...(layoutIssues.has('script')
+        ? [
+            "Captions in a script FFmpeg shapes or orders itself (such as Arabic, Hebrew, Devanagari or Thai) are drawn without the word highlight, since their words can't be placed one at a time; pick a style without one (bold-yellow, clean-box or one-word) for these.",
+          ]
+        : []),
+      ...(layoutIssues.has('spacing')
+        ? [
+            "Captions with tabs or line breaks are drawn without the word highlight, since it places words along one line and can't use tab stops.",
+          ]
+        : []),
+      ...overBudget,
+      ...(style.highlight && style.background
+        ? [
+            'Captions on a box of their own are drawn without the word highlight, since FFmpeg sizes the box to the whole line and a word could fall outside it; drop the box (--background none, or background: null over MCP) to keep the highlight.',
+          ]
+        : []),
+    ],
   };
+}
+
+/** When each of a caption's words is said, from the caption's start. The
+ *  first is lit from the start, which can be a frame before or after it is
+ *  said, and none starts before the one ahead of it. */
+function wordTimes(cue: CaptionCue): TextWord[] {
+  let last = 0;
+  return cue.words.map((w, i) => {
+    last = i === 0 ? 0 : Math.max(last, roundMs(w.startSec - cue.startSec));
+    return { text: w.text, startSec: last };
+  });
+}
+
+/** How much larger than its size a style draws text at first. */
+function popGrowth(style: Pick<TextStyle, 'pop'>): number {
+  return style.pop ? 1 + POP_SCALE : 1;
 }
 
 /**
@@ -259,8 +462,18 @@ export async function planCaptions(
  * mid-word; a split adds no word the clip before didn't show.
  */
 function captionedWords(comp: Composition, transcript: Transcript, clip: MediaClip): ClipWord[] {
+  const before = plainSplitBefore(comp, clip);
+  const listed = clipWords(transcript, clip);
+  if (!before) return listed;
+  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
+  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
+}
+
+/** The clip just before on a clip's track when it plays the source right up
+ *  to this one, so the two meet at a plain split. */
+function plainSplitBefore(comp: Composition, clip: MediaClip): MediaClip | undefined {
   const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
-  const before = (track?.clips ?? []).find(
+  return (track?.clips ?? []).find(
     (c): c is MediaClip =>
       c.kind === 'media' &&
       c.id !== clip.id &&
@@ -268,10 +481,20 @@ function captionedWords(comp: Composition, transcript: Transcript, clip: MediaCl
       Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
       Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
   );
-  const listed = clipWords(transcript, clip);
-  if (!before) return listed;
-  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
-  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
+}
+
+/** Whether the clip just after on a clip's track plays on where this one stops
+ *  in the source, so the two meet at a plain split. */
+function hasPlainSplitAfter(comp: Composition, clip: MediaClip): boolean {
+  const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+  return (track?.clips ?? []).some(
+    (c) =>
+      c.kind === 'media' &&
+      c.id !== clip.id &&
+      c.mediaId === clip.mediaId &&
+      Math.abs(c.startSec - clipEndSec(clip)) < 1e-4 &&
+      Math.abs(c.sourceInSec - clip.sourceOutSec) < 1e-4,
+  );
 }
 
 /** Where the next clip on a clip's track starts (Infinity when it's the last). */
@@ -337,7 +560,11 @@ export function safeArea(comp: Composition): { side: number; bottom: number } {
 
 /** Captions sized to the canvas: white on a dark box unless `look` says
  *  otherwise, near the bottom, and on a portrait canvas inside its safe area. */
-export function defaultCaptionStyle(comp: Composition, look: Partial<TextStyle> = {}): TextStyle {
+export function defaultCaptionStyle(
+  comp: Composition,
+  look: Partial<TextStyle> = {},
+  presetMargin?: TextStyle['margin'],
+): TextStyle {
   const style: TextStyle = {
     fontSize: Math.round(Math.min(comp.width, comp.height) / 20),
     color: 'white',
@@ -349,17 +576,24 @@ export function defaultCaptionStyle(comp: Composition, look: Partial<TextStyle> 
   if (comp.height <= comp.width) {
     // Text keeps 40 px from the edges, which holds the usual box; a box,
     // outline or shadow reaching further moves it in to stay on the canvas.
-    if (look.margin || (reach.x <= TEXT_EDGE_PX && reach.y <= TEXT_EDGE_PX)) return style;
+    if (look.margin || (!presetMargin && reach.x <= TEXT_EDGE_PX && reach.y <= TEXT_EDGE_PX))
+      return style;
     return {
       ...style,
-      margin: { x: Math.max(TEXT_EDGE_PX, reach.x), y: Math.max(TEXT_EDGE_PX, reach.y) },
+      margin: {
+        x: Math.max(presetMargin?.x ?? TEXT_EDGE_PX, reach.x),
+        y: Math.max(presetMargin?.y ?? TEXT_EDGE_PX, reach.y),
+      },
     };
   }
   // A box, outline or shadow reaches past the text, so the text keeps that
   // much further in for all of it to stay inside the safe area too. A margin
   // asked for sets the distance from the bottom (or top) edge only.
   const { side, bottom } = safeArea(comp);
-  return { ...style, margin: { x: side + reach.x, y: look.margin?.y ?? bottom + reach.y } };
+  return {
+    ...style,
+    margin: { x: side + reach.x, y: look.margin?.y ?? presetMargin?.y ?? bottom + reach.y },
+  };
 }
 
 /** How far caption text keeps from the side edges: inside the safe area with
@@ -372,7 +606,10 @@ export function captionSideMargin(comp: Composition): number {
  *  the edge it is anchored to: its box, or its outline and shadow, whichever
  *  reaches further. */
 function captionReach(style: TextStyle): { x: number; y: number } {
-  const box = style.background ? (style.padding ?? BOX_PADDING_PX) : 0;
+  const box = Math.max(
+    style.background ? (style.padding ?? BOX_PADDING_PX) : 0,
+    style.highlight?.background ? (style.highlight.padding ?? BOX_PADDING_PX) : 0,
+  );
   const outline = style.outline?.width ?? 0;
   const down = style.shadow?.y ?? 0;
   // The y margin is kept from the bottom edge or the top one, so only a
@@ -409,9 +646,11 @@ export function fitCaptionStyle(
   style: TextStyle,
   comp: Composition,
   widths?: GlyphWidths,
+  gapsPx = 0,
 ): TextStyle {
-  const width = textWidthEm(text, widths);
-  const room = captionRoomPx(comp, style);
+  // Fitted at the size a pop draws it at first.
+  const width = textWidthEm(text, widths) * popGrowth(style);
+  const room = Math.max(1, captionRoomPx(comp, style) - gapsPx);
   if (width * style.fontSize <= room) return style;
   return { ...style, fontSize: Math.max(1, Math.floor(room / width)) };
 }
@@ -424,7 +663,8 @@ export function fitCaptionStyle(
  * the widths of the font a line is drawn with (null when no font has all of
  * its glyphs); it is asked for each candidate line, since export picks the
  * font per caption by its text. `drawn` turns a line into the text drawn
- * (capitals, say), which is what gets measured.
+ * (capitals, say), which is what gets measured, and `gapEm` how much wider
+ * than a space each gap between its words is drawn.
  *
  * A break leaves the captions on both sides of it at least `frameMs` (by
  * default, a millisecond; `captionFrameMs` gives a frame): a caption whose word
@@ -446,6 +686,7 @@ export function groupCaptions(
   widthsFor: CaptionFont = () => undefined,
   frameMs = 1,
   drawn: (text: string) => string = (text) => text,
+  gapEm = 0,
 ): CaptionCue[] {
   const groups: { words: ClipWord[]; startSec: number }[] = [];
   let current: ClipWord[] = [];
@@ -479,7 +720,7 @@ export function groupCaptions(
         (current.length >= maxWords ||
           word.startSec - prev.endSec > PAUSE_SEC ||
           endsSentence(prev.text) ||
-          tooWide(drawn(longer), maxWidthEm, fontOf))) ||
+          tooWide(drawn(longer), maxWidthEm - current.length * gapEm, fontOf))) ||
       (fontOf(drawn(longer)) === null &&
         fontOf(drawn(line)) !== null &&
         shownMs(currentStart, start) >= 1 &&
@@ -507,6 +748,7 @@ export function groupCaptions(
       startSec: roundMs(start),
       // Down, so a clip that ends between milliseconds still holds its caption.
       endSec: floorMs(end),
+      words: group.words.map((w) => ({ text: w.text, startSec: w.startSec })),
     });
   });
   return cues;
@@ -535,6 +777,24 @@ function shownMs(startSec: number, endSec: number): number {
 const NO_SPACE_SCRIPT =
   /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/u;
 const CLOSING_PUNCTUATION = /^[,.!?;:%)\]}。，、！？：；）」』]/u;
+// Marks that only ever close, so a token of them alone belongs to the word
+// before it; a straight quote or a guillemet can open as well.
+const CLOSING_MARKS = /^[,.!?;:%。，、！？：；…”’\p{Pe}]+$/u;
+
+function withAttachedPunctuation(transcript: Transcript): Transcript {
+  const words: Transcript['words'] = [];
+  // Attach marks before clipping so a cut between a word and its punctuation
+  // doesn't leave the punctuation on its own or remove it from the word.
+  for (const word of transcript.words) {
+    if (CLOSING_MARKS.test(word.text)) {
+      const previous = words.at(-1);
+      if (previous) previous.text += word.text;
+    } else {
+      words.push({ ...word });
+    }
+  }
+  return { ...transcript, words };
+}
 
 /** Join words with spaces, except between Chinese/Japanese characters (written
  *  without them) and before closing punctuation. */

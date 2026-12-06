@@ -13,6 +13,7 @@ import {
   checkExportable,
   clipFraming,
   compileTimeline,
+  picturesPastHighlightBudget,
 } from './timeline/compile.js';
 import {
   AnchorSchema,
@@ -102,7 +103,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline transcribe [<clipId>] [--sentences] [--from S] [--to S] [--model <model.bin>] [--language <code>]
   clip timeline cut-words <clipId> <fromIndex> <toIndex> [--transcript <id>]
   clip timeline remove-retakes <clipId> [--dry-run] [--transcript <id>]
-  clip timeline captions [<clipId>] [--style bold-yellow|clean-box] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase] [--dry-run]
+  clip timeline captions [<clipId>] [--style bold-yellow|clean-box|word-highlight|word-box|one-word] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase] [--dry-run]
   clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]
   clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
   clip timeline presets [<name>]
@@ -1136,12 +1137,14 @@ export async function runTimeline(args: string[]): Promise<void> {
       const finalOutput = output ? resolveInput(output) : newOutputPath('timeline-export', 'mp4');
       const plan = compileTimeline(comp, { media, dir: getWorkspace(), output: finalOutput });
       const result = await runPlan(plan);
+      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       out({
         exported: result.output,
         steps: result.steps,
         durationSec: plan.durationSec,
         durationMs: result.durationMs,
         ...(result.loudness ? { loudness: result.loudness } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       });
       return;
     }

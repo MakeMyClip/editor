@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import {
   buildLoudnormApplyArgs,
@@ -8,7 +8,12 @@ import {
 } from '../ffmpeg/args/loudnorm.js';
 import { filterGraphFileOption, requireDrawtext, runFfmpeg } from '../ffmpeg/run.js';
 import { getWorkspace } from '../workspace.js';
-import { compileTimeline, type FfmpegPlan, type MediaInfo } from './compile.js';
+import {
+  compileTimeline,
+  type FfmpegPlan,
+  type MediaInfo,
+  picturesPastHighlightBudget,
+} from './compile.js';
 import type { Composition } from './composition.js';
 import { readComposition } from './document-store.js';
 import { buildMediaMap } from './media-registry.js';
@@ -59,6 +64,27 @@ export function spillLongGraph(
 }
 
 /**
+ * Write a side file under a fresh short name beside it, then move it over
+ * `path`, so a link already at `path` is replaced rather than followed, and a
+ * name that fits the file system's limit still fits while it's written.
+ */
+export async function writeSideFile(path: string, content: string): Promise<void> {
+  const fresh = join(dirname(path), `.side-${randomBytes(6).toString('hex')}.tmp`);
+  const file = await open(fresh, 'wx');
+  try {
+    try {
+      await file.writeFile(content, 'utf-8');
+    } finally {
+      await file.close();
+    }
+    await rename(fresh, path);
+  } catch (err) {
+    await unlink(fresh).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
  * Execute a compiled plan: write each step's text side-files, run the FFmpeg
  * steps in order, then clean up every intermediate segment and text file —
  * keeping only the final output. Cleanup runs even on failure so a botched
@@ -72,7 +98,7 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   try {
     for (const step of plan.steps) {
       for (const textFile of step.textFiles) {
-        await writeFile(textFile.path, textFile.content, 'utf-8');
+        await writeSideFile(textFile.path, textFile.content);
         cleanup.push(textFile.path);
       }
       // Register the intermediate BEFORE running so a step that fails after the
@@ -87,7 +113,7 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
         );
         const spilled = spillLongGraph(step.args, graphPath, await filterGraphFileOption());
         if (spilled.graph !== null) {
-          await writeFile(graphPath, spilled.graph, 'utf-8');
+          await writeSideFile(graphPath, spilled.graph);
           cleanup.push(graphPath);
           args = spilled.args;
         }
@@ -165,6 +191,9 @@ export type TimelineExport =
       durationSec: number;
       durationMs: number;
       loudness?: LoudnessResult;
+      /** Why part of it renders differently than the document asks, such as
+       *  captions drawn without their word highlight. */
+      warnings?: string[];
     }
   | { timeline: string; error: string };
 
@@ -194,6 +223,7 @@ export async function exportTimelines(
         tag: `${run}-${timeline}`,
       });
       const result = await runPlan(plan);
+      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       results.push({
         timeline,
         rev: comp.rev,
@@ -201,6 +231,7 @@ export async function exportTimelines(
         durationSec: plan.durationSec,
         durationMs: result.durationMs,
         ...(result.loudness ? { loudness: result.loudness } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       });
     } catch (err) {
       results.push({ timeline, error: err instanceof Error ? err.message : String(err) });

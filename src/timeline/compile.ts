@@ -1,7 +1,15 @@
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { buildPreviewFrameArgs } from '../ffmpeg/args/preview.js';
 import { quoteFilterArg } from '../ffmpeg/escape.js';
-import { type FontChoice, fontFileFor, MissingFontError } from '../ffmpeg/font.js';
+import {
+  type FontChoice,
+  fontFileFor,
+  fontLineMetricsOf,
+  glyphWidthsOf,
+  isInvisible,
+  MissingFontError,
+} from '../ffmpeg/font.js';
 import { invalidColorMessage, isColor } from './color.js';
 import {
   type Clip,
@@ -15,6 +23,7 @@ import {
   type MediaClip,
   type Motion,
   type TextClip,
+  type TextStyle,
   type Track,
   type Transition,
   zoomAt,
@@ -523,6 +532,18 @@ function atempoChain(factor: number): string {
 const SEG_PREFIX = 'tl-seg';
 const FOLD_PREFIX = 'tl-fold';
 const TEXT_PREFIX = 'tl-text';
+/** Text files of single words, named apart from the line files, so no clip
+ *  id can match one. */
+const WORD_PREFIX = 'tl-word';
+
+/** A file-name key for a text clip drawn over a picture clip: hex, so no id
+ *  leads out of the folder, and as short for a long id as for a short one. */
+function clipPairKey(pictureId: string, textId: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify([pictureId, textId]))
+    .digest('hex')
+    .slice(0, 16);
+}
 
 /** A disambiguating infix for intermediate filenames — `<tag>-` when a tag is
  *  set (a preview's collision-free paths), empty otherwise (export's stable ones). */
@@ -555,27 +576,63 @@ function clipChains(
   const { video: fx, audio } = effectFilters(clip, outDur, fps, fadeSuppress);
   const textFiles: StepSideFile[] = [];
 
-  if (clip.kind === 'text') {
-    const textfile = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
-    textFiles.push({ path: textfile, content: drawnText(clip.text, clip.style) });
-    fx.unshift(drawtextFilter(textfile, clip, fontFor(ctx, clip, false)));
-  }
-
   // Overlay times are timeline seconds; the segment runs in output time, which
   // a speed effect scales.
   const ratio = clipDuration(clip) > 0 ? outDur / clipDuration(clip) : 1;
   const end = clipEndSec(clip);
-  for (const overlay of overlays) {
+  const segment = { startSec: clip.startSec, ratio };
+
+  const wordFiles = (n: number, id: string): string =>
+    resolve(
+      ctx.dir,
+      `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${clipPairKey(clip.id, id)}`,
+    );
+
+  const measured = new Map<TextClip, { file: string | undefined; words: WordLayout | null }>();
+  const isWordByWord =
+    highlightedWordsOver(clip, overlays, (text) => {
+      const file = fontFor(ctx, text, true);
+      const words = wordLayout(text, file);
+      measured.set(text, { file, words });
+      return words?.pieces.length ?? 0;
+    }) <= MAX_HIGHLIGHTED_WORDS;
+
+  if (clip.kind === 'text') {
+    const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
+    // Words drawn one at a time are placed by the font's measurements, so
+    // they need its file even in Latin.
+    const isTimed = Boolean(clip.style.highlight && clip.words?.length);
+    const layout = measured.get(clip);
+    const drawn = textDrawing(
+      clip,
+      layout ? layout.file : fontFor(ctx, clip, isTimed),
+      { line, words: wordFiles(0, clip.id) },
+      segment,
+      isWordByWord ? layout?.words : null,
+    );
+    textFiles.push(...drawn.files);
+    fx.unshift(...drawn.filters);
+  }
+
+  for (const [n, overlay] of overlays.entries()) {
     const from = Math.max(overlay.startSec, clip.startSec);
     const to = Math.min(clipEndSec(overlay), end);
     if (to - from <= ABUT_EPSILON) continue;
-    const textfile = resolve(
+    const line = resolve(
       ctx.dir,
       `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}-${overlay.id}.txt`,
     );
-    textFiles.push({ path: textfile, content: drawnText(overlay.text, overlay.style) });
-    const window = `gte(t,${seconds((from - clip.startSec) * ratio)})*lt(t,${seconds((to - clip.startSec) * ratio)})`;
-    fx.push(drawtextFilter(textfile, overlay, fontFor(ctx, overlay, true), window));
+    const layout = measured.get(overlay);
+    const drawn = textDrawing(
+      overlay,
+      layout ? layout.file : fontFor(ctx, overlay, true),
+      { line, words: wordFiles(n + 1, overlay.id) },
+      segment,
+      isWordByWord ? layout?.words : null,
+      { from, to },
+    );
+    textFiles.push(...drawn.files);
+    fx.push(...drawn.filters);
   }
 
   // Geometry first: frame onto the canvas, square pixels, lock fps. (No-op-ish
@@ -907,7 +964,11 @@ function floorUs(sec: number): number {
 
 /** The font file for a text clip, with a missing font reported against the clip.
  *  Text over the picture always gets a file: see `ffmpeg/font.ts`. */
-function fontFor(ctx: CompileContext, clip: TextClip, always: boolean): string | undefined {
+function fontFor(
+  ctx: Pick<CompileContext, 'fontFor'>,
+  clip: TextClip,
+  always: boolean,
+): string | undefined {
   const face: FontChoice = { family: clip.style.fontFamily, weight: clip.style.fontWeight };
   const text = drawnText(clip.text, clip.style);
   try {
@@ -919,47 +980,337 @@ function fontFor(ctx: CompileContext, clip: TextClip, always: boolean): string |
   }
 }
 
-/** drawtext for a text clip; `enable` limits it to a window of the segment.
- *  `expansion=none`: spoken text like "50%" must not read as a % sequence. */
+/** How a pop grows text as it appears: by this much, settling over `POP_SEC`. */
+export const POP_SCALE = 0.14;
+const POP_SEC = 0.1;
+
+/**
+ * The drawtext filters, and the text files they read, for a text clip over a
+ * segment that starts at `segment.startSec` on the timeline and plays
+ * `segment.ratio` times as long; `window` is the part of the clip inside it,
+ * when the clip isn't the segment itself. Supplying a word layout draws each
+ * word separately; otherwise the line is drawn whole.
+ * `paths` are the line's text file and the start of its words' file names.
+ */
+function textDrawing(
+  clip: TextClip,
+  fontFile: string | undefined,
+  paths: { line: string; words: string },
+  segment: { startSec: number; ratio: number },
+  words: WordLayout | null | undefined,
+  window?: { from: number; to: number },
+): { filters: string[]; files: StepSideFile[] } {
+  const at = (sec: number): string => seconds((sec - segment.startSec) * segment.ratio);
+  const during = (from: number, to: number): string => `gte(t,${at(from)})*lt(t,${at(to)})`;
+  if (!words) {
+    // The pop starts where the clip's pop began (its start, or before it on a
+    // caption split from one), so a clip over a cut doesn't pop again.
+    const pop = clip.style.pop
+      ? {
+          atSec: at(clip.startSec + (clip.popStartSec ?? 0)),
+          sec: String(POP_SEC * segment.ratio),
+        }
+      : undefined;
+    const path = paths.line;
+    return {
+      filters: [
+        drawtextFilter(path, clip, fontFile, {
+          enable: window && during(window.from, window.to),
+          pop,
+        }),
+      ],
+      files: [{ path, content: drawnText(clip.text, clip.style) }],
+    };
+  }
+  const from = window?.from ?? clip.startSec;
+  const to = window?.to ?? clipEndSec(clip);
+  const filters: string[] = [];
+  const unspoken: string[] = [];
+  const files: StepSideFile[] = [];
+  words.pieces.forEach((piece, i) => {
+    const path = `${paths.words}-${i}.txt`;
+    files.push({ path, content: piece.text });
+    const next = words.pieces[i + 1];
+    const start = Math.max(from, clip.startSec + piece.startSec);
+    const end = Math.min(to, next ? clip.startSec + next.startSec : clipEndSec(clip));
+    const isSpoken = end - start > ABUT_EPSILON;
+    if (isSpoken) {
+      filters.push(
+        drawtextFilter(path, clip, fontFile, {
+          enable: during(start, end),
+          place: { x: piece.x, y: words.y, look: 'highlight' },
+        }),
+      );
+    }
+    unspoken.push(
+      drawtextFilter(path, clip, fontFile, {
+        enable: isSpoken ? `${during(from, to)}*not(${during(start, end)})` : during(from, to),
+        place: { x: piece.x, y: words.y, look: 'word' },
+      }),
+    );
+  });
+  // The words not being spoken go on top, so a highlight box wider than the
+  // space beside its word never covers their letters.
+  return { filters: [...filters, ...unspoken], files };
+}
+
+/** Whether a text clip's words, style and script let it be drawn a word at a
+ *  time, before its font has a say. */
+function isLaidOutByWord(clip: TextClip): boolean {
+  const { style, words } = clip;
+  const { highlight } = style;
+  // FFmpeg sizes a line's box from the line as it shapes it, which can kern
+  // it narrower than the words placed by their advances, leaving a word
+  // outside the box.
+  return (
+    Boolean(words?.length && (highlight?.color || highlight?.background) && !style.background) &&
+    wordLayoutTextIssue(drawnText(clip.text, style)) === undefined
+  );
+}
+
+export function wordLayoutTextIssue(text: string): 'script' | 'spacing' | undefined {
+  if (!isDrawnByAdvances(text)) return 'script';
+  // The layout has one baseline and places words by advances, so it can't
+  // follow a line break or a tab stop.
+  if (/[\t\n\r\v\f\u2028\u2029]/u.test(text)) return 'spacing';
+}
+
+/** Where each of a text clip's words sits in its drawn line, or null when the
+ *  words don't spell the line with only spaces between them, since a part of
+ *  the line would then go undrawn. */
+function spelledWords(clip: TextClip): { text: string; at: number; startSec: number }[] | null {
+  const line = drawnText(clip.text, clip.style);
+  const found: { text: string; at: number; startSec: number }[] = [];
+  let cursor = 0;
+  for (const word of clip.words ?? []) {
+    const text = drawnText(word.text, clip.style);
+    if (text.trim() === '') return null;
+    const at = line.indexOf(text, cursor);
+    if (at < 0 || line.slice(cursor, at).trim() !== '') return null;
+    found.push({ text, at, startSec: word.startSec });
+    cursor = at + text.length;
+  }
+  return line.slice(cursor).trim() === '' ? found : null;
+}
+
+/**
+ * Where each word of a clip with word timings and a highlight is drawn: its
+ * text as drawn, its drawtext x (from the line's left edge, set by the
+ * anchor), and the line's drawtext y, which puts every word on one baseline.
+ * Null when the line can't be laid out a word at a time: no font file, or
+ * one whose metrics can't be read or lack a glyph of the text, words that
+ * don't spell the text, or a box of the line's own.
+ */
+function wordLayout(clip: TextClip, fontFile: string | undefined): WordLayout | null {
+  const { style } = clip;
+  if (!fontFile) return null;
+  const line = drawnText(clip.text, style);
+  // A variation selector can change the preceding glyph's advance in shaping.
+  if (/\p{Variation_Selector}/u.test(line)) return null;
+  const formatCharacter = /\p{Cf}/u;
+  const widths = glyphWidthsOf(fontFile);
+  const metrics = fontLineMetricsOf(fontFile);
+  if (!widths || !metrics) return null;
+  const em = (text: string): number | null => {
+    let sum = 0;
+    for (const ch of text) {
+      const cp = ch.codePointAt(0) ?? 0;
+      const width = widths(cp);
+      // FFmpeg can give a missing space an advance when it shapes the line.
+      if (width === undefined && (!isInvisible(cp) || /\p{White_Space}/u.test(ch))) return null;
+      // A mapped format character can still lose its advance in shaping.
+      if (width && formatCharacter.test(ch)) return null;
+      sum += width ?? 0;
+    }
+    return sum;
+  };
+  const found = spelledWords(clip);
+  if (!found) return null;
+  const gap = wordGapPx(style);
+  const lineEm = em(line);
+  if (lineEm === null) return null;
+  const width = lineEm * style.fontSize + (found.length - 1) * gap;
+  // FFmpeg 6 can draw a missing format character's glyph box over the next word.
+  const shown = (text: string): string =>
+    [...text]
+      .filter((ch) => !formatCharacter.test(ch) || widths(ch.codePointAt(0) ?? 0) !== undefined)
+      .join('');
+  const pieces: { text: string; x: string; startSec: number }[] = [];
+  let before = 0;
+  let previousAt = 0;
+  for (const [i, word] of found.entries()) {
+    const advance = em(line.slice(previousAt, word.at));
+    const text = shown(word.text);
+    if (advance === null || text === '') return null;
+    before += advance;
+    previousAt = word.at;
+    pieces.push({ text, startSec: word.startSec, x: px(before * style.fontSize + i * gap) });
+  }
+  const margin = style.margin ?? { x: TEXT_EDGE_PX, y: TEXT_EDGE_PX };
+  const lineX = style.anchor.endsWith('left')
+    ? `${margin.x}`
+    : style.anchor.endsWith('right')
+      ? `w-${margin.x}-${px(width)}`
+      : `(w-${px(width)})/2`;
+  // One baseline for the line, from the font's ascender and descender lines,
+  // so words of different heights line up; drawtext places a word by its top,
+  // `ascent` above its baseline.
+  const above = px(metrics.ascent * style.fontSize);
+  const below = px(metrics.descent * style.fontSize);
+  const baseline = style.anchor.startsWith('top')
+    ? `${margin.y}+${above}`
+    : style.anchor.startsWith('bottom')
+      ? `h-${margin.y}-${below}`
+      : `(h+${above}-${below})/2`;
+  const y = `${baseline}-ascent`;
+  return { pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })), y };
+}
+
+interface WordLayout {
+  pieces: { text: string; x: string; startSec: number }[];
+  y: string;
+}
+
+/** Whether FFmpeg draws text letter after letter at their advances, so its
+ *  words can be placed one at a time: Latin, Greek, Cyrillic, Armenian,
+ *  Georgian, Chinese, Japanese and Korean, with no combining mark or bidi
+ *  control. Arabic, Hebrew, Devanagari, Thai and the like it shapes or orders
+ *  itself, and export draws them without a word highlight. */
+export function isDrawnByAdvances(text: string): boolean {
+  return (
+    /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Georgian}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\p{Script=Common}\p{Variation_Selector}]*$/u.test(
+      text,
+    ) && !/\p{Bidi_Control}/u.test(text)
+  );
+}
+
+/** A pixel length for a filter expression, to a hundredth. */
+function px(value: number): string {
+  return String(Math.round(value * 100) / 100);
+}
+
+/**
+ * drawtext for a text clip. `enable` limits it to a window of the segment;
+ * `pop` grows it as it appears, from `atSec` (segment time) over `sec`.
+ * `place` draws a piece of a line laid out a word at a time, at its x and y:
+ * a `word` in the style's look, a spoken word in the `highlight`'s, or the
+ * line's `box` alone. `expansion=none`: spoken text like "50%" must not read
+ * as a % sequence.
+ */
 function drawtextFilter(
   textfile: string,
   clip: TextClip,
   fontFile: string | undefined,
-  enable?: string,
+  opts: {
+    enable?: string;
+    pop?: { atSec: string; sec: string };
+    place?: { x: string; y: string; look: 'word' | 'highlight' };
+  } = {},
 ): string {
   const { style } = clip;
-  const pos = anchorPosition(style.anchor, style.margin);
-  const opts = [`textfile=${quoteFilterArg(textfile)}`];
-  if (fontFile) opts.push(`fontfile=${quoteFilterArg(fontFile)}`);
-  opts.push(
+  const { enable, pop, place } = opts;
+  const pos = place ?? anchorPosition(style.anchor, style.margin);
+  const highlight = place?.look === 'highlight' ? style.highlight : undefined;
+  const size = pop
+    ? // Clamped both ways, so a caption not yet on screen isn't sized huge.
+      `${style.fontSize}*(1+${POP_SCALE}*clip(1-(t-(${pop.atSec}))/${pop.sec},0,1))`
+    : `${style.fontSize}`;
+  const color = highlight?.color ?? style.color;
+  const filterOpts = [`textfile=${quoteFilterArg(textfile)}`];
+  if (fontFile) filterOpts.push(`fontfile=${quoteFilterArg(fontFile)}`);
+  filterOpts.push(
     'expansion=none',
-    `fontsize=${style.fontSize}`,
-    `fontcolor=${quoteFilterArg(style.color)}`,
+    `fontsize=${quoteFilterArg(size)}`,
+    `fontcolor=${quoteFilterArg(color)}`,
     `x=${quoteFilterArg(pos.x)}`,
     `y=${quoteFilterArg(pos.y)}`,
   );
-  if (style.outline) {
-    opts.push(
+  const box =
+    place?.look === 'word'
+      ? undefined
+      : place?.look === 'highlight'
+        ? highlight?.background && {
+            color: highlight.background,
+            padding: highlight.padding ?? BOX_PADDING_PX,
+          }
+        : style.background && { color: style.background, padding: style.padding ?? BOX_PADDING_PX };
+  if (style.outline && !highlight?.background) {
+    filterOpts.push(
       `borderw=${style.outline.width}`,
       `bordercolor=${quoteFilterArg(style.outline.color)}`,
     );
   }
   if (style.shadow) {
-    opts.push(
+    filterOpts.push(
       `shadowx=${style.shadow.x}`,
       `shadowy=${style.shadow.y}`,
       `shadowcolor=${quoteFilterArg(style.shadow.color)}`,
     );
   }
-  if (style.background) {
-    opts.push(
-      'box=1',
-      `boxcolor=${quoteFilterArg(style.background)}`,
-      `boxborderw=${style.padding ?? BOX_PADDING_PX}`,
-    );
+  if (box) {
+    filterOpts.push('box=1', `boxcolor=${quoteFilterArg(box.color)}`, `boxborderw=${box.padding}`);
   }
-  if (enable) opts.push(`enable=${quoteFilterArg(enable)}`);
-  return `drawtext=${opts.join(':')}`;
+  if (enable) filterOpts.push(`enable=${quoteFilterArg(enable)}`);
+  return `drawtext=${filterOpts.join(':')}`;
+}
+
+/** The most words the captions over one clip (one exported segment) are
+ *  highlighted for, a word at a time; FFmpeg slows with every filter in a
+ *  segment, and past this the captions are drawn whole. */
+export const MAX_HIGHLIGHTED_WORDS = 300;
+
+/**
+ * How many words the text over a picture clip would highlight a word at a
+ * time: a text clip's own, and those of the text clips drawn over it. Each
+ * adds two filters, which FFmpeg runs on every frame of the clip.
+ */
+function highlightedWordsOver(
+  clip: Clip,
+  overlays: readonly TextClip[],
+  count: (text: TextClip) => number,
+): number {
+  const end = clipEndSec(clip);
+  const over = overlays.filter(
+    (o) => Math.min(clipEndSec(o), end) - Math.max(o.startSec, clip.startSec) > ABUT_EPSILON,
+  );
+  return [...(clip.kind === 'text' ? [clip] : []), ...over].reduce(
+    (sum, text) => sum + (isLaidOutByWord(text) ? count(text) : 0),
+    0,
+  );
+}
+
+/**
+ * The picture clips whose captions export draws whole, since more words over
+ * them would be highlighted a word at a time than `MAX_HIGHLIGHTED_WORDS`:
+ * each with the window its picture plays in, that word count and a warning
+ * that says so.
+ */
+export function picturesPastHighlightBudget(
+  comp: Composition,
+  ctx: Pick<CompileContext, 'fontFor'> = {},
+): { clip: Clip; words: number; warning: string }[] {
+  const { picture, overlays } = videoLayers(comp);
+  if (!picture) return [];
+  const text = overlays.flatMap((t) => t.clips).filter((c): c is TextClip => c.kind === 'text');
+  const sorted = [...picture.clips].sort((a, b) => a.startSec - b.startSec);
+  const counts = new Map<TextClip, number>();
+  return pictureClips(sorted).flatMap((clip) => {
+    const words = highlightedWordsOver(clip, text, (caption) => {
+      const cached = counts.get(caption);
+      if (cached !== undefined) return cached;
+      let count = 0;
+      try {
+        count = wordLayout(caption, fontFor(ctx, caption, true))?.pieces.length ?? 0;
+      } catch (err) {
+        // Export reports missing glyphs against the clip itself.
+        if (!(err instanceof CompileError)) throw err;
+      }
+      counts.set(caption, count);
+      return count;
+    });
+    const warning = `Captions over clip "${clip.id}" have ${words} highlighted words, more than the ${MAX_HIGHLIGHTED_WORDS} export highlights over one clip, since every highlighted word slows it down; they're drawn whole, without the highlight. Split the clip (timeline split) into parts of up to ${MAX_HIGHLIGHTED_WORDS} words to keep it.`;
+    return words > MAX_HIGHLIGHTED_WORDS ? [{ clip, words, warning }] : [];
+  });
 }
 
 /** Inset of anchored text from the frame edges when its style sets none. */
@@ -967,6 +1318,15 @@ export const TEXT_EDGE_PX = 40;
 
 /** How far a text box reaches past its text when its style sets no padding. */
 export const BOX_PADDING_PX = 12;
+
+/** How much wider than a space the gap between highlighted words is: the
+ *  highlight box's padding, so the box clears the words beside it. None on a
+ *  line with a box of its own, which is drawn whole. */
+export function wordGapPx(style: TextStyle): number {
+  return style.highlight?.background && !style.background
+    ? (style.highlight.padding ?? BOX_PADDING_PX)
+    : 0;
+}
 
 /** drawtext x/y for an anchor, kept `margin` pixels in from the edges it is
  *  anchored to. */

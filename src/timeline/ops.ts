@@ -24,6 +24,8 @@ import {
   type TextStyle,
   TextStylePatchSchema,
   TextStyleSchema,
+  type TextWord,
+  TextWordsSchema,
   type Track,
   TrackSchema,
   type Transform,
@@ -69,6 +71,12 @@ export type CompositionOp =
       op: 'setText';
       clipId: string;
       text?: string;
+      /** The words' timings, or null to drop them; a text change without them
+       *  drops them too, since they spell the old text. */
+      words?: TextWord[] | null;
+      /** When its pop-in started (see `TextClip.popStartSec`). Null or a text
+       *  change without a new origin drops the previous origin. */
+      popStartSec?: number | null;
       style?: z.input<typeof TextStylePatchSchema>;
       /** Replace the whole style instead of merging (how undo restores it). */
       replaceStyle?: boolean;
@@ -148,6 +156,8 @@ export const CompositionOpSchema = z.discriminatedUnion('op', [
     op: z.literal('setText'),
     clipId: z.string(),
     text: z.string().min(1).optional(),
+    words: TextWordsSchema.nullable().optional(),
+    popStartSec: z.number().max(0).nullable().optional(),
     style: TextStylePatchSchema.optional(),
     replaceStyle: z.boolean().optional(),
   }),
@@ -327,7 +337,17 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
       if (clip.kind !== 'text') {
         throw new CompositionOpError(`setText only applies to text clips, not "${clip.kind}".`);
       }
+      const isTextChanged = op.text !== undefined && op.text !== clip.text;
+      if (op.words !== undefined) {
+        if (op.words === null) delete clip.words;
+        else clip.words = op.words;
+      } else if (isTextChanged) {
+        delete clip.words;
+      }
       if (op.text !== undefined) clip.text = op.text;
+      if (op.popStartSec === null) delete clip.popStartSec;
+      else if (op.popStartSec !== undefined) clip.popStartSec = op.popStartSec;
+      else if (isTextChanged) delete clip.popStartSec;
       if (op.style) {
         // Skip keys present but undefined, as setTransform does: the op log's
         // JSON drops them, so a redo after a reload wouldn't apply them either.
@@ -338,7 +358,7 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
         const style: Record<string, unknown> = op.replaceStyle ? set : { ...clip.style, ...set };
         // A font, outline or shadow set to null goes back to the default, which
         // the stored style leaves out.
-        for (const key of ['fontFamily', 'fontWeight', 'outline', 'shadow']) {
+        for (const key of ['fontFamily', 'fontWeight', 'outline', 'shadow', 'highlight']) {
           if (style[key] === null) delete style[key];
         }
         clip.style = TextStyleSchema.parse(style);
@@ -549,6 +569,12 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
           op: 'setText',
           clipId: op.clipId,
           ...(op.text !== undefined ? { text: clip.text } : {}),
+          ...(op.text !== undefined || op.words !== undefined
+            ? { words: clip.words ? structuredClone(clip.words) : null }
+            : {}),
+          ...(op.popStartSec !== undefined || (op.text !== undefined && op.text !== clip.text)
+            ? { popStartSec: clip.popStartSec ?? null }
+            : {}),
           ...(op.style ? { style: structuredClone(clip.style), replaceStyle: true } : {}),
         },
       ];
@@ -743,6 +769,15 @@ function splitClipInDraft(
   } else if (clip.kind !== 'media' && second.kind !== 'media') {
     clip.durationSec = offset;
     second.durationSec = duration - offset;
+    // The second half shows the same words, timed from its own start.
+    if (second.kind === 'text' && second.words) {
+      // Unrounded, so a word changes on the same frame as before the split.
+      second.words = second.words.map((w) => ({ ...w, startSec: w.startSec - offset }));
+    }
+    // A pop-in under way carries on into the second half, or stays over.
+    if (second.kind === 'text' && second.style.pop) {
+      second.popStartSec = (second.popStartSec ?? 0) - offset;
+    }
   }
 
   // A transition that fired after the original clip now belongs after the new
@@ -884,11 +919,15 @@ export function textClip(params: {
   style?: Partial<TextStyle>;
   transform?: Partial<Transform>;
   effects?: Effect[];
+  words?: TextWord[];
+  popStartSec?: number;
 }): TextClip {
   return TextClipSchema.parse({
     kind: 'text',
     id: params.id ?? makeClipId(),
     text: params.text,
+    ...(params.words && { words: params.words }),
+    ...(params.popStartSec !== undefined && { popStartSec: params.popStartSec }),
     durationSec: params.durationSec,
     startSec: params.startSec,
     style: params.style,

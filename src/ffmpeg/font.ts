@@ -598,7 +598,7 @@ export function parseFamilyName(table: Buffer): string | null {
 
 /** Spaces, format characters and variation selectors (the U+FE0F in ♥️) draw
  *  nothing of their own, so no font needs them. */
-function isInvisible(cp: number): boolean {
+export function isInvisible(cp: number): boolean {
   return /[\p{White_Space}\p{Cf}\p{Variation_Selector}]/u.test(String.fromCodePoint(cp));
 }
 
@@ -792,6 +792,27 @@ function readGlyphWidths(path: string): GlyphWidths | null {
       return em;
     };
   });
+}
+
+/** How far above and below the baseline a font's ascender and descender
+ *  lines sit, in em, from its `hhea` table; null when the file can't be read. */
+export function fontLineMetricsOf(path: string): { ascent: number; descent: number } | null {
+  try {
+    return withFontFile(path, (font) => {
+      const head = font.table('head');
+      const hhea = font.table('hhea');
+      if (!head || !hhea) return null;
+      const unitsPerEm = font.read(head, 18, 2).readUInt16BE(0);
+      if (unitsPerEm === 0) return null;
+      const lines = font.read(hhea, 4, 4);
+      return {
+        ascent: lines.readInt16BE(0) / unitsPerEm,
+        descent: -lines.readInt16BE(2) / unitsPerEm,
+      };
+    });
+  } catch {
+    return null;
+  }
 }
 
 /** A Unicode subtable of a `cmap` table as a lookup (formats 12 and 4). */

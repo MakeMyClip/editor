@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { ColorSchema } from './color.js';
 import { MediaIdSchema } from './schema.js';
 
 /**
@@ -167,6 +168,19 @@ export const TextStyleSchema = z.object({
   padding: z.number().int().nonnegative().max(200).optional(),
   /** Draw the text in capitals; the clip keeps its text as written. */
   uppercase: z.boolean().optional(),
+  /** How the word being spoken is drawn, on a clip with word timings: in
+   *  `color`, and/or on a `background` box reaching `padding` pixels past it
+   *  (12 when absent), drawn instead of its outline. */
+  highlight: z
+    .object({
+      color: ColorSchema.optional(),
+      background: ColorSchema.optional(),
+      padding: z.number().int().nonnegative().max(200).optional(),
+    })
+    .optional(),
+  /** Draw the text 14% larger as it appears, settling to its size over 0.1 s.
+   *  A line drawn a word at a time, for a highlight, doesn't pop. */
+  pop: z.boolean().optional(),
 });
 export type TextStyle = z.infer<typeof TextStyleSchema>;
 
@@ -195,6 +209,9 @@ export const TextStylePatchSchema = z.object({
   shadow: TextStyleSchema.shape.shadow.unwrap().nullable().optional(),
   padding: TextStyleSchema.shape.padding,
   uppercase: TextStyleSchema.shape.uppercase,
+  /** A highlight, or null for none. */
+  highlight: TextStyleSchema.shape.highlight.unwrap().nullable().optional(),
+  pop: TextStyleSchema.shape.pop,
 });
 
 // Fields shared by every clip kind. Spread into each discriminated member.
@@ -226,12 +243,34 @@ export const MediaClipSchema = z.object({
 });
 export type MediaClip = z.infer<typeof MediaClipSchema>;
 
+/** A word of a text clip and when it is spoken, in seconds from the clip's
+ *  start (before it, for a word spoken before a split). */
+export const TextWordSchema = z.object({ text: z.string().min(1), startSec: z.number() });
+export type TextWord = z.infer<typeof TextWordSchema>;
+
+/** A text clip's words in order; each starts no earlier than the one before. */
+export const TextWordsSchema = z
+  .array(TextWordSchema)
+  .refine(
+    (words) => words.every((w, i) => i === 0 || w.startSec >= (words[i - 1]?.startSec ?? 0)),
+    {
+      message: "A text clip's word start times must not decrease.",
+    },
+  );
+
 /** A generated text layer (title, caption, lower-third). */
 export const TextClipSchema = z.object({
   kind: z.literal('text'),
   ...clipCommon,
   text: z.string().min(1),
   durationSec: z.number().positive(),
+  /** The text's words in order, timed to the speech, for a style's
+   *  `highlight`. A change of text drops them. */
+  words: TextWordsSchema.optional(),
+  /** When a `pop` style's pop-in started, in seconds from the clip's start: 0
+   *  when it pops in as it appears, less on a caption that carries on from
+   *  one split before it, so the pop carries on rather than starting again. */
+  popStartSec: z.number().max(0).optional(),
   // `.default(fn)` (not `.default({})`): the default value must be the schema's
   // OUTPUT type, so materialize it by parsing an empty object through the field
   // defaults rather than handing Zod a bare `{}`.
