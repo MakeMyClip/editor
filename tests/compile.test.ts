@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { type FontChoice, MissingFontError } from '../src/ffmpeg/font.js';
 import {
@@ -978,6 +978,26 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(asked).toEqual([true, false]);
     });
 
+    it('changes the highlight on the same frame after a split of its caption', () => {
+      const caption = timed(
+        { highlight: { color: 'yellow' } },
+        [
+          { text: 'one', startSec: 0 },
+          { text: 'big', startSec: 0.2 },
+        ],
+        { text: 'one big', startSec: 0 },
+      );
+      const split = applyOps(captioned([caption]), [
+        { op: 'splitClip', clipId: 'c1', atSec: 0.0625, newClipId: 'c1b' },
+      ]);
+      const enables = drawtexts(compileTimeline(split, ctx({ fontFor })).steps[0]?.args).map(
+        (f) => f.enable,
+      );
+      // "big" is lit from 0.2 s in both halves' filters, not a rounded 0.201.
+      expect(enables).toContain('gte(t,0.2)*lt(t,1)');
+      expect(enables.join(' ')).not.toContain('0.201');
+    });
+
     it('gives a variation selector the font has no glyph for no room', () => {
       const filters = drawtexts(
         drawn(
@@ -1029,7 +1049,8 @@ describe('compileTimeline — text over the picture (captions)', () => {
       const words = wordFiles(doc);
       expect(words).toHaveLength(3);
       for (const [i, path] of words.entries()) {
-        expect(path).toMatch(new RegExp(`^/ws/tl-word-0-1-[0-9a-f]{16}-${i}\\.txt$`));
+        expect(dirname(path)).toBe(resolve('/ws'));
+        expect(basename(path)).toMatch(new RegExp(`^tl-word-0-1-[0-9a-f]{16}-${i}\\.txt$`));
       }
       // Another timeline rendered at once, with another picture under the
       // same caption, writes files of its own.
@@ -1052,7 +1073,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
         const paths = named(id);
         expect(paths, id).toHaveLength(3);
         for (const path of paths) {
-          expect(dirname(path), id).toBe('/ws');
+          expect(dirname(path), id).toBe(resolve('/ws'));
           expect(basename(path).length, id).toBeLessThan(40);
           expect(seen.has(path), id).toBe(false);
           seen.add(path);

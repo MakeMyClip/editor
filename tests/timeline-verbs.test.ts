@@ -170,6 +170,12 @@ describe('lowerVerb', () => {
     expect(warnings).toEqual([]);
     await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', text: 'hello there' }, warned);
     expect(warnings).toEqual([expect.stringMatching(/drops its word timings.*timeline captions/)]);
+    // A box of its own draws the line whole, without the highlight.
+    warnings.length = 0;
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', background: null }, warned);
+    expect(warnings).toEqual([]);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', background: 'black@0.6' }, warned);
+    expect(warnings).toEqual([expect.stringMatching(/box of its own.*without the word highlight/)]);
   });
 
   it('text verbs take an outline, a shadow and capitals, with colors checked', async () => {

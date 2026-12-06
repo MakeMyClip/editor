@@ -669,6 +669,15 @@ export async function lowerVerb(
         ctx.warn?.(
           `Text clip "${clipId}" drops its word timings with the new text, so its highlight no longer follows the speech. Run timeline captions again to time it.`,
         );
+      } else if (
+        edited?.kind === 'text' &&
+        edited.words &&
+        edited.style.highlight &&
+        fields.background
+      ) {
+        ctx.warn?.(
+          `Text clip "${clipId}" on a box of its own is drawn whole, without the word highlight, since FFmpeg sizes the box to the whole line and a word could fall outside it; take the box off (background: null) to keep the highlight.`,
+        );
       }
       return [
         {

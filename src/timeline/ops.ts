@@ -760,14 +760,12 @@ function splitClipInDraft(
     second.durationSec = duration - offset;
     // The second half shows the same words, timed from its own start.
     if (second.kind === 'text' && second.words) {
-      second.words = second.words.map((w) => ({
-        ...w,
-        startSec: Math.round((w.startSec - offset) * 1000) / 1000,
-      }));
+      // Unrounded, so a word changes on the same frame as before the split.
+      second.words = second.words.map((w) => ({ ...w, startSec: w.startSec - offset }));
     }
     // A pop-in under way carries on into the second half, or stays over.
     if (second.kind === 'text' && second.style.pop) {
-      second.popStartSec = Math.round(((second.popStartSec ?? 0) - offset) * 1000) / 1000;
+      second.popStartSec = (second.popStartSec ?? 0) - offset;
     }
   }
 

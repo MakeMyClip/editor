@@ -257,7 +257,7 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
         ],
       },
     ]);
-    const op: CompositionOp = { op: 'splitClip', clipId: 't1', atSec: 1.2, newClipId: 't1b' };
+    const op: CompositionOp = { op: 'splitClip', clipId: 't1', atSec: 1.25, newClipId: 't1b' };
     expectRoundtrip(doc, op);
     const halves = applyOp(doc, op)
       .tracks.flatMap((t) => t.clips)
@@ -269,9 +269,9 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
         { text: 'three', startSec: 2.5 },
       ],
       [
-        { text: 'one', startSec: -1.2 },
-        { text: 'two', startSec: -0.2 },
-        { text: 'three', startSec: 1.3 },
+        { text: 'one', startSec: -1.25 },
+        { text: 'two', startSec: -0.25 },
+        { text: 'three', startSec: 1.25 },
       ],
     ]);
   });
