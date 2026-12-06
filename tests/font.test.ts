@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   fontFileFor,
   fontPicker,
+  glyphVerticalBoundsOf,
   glyphWidthsOf,
   MissingFontError,
   parseCmap,
@@ -161,6 +162,30 @@ function metricsTables(): [string, Buffer][] {
     ['head', headTable(1000)],
     ['hhea', hheaTable(3)],
     ['hmtx', hmtxTable([400, 600, 800])],
+  ];
+}
+
+function outlineTables(locationFormat: 0 | 1): [string, Buffer][] {
+  const head = headTable(1000);
+  head.writeInt16BE(locationFormat, 50);
+  const maxp = Buffer.alloc(6);
+  maxp.writeUInt16BE(4, 4);
+  const glyf = Buffer.alloc(20);
+  glyf.writeInt16BE(-240, 4);
+  glyf.writeInt16BE(720, 8);
+  glyf.writeInt16BE(-1, 10);
+  glyf.writeInt16BE(1110, 18);
+  const loca = Buffer.alloc(5 * (locationFormat === 0 ? 2 : 4));
+  for (const [gid, offset] of [0, 0, 10, 20, 20].entries()) {
+    if (locationFormat === 0) loca.writeUInt16BE(offset / 2, gid * 2);
+    else loca.writeUInt32BE(offset, gid * 4);
+  }
+  return [
+    ['cmap', cmapTable(format12([[0x41, 0x43]]))],
+    ['head', head],
+    ['maxp', maxp],
+    ['loca', loca],
+    ['glyf', glyf],
   ];
 }
 
@@ -486,6 +511,29 @@ describe('fontPicker', () => {
       ),
     );
     expect(fontPicker({ candidates: [damaged, emoji] })('😀 A')).toBe(emoji);
+  });
+});
+
+describe('glyphVerticalBoundsOf', () => {
+  it.each([0, 1] as const)('reads ink bounds using loca format %i', async (locationFormat) => {
+    const path = join(dir, `outlines-${locationFormat}.ttc`);
+    await writeFile(
+      path,
+      ttc((base) => sfntTables(outlineTables(locationFormat), base)),
+    );
+    const bounds = glyphVerticalBoundsOf(path);
+    expect(bounds?.(0x41)).toEqual({ ascent: 0.72, descent: 0.24 });
+    expect(bounds?.(0x42)).toEqual({ ascent: 1.11, descent: 0 });
+    expect(bounds?.(0x43)).toEqual({ ascent: 0, descent: 0 });
+    expect(bounds?.(0x44)).toBeUndefined();
+    expect(glyphVerticalBoundsOf(path)).toBe(bounds);
+  });
+
+  it('falls back when outlines are absent or truncated', async () => {
+    const path = join(dir, 'truncated-outlines.ttf');
+    await writeFile(path, sfntTables(outlineTables(0)).subarray(0, -1));
+    expect(glyphVerticalBoundsOf(path)).toBeNull();
+    expect(glyphVerticalBoundsOf(paths.metrics as string)).toBeNull();
   });
 });
 

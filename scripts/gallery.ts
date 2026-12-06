@@ -133,6 +133,7 @@ interface GalleryPlan {
 export type GallerySection =
   | 'Zoom presets'
   | 'Author cards'
+  | 'Hook titles'
   | 'Split edits'
   | 'Caption styles'
   | 'Starter recipes';
@@ -445,6 +446,58 @@ const endCardEntry: GalleryEntry = {
   },
 };
 
+/** The host's opening line, as a user would give it for the hook. */
+const HOOK = { fromSec: 0, toSec: 2.6, text: 'Stop editing your videos by hand' };
+
+function hookEntry(preset: 'hook-title' | 'hook-card'): GalleryEntry {
+  return {
+    name: preset,
+    section: 'Hook titles',
+    commands: [
+      'clip timeline captions --style bold-yellow',
+      `clip timeline preset ${preset} ${HOOK.fromSec} ${HOOK.toSec} --text ${shellArg(HOOK.text)}`,
+      `clip timeline preset name-tag ${NAME_TAG.fromSec} ${NAME_TAG.toSec} --name ${shellArg(AUTHOR.name)} --role ${shellArg(AUTHOR.role)}`,
+    ],
+    note: 'The first frame shows the hook by itself. The second shows it with the captions and a name tag over the same seconds.',
+    shoot: async (scene) => {
+      const doc = hostTimeline();
+      const captions = await planCaptions(
+        doc,
+        { preset: 'bold-yellow' },
+        (clipId, transcriptId) => scene.transcript(doc, clipId, transcriptId),
+        scene.mintId,
+      );
+      const captioned = applyOps(doc, captions.ops);
+      const hook = await planPreset(
+        captioned,
+        { preset, fromSec: HOOK.fromSec, toSec: HOOK.toSec, text: HOOK.text },
+        undefined,
+        scene.mintId,
+      );
+      const hooked = applyOps(captioned, hook.ops);
+      const tag = await planPreset(
+        hooked,
+        { preset: 'name-tag', ...NAME_TAG, name: AUTHOR.name, role: AUTHOR.role },
+        undefined,
+        scene.mintId,
+      );
+      const word = spokenWord('editing');
+      const atSec = mid(word.startSec, word.endSec);
+      return {
+        rows: [
+          {
+            frames: [
+              { doc: applyOps(doc, hook.ops), atSec, label: preset.replace('-', ' ') },
+              { doc: applyOps(hooked, tag.ops), atSec, label: 'with captions, tag' },
+            ],
+          },
+        ],
+        warnings: [...hook.warnings, ...tag.warnings, ...captions.warnings],
+      };
+    },
+  };
+}
+
 const GUEST_CLIP_ID = 'guest';
 const HOST_OUT_SEC = 6.5;
 const GUEST_IN_SEC = 2;
@@ -624,6 +677,8 @@ export const GALLERY: readonly GalleryEntry[] = [
   zoomEntry('pull-back', 3.1, 6.2),
   nameTagEntry,
   endCardEntry,
+  hookEntry('hook-title'),
+  hookEntry('hook-card'),
   splitEditEntry,
   captionsEntry('bold-yellow'),
   captionsEntry('clean-box'),
@@ -737,6 +792,7 @@ async function tile(
 const SECTIONS: readonly GallerySection[] = [
   'Zoom presets',
   'Author cards',
+  'Hook titles',
   'Split edits',
   'Caption styles',
   'Starter recipes',

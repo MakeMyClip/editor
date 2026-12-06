@@ -409,7 +409,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .number()
       .positive()
       .describe(
-        'Timeline second it ends at. For a zoom preset the range must lie on one source: one clip, or the pieces a silence or word cut left of it; a name-tag lies over the picture.',
+        'Timeline second it ends at. For a zoom preset the range must lie on one source: one clip, or the pieces a silence or word cut left of it; a name-tag or a hook lies over the picture.',
       ),
     scale: z
       .number()
@@ -441,8 +441,16 @@ const EDITABLE_VERB_SCHEMAS = [
       .min(1)
       .optional()
       .describe('end-card: the third line, a short call to action such as "Follow for part 2".'),
+    text: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe(
+        "hook-title and hook-card: the hook's words, from the user; never make them up. It wraps into up to 3 balanced lines; a line break (\\n) sets where a line ends. Required for them.",
+      ),
     fontFamily: FontFamilyField.optional().describe(
-      `name-tag and end-card: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
+      `name-tag, end-card and the hooks: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
     ),
   }),
   z.strictObject({
