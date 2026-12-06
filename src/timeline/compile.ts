@@ -1043,6 +1043,23 @@ function textDrawing(
   return { filters: [...filters, ...unspoken], files };
 }
 
+/** Whether a text clip's words, style and script let it be drawn a word at a
+ *  time, before its font has a say. */
+function isLaidOutByWord(clip: TextClip): boolean {
+  const { style, words } = clip;
+  const line = drawnText(clip.text, style);
+  // FFmpeg sizes a line's box from the line as it shapes it, which can kern
+  // it narrower than the words placed by their advances, leaving a word
+  // outside the box. A line FFmpeg shapes or orders itself can't be placed a
+  // word at a time by its advances. A line break would put words on a second
+  // line, which one baseline can't hold.
+  return (
+    Boolean(words?.length && style.highlight && !style.background) &&
+    isDrawnByAdvances(line) &&
+    !/[\n\r\v\f\u2028\u2029]/u.test(line)
+  );
+}
+
 /**
  * Where each word of a clip with word timings and a highlight is drawn: its
  * text as drawn, its drawtext x (from the line's left edge, set by the
@@ -1056,10 +1073,7 @@ function wordLayout(
   fontFile: string | undefined,
 ): { pieces: { text: string; x: string; startSec: number }[]; y: string } | null {
   const { style, words } = clip;
-  // FFmpeg sizes a line's box from the line as it shapes it, which can kern
-  // it narrower than the words placed here by their advances, leaving a word
-  // outside the box.
-  if (!words?.length || !style.highlight || style.background || !fontFile) return null;
+  if (!words?.length || !fontFile || !isLaidOutByWord(clip)) return null;
   const widths = glyphWidthsOf(fontFile);
   const metrics = fontLineMetricsOf(fontFile);
   if (!widths || !metrics) return null;
@@ -1075,10 +1089,6 @@ function wordLayout(
     return sum;
   };
   const line = drawnText(clip.text, style);
-  // A line FFmpeg shapes or orders itself can't be placed a word at a time by
-  // its advances. A line break would put words on a second line, which one
-  // baseline can't hold.
-  if (!isDrawnByAdvances(line) || /[\n\r\v\f\u2028\u2029]/u.test(line)) return null;
   const found: { text: string; at: number; startSec: number }[] = [];
   let cursor = 0;
   for (const word of words) {
@@ -1223,15 +1233,31 @@ export const MAX_HIGHLIGHTED_WORDS = 300;
  * time: a text clip's own, and those of the text clips drawn over it. Each
  * adds two filters, which FFmpeg runs on every frame of the clip.
  */
-export function highlightedWordsOver(clip: Clip, overlays: readonly TextClip[]): number {
+function highlightedWordsOver(clip: Clip, overlays: readonly TextClip[]): number {
   const end = clipEndSec(clip);
   const over = overlays.filter(
     (o) => Math.min(clipEndSec(o), end) - Math.max(o.startSec, clip.startSec) > ABUT_EPSILON,
   );
   return [...(clip.kind === 'text' ? [clip] : []), ...over].reduce(
-    (sum, text) => sum + (text.style.highlight ? (text.words?.length ?? 0) : 0),
+    (sum, text) => sum + (isLaidOutByWord(text) ? (text.words?.length ?? 0) : 0),
     0,
   );
+}
+
+/**
+ * The picture clips whose captions export draws whole, since more words over
+ * them would be highlighted a word at a time than `MAX_HIGHLIGHTED_WORDS`:
+ * each with the window its picture plays in and that word count.
+ */
+export function picturesPastHighlightBudget(comp: Composition): { clip: Clip; words: number }[] {
+  const { picture, overlays } = videoLayers(comp);
+  if (!picture) return [];
+  const text = overlays.flatMap((t) => t.clips).filter((c): c is TextClip => c.kind === 'text');
+  const sorted = [...picture.clips].sort((a, b) => a.startSec - b.startSec);
+  return pictureClips(sorted).flatMap((clip) => {
+    const words = highlightedWordsOver(clip, text);
+    return words > MAX_HIGHLIGHTED_WORDS ? [{ clip, words }] : [];
+  });
 }
 
 /** Inset of anchored text from the frame edges when its style sets none. */

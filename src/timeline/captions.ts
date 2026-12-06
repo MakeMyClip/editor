@@ -8,10 +8,10 @@ import {
 } from '../ffmpeg/font.js';
 import {
   BOX_PADDING_PX,
-  highlightedWordsOver,
   isDrawnByAdvances,
   MAX_HIGHLIGHTED_WORDS,
   POP_SCALE,
+  picturesPastHighlightBudget,
   speedFactor,
   TEXT_EDGE_PX,
   videoLayers,
@@ -30,7 +30,7 @@ import {
   TextStyleSchema,
   type TextWord,
 } from './composition.js';
-import { type CompositionOp, textClip, videoTrack } from './ops.js';
+import { applyOps, type CompositionOp, textClip, videoTrack } from './ops.js';
 import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './transcript.js';
 
 /**
@@ -333,22 +333,20 @@ export async function planCaptions(
       .filter((c) => !kept.includes(c))
       .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id }));
   }
-  // Clips with more highlighted words over them, on every caption track, than
-  // export highlights.
-  const textOver = [
-    ...comp.tracks.filter((t) => t.kind === 'video' && t.id !== trackId).flatMap((t) => t.clips),
-    ...kept,
-    ...added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : [])),
-  ].filter((c): c is TextClip => c.kind === 'text');
-  const overBudget = sources.flatMap(({ clip }) => {
-    const words = highlightedWordsOver(clip, textOver);
-    return words > MAX_HIGHLIGHTED_WORDS ? [{ clipId: clip.id, words }] : [];
-  });
+  const ops = added.length > 0 || removed > 0 || lift ? [...trackOps, ...added] : [];
+  // Pictures under the new captions that export draws them whole over, judged
+  // the way export judges them: on every caption track, where each picture plays.
+  const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
+  const overBudget = picturesPastHighlightBudget(applyOps(comp, ops))
+    .filter(({ clip }) =>
+      addedClips.some((c) => c.startSec < clipEndSec(clip) && clipEndSec(c) > clip.startSec),
+    )
+    .map(({ clip, words }) => ({ clipId: clip.id, words }));
   const lines = added.flatMap((op) =>
     op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
   );
   return {
-    ops: added.length > 0 || removed > 0 || lift ? [...trackOps, ...added] : [],
+    ops,
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,

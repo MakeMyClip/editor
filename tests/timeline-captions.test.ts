@@ -593,7 +593,7 @@ describe('planCaptions', () => {
       unpopped,
       { clipId: 'b', preset: 'one-word' },
       transcripts,
-      counter(),
+      counter('again'),
     );
     const firstAfter = after.ops.find((op) => op.op === 'addClip');
     expect(firstAfter?.op === 'addClip' && firstAfter.clip).toMatchObject({ text: 'of' });
@@ -957,11 +957,66 @@ describe('caption_speech verb', () => {
       currentDoc,
       { preset: 'word-highlight', track: 'captions-2' },
       talk(half),
-      counter(),
+      counter('second'),
     );
     expect(second.warnings).toContainEqual(
       expect.stringMatching(new RegExp(`clip "a" have ${2 * half} highlighted words`)),
     );
+    // Captions on a box of their own are drawn whole, so their words don't count.
+    const boxed = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight', track: 'captions-2', style: { background: 'black@0.6' } },
+      talk(half),
+      counter('boxed'),
+    );
+    expect(boxed.warnings.join(' ')).not.toMatch(/highlighted words/);
+  });
+
+  it("warns for the picture a J-cut holds over the next clip's captions", async () => {
+    // "a" says MAX - 2 words; its picture holds 1 s into "b", under b's first caption.
+    const own = MAX_HIGHLIGHTED_WORDS - 2;
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'a',
+          mediaId: M,
+          sourceInSec: 0,
+          sourceOutSec: own * 0.4,
+          startSec: 0,
+        }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: {
+          ...mediaClip({
+            id: 'b',
+            mediaId: M,
+            sourceInSec: 160,
+            sourceOutSec: 164,
+            startSec: own * 0.4,
+          }),
+          pictureOffsetSec: 1,
+        },
+      },
+    ]);
+    const talk = lookup(new Map([[M, transcriptOf(M, spoken(Array(500).fill('word').join(' ')))]]));
+    const all = await planCaptions(currentDoc, { preset: 'word-highlight' }, talk, counter());
+    expect(all.warnings).toContainEqual(
+      expect.stringMatching(new RegExp(`clip "a" have ${own + 3} highlighted words`)),
+    );
+    // Captioning "b" alone warns for the picture its captions start under.
+    currentDoc = applyOps(currentDoc, all.ops);
+    const b = await planCaptions(
+      currentDoc,
+      { clipId: 'b', preset: 'word-highlight' },
+      talk,
+      counter('b'),
+    );
+    expect(b.warnings).toContainEqual(expect.stringMatching(/clip "a" have \d+ highlighted words/));
   });
 
   it('warns that captions on a box of their own are drawn without the word highlight', async () => {

@@ -1001,6 +1001,27 @@ describe('compileTimeline — text over the picture (captions)', () => {
         ctx({ fontFor }),
       );
       expect(drawtexts(two.steps[0]?.args)).toHaveLength(2);
+      // A caption on a box of its own is drawn whole, so its words don't count.
+      const first = { ...many(half), id: 'c1', startSec: 0.5, durationSec: 0.5 };
+      const boxed = many(half);
+      const byWord = drawtexts(
+        compileTimeline(captioned([first]), ctx({ fontFor })).steps[0]?.args,
+      );
+      expect(byWord.length).toBeGreaterThan(half);
+      const withBox = compileTimeline(
+        captioned([
+          first,
+          {
+            ...boxed,
+            id: 'c2',
+            startSec: 1.5,
+            durationSec: 0.5,
+            style: { ...boxed.style, background: 'black' },
+          },
+        ]),
+        ctx({ fontFor }),
+      );
+      expect(drawtexts(withBox.steps[0]?.args)).toHaveLength(byWord.length + 1);
     });
 
     it('changes the highlight on the same frame after a split of its caption', () => {
