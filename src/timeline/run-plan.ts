@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import {
   buildLoudnormApplyArgs,
@@ -70,8 +70,13 @@ export function spillLongGraph(
  */
 export async function writeSideFile(path: string, content: string): Promise<void> {
   const fresh = join(dirname(path), `.side-${randomBytes(6).toString('hex')}.tmp`);
-  await writeFile(fresh, content, { encoding: 'utf-8', flag: 'wx' });
+  const file = await open(fresh, 'wx');
   try {
+    try {
+      await file.writeFile(content, 'utf-8');
+    } finally {
+      await file.close();
+    }
     await rename(fresh, path);
   } catch (err) {
     await unlink(fresh).catch(() => undefined);
