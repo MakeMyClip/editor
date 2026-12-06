@@ -1,11 +1,18 @@
 import { z } from 'zod';
-import { clipFraming, type Framing, videoLayers } from './compile.js';
+import {
+  assertMotionFills,
+  CompileError,
+  clipFraming,
+  type Framing,
+  videoLayers,
+} from './compile.js';
 import {
   type Clip,
   type Composition,
   type Fit,
   FitSchema,
   findClip,
+  type Motion,
   type Transform,
 } from './composition.js';
 import { type CompositionOp, CompositionOpError } from './ops.js';
@@ -89,6 +96,17 @@ export function planReframe(comp: Composition, request: ReframeRequest): Reframe
   assertUnit('x', request.x);
   assertUnit('y', request.y);
 
+  const reframed = { ...comp, fit };
+  for (const track of comp.tracks) {
+    for (const clip of track.clips) {
+      if (clip.kind !== 'media' || !clip.transform?.motion) continue;
+      const framing = clipFraming(reframed, clip);
+      if (framing.fit === 'contain') {
+        assertReframeMotionFills(clip.id, framing, clip.transform.motion);
+      }
+    }
+  }
+
   const ops: CompositionOp[] = [];
   const canvas: Extract<CompositionOp, { op: 'setCanvas' }> = { op: 'setCanvas' };
   if (width !== comp.width) canvas.width = width;
@@ -149,6 +167,12 @@ export function planFraming(comp: Composition, request: FramingRequest): Composi
   if (request.x !== undefined && request.x !== (base?.x ?? 0.5)) patch.x = request.x;
   if (request.y !== undefined && request.y !== (base?.y ?? 0.5)) patch.y = request.y;
 
+  if (base?.motion) {
+    const fit = request.fit === 'inherit' ? comp.fit : (request.fit ?? base.fit ?? comp.fit);
+    const scale = patch.scale ?? base.scale;
+    assertReframeMotionFills(clip.id, { fit, scale }, base.motion);
+  }
+
   const dropFit = request.fit === 'inherit' && base?.fit !== undefined;
   if (!request.reset && !dropFit) {
     return Object.keys(patch).length > 0
@@ -168,6 +192,19 @@ export function planFraming(comp: Composition, request: FramingRequest): Composi
     ops.push({ op: 'setTransform', clipId: clip.id, transform });
   }
   return ops;
+}
+
+function assertReframeMotionFills(
+  clipId: string,
+  framing: Pick<Framing, 'fit' | 'scale'>,
+  motion: Motion,
+): void {
+  try {
+    assertMotionFills(clipId, framing, motion);
+  } catch (err) {
+    if (err instanceof CompileError) throw new ReframeError(err.message);
+    throw err;
+  }
 }
 
 /**

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { aCard, type CardName, type CardPlan, planCard } from './cards.js';
-import { clipFraming, speedFactor, videoLayers } from './compile.js';
+import {
+  clipFraming,
+  isPictureShorterThanFrame,
+  pictureClips,
+  speedFactor,
+  videoLayers,
+} from './compile.js';
 import {
   type Clip,
   type Composition,
@@ -326,6 +332,7 @@ export async function planPreset(
     ops.push(...step);
     split.add(piece.id).add(newClipId);
   }
+  assertSplitEditsFit(doc, split);
   assertTransitionsFit(doc, split);
 
   // A split can leave a piece of an earlier move wholly before or after it,
@@ -451,6 +458,29 @@ function assertOutsideFades(piece: MediaClip, sec: number): void {
       const edge = e.type === 'fadeIn' ? 'start' : 'end';
       throw new PresetError(
         `A cut at ${sec.toFixed(2)} s falls inside the ${e.durationSec} s fade at the ${edge} of clip "${piece.id}". Move the range out of the fade, or shorten it.`,
+      );
+    }
+  }
+}
+
+function assertSplitEditsFit(comp: Composition, split: Set<string>): void {
+  const track = videoLayers(comp).picture;
+  if (!track || split.size === 0) return;
+  const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
+  const pictures = pictureClips(clips);
+  for (const [i, incoming] of clips.entries()) {
+    if (incoming.kind !== 'media' || !incoming.pictureOffsetSec) continue;
+    const kind = incoming.pictureOffsetSec < 0 ? 'L' : 'J';
+    for (const [piece, side] of [
+      [pictures[i - 1], 'before'],
+      [pictures[i], 'after'],
+    ] as const) {
+      if (!piece || !split.has(piece.id) || !isPictureShorterThanFrame(piece, comp.fps)) continue;
+      const at = incoming.startSec + incoming.pictureOffsetSec;
+      throw new PresetError(
+        `The range leaves less than a frame of picture at the ${kind}-cut into "${incoming.id}". ` +
+          `Move the range edge at least a frame ${side} the picture cut at ${at.toFixed(2)} s, ` +
+          `or clear the split edit first (clip timeline split-edit ${incoming.id} none).`,
       );
     }
   }

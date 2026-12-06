@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CaptionStyleNameSchema, captionLook } from '../src/timeline/captions.js';
+import { checkExportable } from '../src/timeline/compile.js';
 import {
   type Composition,
   emptyComposition,
@@ -559,6 +560,28 @@ describe('planPreset — refusals', () => {
       { preset: 'punch-in', fromSec: 4, toSec: 9.5 },
       /inside the 1 s fade at the end of clip/,
     );
+  });
+
+  it.each([
+    { kind: 'L', offset: -1, fromSec: 1, toSec: 2.5, safeFrom: 1, safeTo: 2 - 1 / 30 },
+    { kind: 'J', offset: 1, fromSec: 3.5, toSec: 5, safeFrom: 4 + 1 / 30, safeTo: 5.5 },
+  ])('refuses a preset cut inside a $kind-cut overlap', async (range) => {
+    const comp = applyOps(timeline([{ id: 'a', mediaId: A, sourceOutSec: 8, startSec: 0 }]), [
+      { op: 'splitClip', clipId: 'a', atSec: 3, newClipId: 'b' },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: range.offset },
+    ]);
+    await refuses(
+      comp,
+      { preset: 'punch-in', fromSec: range.fromSec, toSec: range.toSec },
+      new RegExp(`${range.kind}-cut into "b".*picture cut.*split-edit b none`),
+    );
+    const safe = await planPreset(comp, {
+      preset: 'punch-in',
+      fromSec: range.safeFrom,
+      toSec: range.safeTo,
+    });
+    const media = new Map([[A, { path: '/take.mp4', hasAudio: true, durationSec: 8 }]]);
+    expect(checkExportable(applyOps(comp, safe.ops), media, '.').exportable).toBe(true);
   });
 
   it('measures a fade on a retimed clip in output seconds', async () => {

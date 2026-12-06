@@ -293,6 +293,7 @@ export async function planCaptions(
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
       drawn,
       gapEm,
+      clip.startSec,
     ).map((cue, i, cues): CompositionOp => {
       const caption = textClip({
         id: mintId(),
@@ -456,17 +457,31 @@ function popGrowth(style: Pick<TextStyle, 'pop'>): number {
 }
 
 /**
- * A clip's words to caption. A word said across a plain split (the clip just
- * before on the track plays the source right up to this one) is captioned on
- * both clips when the one before lists it, so its caption doesn't stop
- * mid-word; a split adds no word the clip before didn't show.
+ * A plain split carries a word through as long as every piece still plays it
+ * and one earlier piece would caption it on its own.
  */
 function captionedWords(comp: Composition, transcript: Transcript, clip: MediaClip): ClipWord[] {
   const before = plainSplitBefore(comp, clip);
   const listed = clipWords(transcript, clip);
   if (!before) return listed;
-  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
-  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
+  const included = new Set(listed.map((w) => w.index));
+  const overlapping = clipWords(transcript, clip, { anyOverlap: true });
+  let pending = overlapping.filter((w) => !included.has(w.index));
+  let prior: MediaClip | undefined = before;
+  while (prior && pending.length > 0) {
+    const earlier = new Set(clipWords(transcript, prior).map((w) => w.index));
+    const { sourceInSec, sourceOutSec } = prior;
+    pending = pending.filter(({ index }) => {
+      if (earlier.has(index)) {
+        included.add(index);
+        return false;
+      }
+      const word = transcript.words[index];
+      return word !== undefined && word.startSec < sourceOutSec && word.endSec > sourceInSec;
+    });
+    prior = pending.length > 0 ? plainSplitBefore(comp, prior) : undefined;
+  }
+  return overlapping.filter((w) => included.has(w.index));
 }
 
 /** The clip just before on a clip's track when it plays the source right up
@@ -476,7 +491,7 @@ function plainSplitBefore(comp: Composition, clip: MediaClip): MediaClip | undef
   return (track?.clips ?? []).find(
     (c): c is MediaClip =>
       c.kind === 'media' &&
-      c.id !== clip.id &&
+      c.startSec < clip.startSec &&
       c.mediaId === clip.mediaId &&
       Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
       Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
@@ -687,10 +702,12 @@ export function groupCaptions(
   frameMs = 1,
   drawn: (text: string) => string = (text) => text,
   gapEm = 0,
+  clipStartSec = 0,
 ): CaptionCue[] {
   const groups: { words: ClipWord[]; startSec: number }[] = [];
   let current: ClipWord[] = [];
   let currentStart = 0;
+  const latestStart = floorMs(endSec) - frameMs / 1000;
   // The fonts of the lines measured since the last break: the line as it
   // stands was the last candidate, so its font is usually known already.
   const fonts = new Map<string, GlyphWidths | undefined | null>();
@@ -707,7 +724,7 @@ export function groupCaptions(
     }
     const line = joinWords(current.map((w) => w.text));
     const longer = joinWords([line, word.text]);
-    const at = Math.min(word.startSec, floorMs(endSec) - frameMs / 1000);
+    const at = Math.min(word.startSec, latestStart);
     const roomy = shownMs(currentStart, at) >= frameMs;
     const later = roundMs(currentStart) + frameMs / 1000;
     const start = roomy
@@ -736,10 +753,15 @@ export function groupCaptions(
   if (current.length > 0) groups.push({ words: current, startSec: currentStart });
 
   const cues: CaptionCue[] = [];
+  const earliestStart = Math.ceil(clipStartSec * 1000 - 1e-6) / 1000;
   groups.forEach((group, i) => {
     const last = group.words[group.words.length - 1];
     if (!last) return;
-    const start = group.startSec;
+    // Give the first cue more time without changing the breaks between words.
+    const start =
+      i === 0 && group.startSec > latestStart
+        ? Math.max(earliestStart, latestStart)
+        : group.startSec;
     const limit = Math.min(groups[i + 1]?.startSec ?? endSec, endSec);
     const end = Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit);
     if (shownMs(start, end) < 1) return;

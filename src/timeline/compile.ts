@@ -301,6 +301,10 @@ export function pictureClips(clips: Clip[]): Clip[] {
   });
 }
 
+export function isPictureShorterThanFrame(picture: Clip, fps: number): boolean {
+  return clipDuration(picture) < 1 / fps - ABUT_EPSILON;
+}
+
 /** Whether a clip's picture plays somewhere other than its sound. */
 function isMoved(clip: Clip, picture: Clip): boolean {
   return clip.startSec !== picture.startSec || clipEndSec(clip) !== clipEndSec(picture);
@@ -353,7 +357,7 @@ function assertSplitEdits(
     }
     const prevPicture = pictures[i - 1] as Clip;
     const picture = pictures[i] as Clip;
-    const empty = [prevPicture, picture].find((p) => clipDuration(p) < 1 / fps - ABUT_EPSILON);
+    const empty = [prevPicture, picture].find((p) => isPictureShorterThanFrame(p, fps));
     if (empty) {
       throw new CompileError(
         `The split edits at "${empty.id}" leave it less than a frame of picture. Shorten them.`,
@@ -782,7 +786,11 @@ function clipFramingFilters(comp: Composition, clip: Clip, stillAtSourceSec?: nu
 
 /** A moving zoom is drawn by picking a window out of a picture that covers the
  *  frame, so it can't show bars: refuse one that would, with the fix. */
-function assertMotionFills(clipId: string, framing: Framing, motion: Motion): void {
+export function assertMotionFills(
+  clipId: string,
+  framing: Pick<Framing, 'fit' | 'scale'>,
+  motion: Motion,
+): void {
   if (framing.fit !== 'cover') {
     throw new CompileError(
       `Clip "${clipId}" zooms over time but shows the whole picture (fit contain), and a moving zoom needs the picture to fill the frame. ` +

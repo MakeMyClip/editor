@@ -392,6 +392,41 @@ describe('planCaptions', () => {
     }
   });
 
+  it.each([
+    { startSec: 0, shownFrom: 0.966, shownFor: 0.034, request: { maxWords: 1 } },
+    {
+      startSec: 0.9804,
+      shownFrom: 0.981,
+      shownFor: 0.019,
+      request: { preset: 'one-word' as const },
+    },
+  ])('starts a lone late word a frame early or at the clip start ($startSec s)', async (timing) => {
+    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'a',
+          mediaId: M,
+          sourceInSec: timing.startSec,
+          sourceOutSec: 1,
+          startSec: timing.startSec,
+        }),
+      },
+    ]);
+    const transcript = transcriptOf(M, [word(0, 'late', 0.99, 1)]);
+    const plan = await planCaptions(
+      currentDoc,
+      timing.request,
+      lookup(new Map([[M, transcript]])),
+      counter(),
+    );
+    expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips).toMatchObject([
+      { text: 'late', startSec: timing.shownFrom, durationSec: timing.shownFor },
+    ]);
+  });
+
   it('gives captions over a sped-up clip a frame of its playback', async () => {
     const quick: Transcript = {
       ...transcriptOf(M, []),
@@ -551,6 +586,39 @@ describe('planCaptions', () => {
       ['of', 0.8],
       ['of', 1],
       ['it', 1.2],
+    ]);
+  });
+
+  it('carries a word through two splits and stops at a cut that removes footage', async () => {
+    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.1, startSec: 0 }),
+      },
+      { op: 'splitClip', clipId: 'a', atSec: 0.94, newClipId: 'b' },
+      { op: 'splitClip', clipId: 'b', atSec: 1, newClipId: 'c' },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'd', mediaId: M, sourceInSec: 1.12, sourceOutSec: 2, startSec: 1.1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const plan = await planCaptions(currentDoc, { maxWords: 1 }, transcripts, counter());
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    expect(
+      captions.filter((c) => c.kind === 'text' && c.text === 'of').map((c) => c.startSec),
+    ).toEqual([0.8, 0.94, 1]);
+    const third = await planCaptions(
+      currentDoc,
+      { clipId: 'c', maxWords: 1 },
+      transcripts,
+      counter(),
+    );
+    expect(applyOps(currentDoc, third.ops).tracks[1]?.clips).toMatchObject([
+      { text: 'of', startSec: 1, durationSec: 0.1 },
     ]);
   });
 
@@ -1819,11 +1887,12 @@ describe('captions no single font can draw', () => {
       { text: 'дом', startSec: 4.96, endSec: 5 },
     ]);
     // A millisecond after the caption before, for words that start together
-    // or behind a caption a frame later.
+    // or behind a caption a frame later. The first cue starts early without
+    // moving the break that gives the second word its own font.
     const frame = captionFrameMs(30);
     const together = [word(0, '😀', 4.99, 5), word(1, 'дом', 4.99, 5)];
     expect(groupCaptions(together, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
-      { text: '😀', startSec: 4.99, endSec: 4.991 },
+      { text: '😀', startSec: 4.966, endSec: 4.991 },
       { text: 'дом', startSec: 4.991, endSec: 5 },
     ]);
     const chain = [word(0, 'hi', 4, 4.01), word(1, '😀', 4.01, 4.034), word(2, 'дом', 4.034, 4.09)];
@@ -1840,7 +1909,7 @@ describe('captions no single font can draw', () => {
     // names the caption it has no font for.
     const last = [word(0, '😀', 4.999, 5), word(1, 'дом', 4.999, 5)];
     expect(groupCaptions(last, 5, 7, Number.POSITIVE_INFINITY, fontFor, frame)).toMatchObject([
-      { text: '😀 дом', startSec: 4.999, endSec: 5 },
+      { text: '😀 дом', startSec: 4.966, endSec: 5 },
     ]);
   });
 
