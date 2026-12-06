@@ -1,0 +1,475 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runTimeline } from '../src/cli-timeline.js';
+import * as captions from '../src/timeline/captions.js';
+import { CARD_TRACK, HOOK_TRACK, type HookPlan } from '../src/timeline/cards.js';
+import { type CompileContext, compileTimeline } from '../src/timeline/compile.js';
+import {
+  type Composition,
+  emptyComposition,
+  type TextClip,
+  type TextStyle,
+} from '../src/timeline/composition.js';
+import { readComposition, writeComposition } from '../src/timeline/document-store.js';
+import * as registry from '../src/timeline/media-registry.js';
+import {
+  applyOps,
+  type CompositionOp,
+  mediaClip,
+  textClip,
+  videoTrack,
+} from '../src/timeline/ops.js';
+import { PRESET_CATALOG, type PresetRequest, planPreset } from '../src/timeline/presets.js';
+import type { MediaId } from '../src/timeline/schema.js';
+import { EditableVerbSchema, lowerVerb, type VerbContext } from '../src/timeline/verbs.js';
+import { parseFilter } from './ffmpeg-parse.js';
+
+const A = 'm_aaaaaaaaaaaa' as MediaId;
+const PORTRAIT = { width: 1080, height: 1920 };
+const HOOK = 'Stop editing your videos like this';
+
+// Line breaks follow the per-letter width estimate, not the fonts this
+// machine has, so the tests read the same everywhere.
+beforeEach(() => {
+  vi.spyOn(captions, 'captionFonts').mockReturnValue(() => undefined);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** A 10 s shot on track v0, on a canvas of the given size. */
+function shot(canvas: Partial<Composition> = PORTRAIT, extra: CompositionOp[] = []): Composition {
+  return applyOps(emptyComposition(canvas), [
+    { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+    {
+      op: 'addClip',
+      trackId: 'v0',
+      clip: mediaClip({ id: 'a', mediaId: A, sourceOutSec: 10, startSec: 0 }),
+    },
+    ...extra,
+  ]);
+}
+
+const ids = (): (() => string) => {
+  let n = 0;
+  return () => `new${++n}`;
+};
+
+async function hook(
+  comp: Composition,
+  request: Omit<PresetRequest, 'fromSec' | 'toSec'> & { fromSec?: number; toSec?: number },
+): Promise<HookPlan> {
+  return (await planPreset(
+    comp,
+    { fromSec: 0, toSec: 3, ...request } as PresetRequest,
+    undefined,
+    ids(),
+  )) as HookPlan;
+}
+
+const TITLE = { preset: 'hook-title', text: HOOK } as const;
+const CARD = { preset: 'hook-card', text: HOOK } as const;
+
+/** The style of each text clip a plan adds, in order. */
+function styles(plan: { ops: CompositionOp[] }): Array<Partial<TextStyle> & { text: string }> {
+  return plan.ops.flatMap((op) =>
+    op.op === 'addClip' && op.clip.kind === 'text'
+      ? [{ text: op.clip.text, ...op.clip.style }]
+      : [],
+  );
+}
+
+const lines = (plan: HookPlan): [string, number | undefined, number | undefined][] =>
+  styles(plan).map((s) => [s.text, s.fontSize, s.baselineY]);
+
+/** Warnings other than notes about an uninstalled font, which vary by machine. */
+const own = (plan: { warnings: string[] }): string[] =>
+  plan.warnings.filter(
+    (w) => !/isn't installed|variable font|No .* file at weight|has no glyphs/.test(w),
+  );
+
+const fontCtx = (): CompileContext => ({
+  media: new Map([[A, { path: '/ws/a.mp4', hasAudio: true }]]),
+  dir: '/ws',
+  output: '/ws/out.mp4',
+  fontFor: () => undefined,
+});
+
+/** Every drawtext in a compiled timeline, parsed the way FFmpeg reads it, and
+ *  the text it draws. */
+function drawtexts(comp: Composition): (Record<string, string> & { drawn: string })[] {
+  const plan = compileTimeline(comp, fontCtx());
+  const files = new Map(plan.steps.flatMap((s) => s.textFiles).map((f) => [f.path, f.content]));
+  return plan.steps.flatMap((step) => {
+    const fc = step.args[step.args.indexOf('-filter_complex') + 1] ?? '';
+    return fc
+      .split('drawtext=')
+      .slice(1)
+      .map((rest) => {
+        const { options } = parseFilter(`drawtext=${rest}`);
+        return { ...options, drawn: files.get(options.textfile ?? '') ?? '' };
+      });
+  });
+}
+
+describe('hook-title', () => {
+  it('puts the hook in outlined capitals below the top bar, in balanced lines', async () => {
+    const plan = await hook(shot(), TITLE);
+    expect(plan).toMatchObject({
+      preset: 'hook-title',
+      fromSec: 0,
+      toSec: 3,
+      track: HOOK_TRACK,
+      clipIds: ['new1', 'new2', 'new3'],
+    });
+    expect(plan.ops[0]).toMatchObject({ op: 'addTrack', track: { id: 'hooks', kind: 'video' } });
+    // The picked mock's values on 1080×1920: the top 240 px clear, baselines
+    // 360, 454 and 548, the text as typed and drawn in capitals.
+    const look = {
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: 84,
+      color: 'white',
+      background: null,
+      uppercase: true,
+      outline: { width: 7, color: 'black' },
+      shadow: { x: 0, y: 6, color: 'black@0.55' },
+      anchor: 'top-center',
+      margin: { x: 151, y: 240 },
+    };
+    expect(styles(plan)).toEqual([
+      { text: 'Stop editing', ...look, baselineY: 360 },
+      { text: 'your videos', ...look, baselineY: 454 },
+      { text: 'like this', ...look, baselineY: 548 },
+    ]);
+    expect(own(plan)).toEqual([]);
+  });
+
+  it('compiles each line to a centered drawtext on its baseline, in capitals', async () => {
+    const plan = await hook(shot(), TITLE);
+    const filters = drawtexts(applyOps(shot(), plan.ops));
+    expect(
+      filters.map((f) => [
+        f.drawn,
+        f.x,
+        f.y,
+        f.fontsize,
+        f.fontcolor,
+        f.borderw,
+        f.bordercolor,
+        f.shadowy,
+        f.box,
+      ]),
+    ).toEqual([
+      ['STOP EDITING', '(w-text_w)/2', '360-ascent', '84', 'white', '7', 'black', '6', undefined],
+      ['YOUR VIDEOS', '(w-text_w)/2', '454-ascent', '84', 'white', '7', 'black', '6', undefined],
+      ['LIKE THIS', '(w-text_w)/2', '548-ascent', '84', 'white', '7', 'black', '6', undefined],
+    ]);
+    expect(new Set(filters.map((f) => f.enable))).toEqual(new Set(['gte(t,0)*lt(t,3)']));
+  });
+
+  it('keeps a short hook on one line, and the lines the text breaks itself', async () => {
+    expect(lines(await hook(shot(), { ...TITLE, text: 'Watch this' }))).toEqual([
+      ['Watch this', 84, 360],
+    ]);
+    expect(
+      lines(await hook(shot(), { ...TITLE, text: 'Stop editing your videos\nlike this' })),
+    ).toEqual([
+      // Too wide as given, so both lines shrink together.
+      ['Stop editing your videos', 46, 322],
+      ['like this', 46, 374],
+    ]);
+    expect(lines(await hook(shot(), { ...TITLE, text: '  Stop  \r\n  like   this ' }))).toEqual([
+      ['Stop', 84, 360],
+      ['like this', 84, 454],
+    ]);
+  });
+
+  it('takes a line more only when it narrows the widest line', async () => {
+    // The long word is the widest line however the rest breaks.
+    const plan = await hook(shot(), { ...TITLE, text: 'Overwhelmingly is it' });
+    expect(styles(plan).map((s) => s.text)).toEqual(['Overwhelmingly', 'is it']);
+  });
+
+  it('shrinks a hook too long for three lines, all lines alike, and says so', async () => {
+    const plan = await hook(shot(), {
+      ...TITLE,
+      text: 'Why nobody tells you the real reason your videos never get past two hundred views',
+    });
+    const sizes = new Set(styles(plan).map((s) => s.fontSize));
+    expect(styles(plan)).toHaveLength(3);
+    expect(sizes.size).toBe(1);
+    expect([...sizes][0]).toBeLessThan(84);
+    expect(own(plan)).toEqual([
+      expect.stringMatching(
+        /^The hook-title's text is too wide for the safe area in 3 lines at 84 px, so it is drawn at \d+ px\. Shorten it to keep the size\.$/,
+      ),
+    ]);
+  });
+
+  it('measures the capitals it draws, not the letters typed', async () => {
+    // Twelve a's fit at 84 px (0.64 em each), twelve A's don't (0.8 em).
+    const plan = await hook(shot(), { ...TITLE, text: 'a'.repeat(12) });
+    expect(lines(plan)).toEqual([['a'.repeat(12), 79, 355]]);
+    expect(own(plan)).toHaveLength(1);
+  });
+
+  it('scales with the short side and keeps 40 px from the top off portrait', async () => {
+    const wide = await hook(shot({ width: 1920, height: 1080 }), TITLE);
+    expect(lines(wide)).toEqual([
+      ['Stop editing your', 84, 160],
+      ['videos like this', 84, 254],
+    ]);
+    expect(styles(wide)[0]?.margin).toEqual({ x: 40, y: 40 });
+    const small = await hook(shot({ width: 720, height: 1280 }), { ...TITLE, text: 'Watch this' });
+    expect(styles(small).map((s) => [s.fontSize, s.outline?.width, s.baselineY])).toEqual([
+      [56, 5, 240],
+    ]);
+  });
+});
+
+describe('hook-card', () => {
+  it('centers capitals on dark boxes a little above the middle of the frame', async () => {
+    const plan = await hook(shot(), CARD);
+    expect(plan).toMatchObject({ preset: 'hook-card', track: HOOK_TRACK });
+    const look = {
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: 80,
+      color: '#FFE600',
+      background: 'black@0.65',
+      padding: 24,
+      uppercase: true,
+      anchor: 'top-center',
+      margin: { x: 151, y: 240 },
+    };
+    expect(styles(plan)).toEqual([
+      { text: 'Stop editing', ...look, baselineY: 710 },
+      { text: 'your videos', ...look, baselineY: 848 },
+      { text: 'like this', ...look, baselineY: 986 },
+    ]);
+    const filters = drawtexts(applyOps(shot(), plan.ops));
+    expect(filters.map((f) => [f.drawn, f.x, f.y, f.boxcolor, f.boxborderw])).toEqual([
+      ['STOP EDITING', '(w-text_w)/2', '710-ascent', 'black@0.65', '24'],
+      ['YOUR VIDEOS', '(w-text_w)/2', '848-ascent', 'black@0.65', '24'],
+      ['LIKE THIS', '(w-text_w)/2', '986-ascent', 'black@0.65', '24'],
+    ]);
+  });
+
+  it('keeps the block centered whatever its line count', async () => {
+    expect(lines(await hook(shot(), { ...CARD, text: 'Watch this' }))).toEqual([
+      ['Watch this', 80, 848],
+    ]);
+    expect(lines(await hook(shot(), { ...CARD, text: 'Watch\nthis' }))).toEqual([
+      ['Watch', 80, 779],
+      ['this', 80, 917],
+    ]);
+  });
+
+  it('warns when one-word captions show at its height, not word-highlight captions', async () => {
+    const captioned = (look: 'one-word' | 'word-highlight'): Composition => {
+      const comp = shot();
+      const { margin, ...rest } = captions.captionLook(look, comp).style;
+      const style = captions.defaultCaptionStyle(comp, rest, margin);
+      return applyOps(comp, [
+        { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+        {
+          op: 'addClip',
+          trackId: 'captions',
+          clip: textClip({ id: 'c1', text: 'TRICK', startSec: 1, durationSec: 0.5, style }),
+        },
+      ]);
+    };
+    expect(own(await hook(captioned('one-word'), CARD))).toEqual([
+      expect.stringMatching(
+        /^The hook card sits at the height of the text on track "captions" \(clip "c1", 1\.00–1\.50 s\), so the two may overlap\./,
+      ),
+    ]);
+    expect(own(await hook(captioned('word-highlight'), CARD))).toEqual([]);
+    expect(own(await hook(captioned('one-word'), TITLE))).toEqual([]);
+  });
+});
+
+describe('hooks with the other cards', () => {
+  it('shows a hook and a name tag over the same seconds, each on its own track', async () => {
+    const hooked = applyOps(shot(), (await hook(shot(), CARD)).ops);
+    const tag = await planPreset(hooked, {
+      preset: 'name-tag',
+      fromSec: 0,
+      toSec: 3,
+      name: 'Alex Rivera',
+      role: 'Founder at Northwind',
+    });
+    expect(own(tag)).toEqual([]);
+    const both = applyOps(hooked, tag.ops);
+    expect(both.tracks.map((t) => t.id)).toEqual(['v0', HOOK_TRACK, CARD_TRACK]);
+    // And the other way round.
+    const title = await hook(both, { ...TITLE, fromSec: 3, toSec: 5 });
+    expect(own(title)).toEqual([]);
+    const tagged = applyOps(
+      shot(),
+      (await planPreset(shot(), { preset: 'name-tag', fromSec: 0, toSec: 3, name: 'Alex' })).ops,
+    );
+    expect(own(await hook(tagged, TITLE))).toEqual([]);
+  });
+
+  it('refuses a hook over another hook, and a hooks track that holds video', async () => {
+    const hooked = applyOps(shot(), (await hook(shot(), TITLE)).ops);
+    await expect(hook(hooked, { ...CARD, fromSec: 2, toSec: 4 })).rejects.toThrow(
+      /Track "hooks" already shows clip "new1" from 0.00 to 3.00 s\. Pick a range clear of it, or remove that hook first\./,
+    );
+    await expect(hook(hooked, { ...CARD, fromSec: 3, toSec: 4 })).resolves.toBeDefined();
+    const misused = shot(PORTRAIT, [
+      { op: 'addTrack', track: videoTrack({ id: 'hooks' }) },
+      {
+        op: 'addClip',
+        trackId: 'hooks',
+        clip: mediaClip({ id: 'b', mediaId: A, sourceOutSec: 2, startSec: 0 }),
+      },
+    ]);
+    await expect(hook(misused, TITLE)).rejects.toThrow(
+      /Track "hooks" holds more than text; hooks need it for their text/,
+    );
+  });
+});
+
+describe('hook refusals', () => {
+  const refuses = async (
+    request: Parameters<typeof hook>[1],
+    message: RegExp,
+    comp: Composition = shot(),
+  ): Promise<void> => {
+    await expect(hook(comp, request)).rejects.toThrow(message);
+  };
+
+  it('refuses a hook with no text, a blank line, more than three lines or a control character', async () => {
+    await refuses({ preset: 'hook-title' }, /A hook-title needs the text to show/);
+    await refuses({ ...CARD, text: '   ' }, /A hook-card's text can't be blank/);
+    await refuses({ ...TITLE, text: 'One\n\nTwo' }, /has a blank line/);
+    await refuses({ ...TITLE, text: 'One\nTwo\nThree\nFour' }, /up to 3 lines.*has 4/);
+    await refuses({ ...TITLE, text: 'Stop\tediting' }, /control character/);
+  });
+
+  it("refuses other cards' lines on a hook, a hook's text elsewhere, and a scale", async () => {
+    await refuses({ ...TITLE, name: 'Alex' }, /A hook-title takes the hook's text, not a name/);
+    await refuses({ ...CARD, cta: 'Follow' }, /A hook-card takes the hook's text, not a cta/);
+    await expect(
+      planPreset(shot(), { preset: 'name-tag', fromSec: 0, toSec: 3, name: 'A', text: 'B' }),
+    ).rejects.toThrow(/A name-tag takes a name and a role, not text/);
+    await expect(
+      planPreset(shot(), { preset: 'punch-in', fromSec: 1, toSec: 3, text: 'B' }),
+    ).rejects.toThrow(/A punch-in frames the picture and shows no text, so it takes no text/);
+    await refuses({ ...TITLE, scale: 1.3 }, /A hook-title has no scale; it takes the text/);
+  });
+
+  it('refuses a range past the picture or with a gap in it', async () => {
+    await refuses({ ...TITLE, toSec: 11 }, /before the range does, and a hook title shows over/);
+    const gap = shot(PORTRAIT, [{ op: 'moveClip', clipId: 'a', startSec: 2 }]);
+    await refuses(TITLE, /no picture for the full hook title range/i, gap);
+  });
+
+  it('refuses a hook no font covers, and one that cannot fit even at one pixel', async () => {
+    vi.mocked(captions.captionFonts).mockReturnValue(() => null);
+    await refuses(CARD, /No font tried has every character in the hook-card's text/);
+    vi.mocked(captions.captionFonts).mockReturnValue(() => undefined);
+    await refuses({ ...TITLE, text: 'W'.repeat(1000) }, /cannot fit in the safe area even at 1 px/);
+  });
+
+  it('refuses a canvas too short for the lines inside the safe area', async () => {
+    await refuses(
+      { ...CARD, text: 'One\nTwo\nThree' },
+      /canvas is too short for the hook-card's 3 lines inside the safe area/,
+      shot({ width: 1920, height: 200 }),
+    );
+  });
+});
+
+describe('hooks in the catalog, the verb and the CLI', () => {
+  it('lists both hooks as ready presets', () => {
+    expect(
+      PRESET_CATALOG.filter((p) => p.name.startsWith('hook-')).map((p) => [p.name, p.status]),
+    ).toEqual([
+      ['hook-title', 'ready'],
+      ['hook-card', 'ready'],
+    ]);
+  });
+
+  it('takes the text over MCP and lowers to the hook ops', async () => {
+    const ctx: VerbContext = {
+      ingest: async () => {
+        throw new Error('not used');
+      },
+      analyzeSilence: async () => {
+        throw new Error('not used');
+      },
+      transcript: async () => {
+        throw new Error('not used');
+      },
+      speechLevels: async () => null,
+      readTimeline: async () => {
+        throw new Error('not used');
+      },
+      defaultTrack: 'v0',
+    };
+    const verb = EditableVerbSchema.parse({
+      verb: 'apply_preset',
+      preset: 'hook-title',
+      fromSec: 0,
+      toSec: 3,
+      text: 'Watch\nthis',
+    });
+    const ops = await lowerVerb(shot(), verb, ctx);
+    expect(
+      ops.flatMap((op) =>
+        op.op === 'addClip' && op.clip.kind === 'text' ? [(op.clip as TextClip).text] : [],
+      ),
+    ).toEqual(['Watch', 'this']);
+    expect(
+      EditableVerbSchema.safeParse({
+        verb: 'apply_preset',
+        preset: 'hook-card',
+        fromSec: 0,
+        toSec: 3,
+        text: '',
+      }).success,
+    ).toBe(false);
+  });
+
+  describe('clip timeline preset', () => {
+    let workspace: string;
+
+    beforeEach(async () => {
+      workspace = await mkdtemp(join(tmpdir(), 'mmc-hook-cli-'));
+      vi.stubEnv('MAKEMYCLIP_WORKSPACE', workspace);
+      vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      await writeComposition(shot());
+    });
+
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await rm(workspace, { recursive: true, force: true });
+    });
+
+    it('plans a hook from --text without reading the media registry', async () => {
+      const lookup = vi
+        .spyOn(registry, 'buildMediaMap')
+        .mockRejectedValue(new Error('unexpected media lookup'));
+      await runTimeline(['preset', 'hook-card', '0', '2.5', '--text', 'Watch this']);
+      expect(lookup).not.toHaveBeenCalled();
+      expect((await readComposition()).tracks.at(-1)).toMatchObject({
+        id: HOOK_TRACK,
+        clips: [{ text: 'Watch this', startSec: 0, durationSec: 2.5 }],
+      });
+    });
+
+    it('refuses --text with no value, keeping --dry-run, before writing', async () => {
+      const before = await readComposition();
+      await expect(
+        runTimeline(['preset', 'hook-title', '0', '3', '--text', '--dry-run']),
+      ).rejects.toThrow(/--text needs a value/);
+      expect(await readComposition()).toEqual(before);
+    });
+  });
+});

@@ -7,6 +7,7 @@ import {
   DEFAULT_CAPTION_WORDS,
   planCaptions,
 } from './timeline/captions.js';
+import { isTextCard } from './timeline/cards.js';
 import { invalidColorMessage, isColor } from './timeline/color.js';
 import {
   buildFrameAtPlan,
@@ -121,6 +122,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run]
   clip timeline preset name-tag <fromSec> <toSec> --name N [--role R] [--font-family F] [--dry-run]
   clip timeline preset end-card <fromSec> <toSec> --name N [--handle H] [--cta C] [--font-family F] [--dry-run]
+  clip timeline preset <hook-title|hook-card> <fromSec> <toSec> --text T [--font-family F] [--dry-run]
   clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]
   clip timeline loudness <-14|-16|LUFS|off>
   clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
@@ -644,7 +646,7 @@ export async function runTimeline(args: string[]): Promise<void> {
     }
 
     case 'preset': {
-      const cardFlags = ['--name', '--role', '--handle', '--cta', '--font-family'];
+      const cardFlags = ['--name', '--role', '--handle', '--cta', '--text', '--font-family'];
       const presetFlags = [...cardFlags, '--timeline', '--scale', '--dry-run'];
       for (const [index, flag] of args.entries()) {
         const value = args[index + 1];
@@ -654,7 +656,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       }
       const [name, fromArg, toArg] = positional;
       const usage =
-        'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run], or name-tag <fromSec> <toSec> --name N [--role R], or end-card <fromSec> <toSec> --name N [--handle H] [--cta C] (cards also take --font-family F)';
+        'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run], or name-tag <fromSec> <toSec> --name N [--role R], or end-card <fromSec> <toSec> --name N [--handle H] [--cta C], or <hook-title|hook-card> <fromSec> <toSec> --text T (cards and hooks also take --font-family F)';
       const own = presetEntry(name ?? '');
       if (own?.status === 'own-command') throw new Error(`${own.name}: ${own.lowersTo}`);
       if (recipeEntry(name ?? '')) {
@@ -667,8 +669,7 @@ export async function runTimeline(args: string[]): Promise<void> {
         throw new Error(usage);
       }
       const comp = await readComposition(timeline);
-      const isCard = preset.data === 'name-tag' || preset.data === 'end-card';
-      const media = isCard ? undefined : await buildMediaMap();
+      const media = isTextCard(preset.data) ? undefined : await buildMediaMap();
       const plan = await planPreset(
         comp,
         {
@@ -680,6 +681,7 @@ export async function runTimeline(args: string[]): Promise<void> {
           role: flags.role,
           handle: flags.handle,
           cta: flags.cta,
+          text: flags.text,
           fontFamily: flags['font-family'],
         },
         async (doc, clipId, aroundSec) => {
