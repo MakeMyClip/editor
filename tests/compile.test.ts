@@ -1633,7 +1633,10 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
   it('lays the whole picture over a blurred, dimmed copy of itself on a blur canvas', () => {
     const { fc } = framed({ width: 1080, height: 1920, fit: 'blur' });
     expect(fc).toBe(
-      '[0:v]split=2[blurbg][blurfg];' +
+      // On the canvas rate, with the last frame cloned once: the overlay ends
+      // at its last frame's time, so the fps after it drops the clone, not
+      // the last frame.
+      '[0:v]fps=30,tpad=stop_mode=clone:stop=1,split=2[blurbg][blurfg];' +
         // The background covers the canvas at a quarter size, centered, goes
         // to limited-range 8-bit for the dimming's black and gray points, and is
         // blurred, dimmed to 75% and scaled back up.
@@ -1646,7 +1649,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
         "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5',setsar=1,fps=30,format=yuv420p[v];" +
         '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
     );
-    expect(fc).not.toContain('pad=');
+    expect(fc).not.toMatch(/(^|[,;\]])pad=/);
   });
 
   it('blurs at a quarter of any canvas, even-sized, with the sigma following its short side', () => {
@@ -1661,6 +1664,13 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     expect(background({ width: 1080, height: 1350 })).toContain('crop=270:338,');
     expect(background({ width: 720, height: 1280 })).toContain('gblur=sigma=6.666667,');
     expect(background({ width: 720, height: 1280 })).toMatch(/,scale=720:1280$/);
+  });
+
+  it('rounds an odd canvas side down to even, as pad does for the other fits', () => {
+    const { fc } = framed({ width: 360, height: 641, fit: 'blur' });
+    expect(fc).toContain(',scale=360:640[blurred];');
+    expect(fc).toContain("crop=w='min(iw,360)':h='min(ih,640)'");
+    expect(framed({ width: 360, height: 641 }).fc).toContain('pad=360:641:');
   });
 
   it("zooms and positions blur's sharp picture as contain does, over a centered background", () => {
@@ -1680,7 +1690,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
 
   it('lets a clip take or leave blurred fill whatever the canvas fit', () => {
     const { fc: own } = framed({ width: 1080, height: 1920, fit: 'cover' }, { fit: 'blur' });
-    expect(own).toContain('[0:v]split=2[blurbg][blurfg];');
+    expect(own).toContain('[0:v]fps=30,tpad=stop_mode=clone:stop=1,split=2[blurbg][blurfg];');
     const { fc: whole } = framed({ width: 1080, height: 1920, fit: 'blur' }, { fit: 'contain' });
     expect(whole).not.toContain('split=');
     expect(whole).toContain('force_original_aspect_ratio=decrease,pad=1080:1920:');
@@ -1704,10 +1714,14 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     const graph = (args: string[] | undefined): string =>
       args?.[args.indexOf('-filter_complex') + 1] ?? '';
     const preview = graph(buildFrameAtPlan(comp, ctx({ output: '/ws/f.jpg' }), 1).steps[0]?.args);
-    expect(preview).toContain(',trim=start=0,split=2[blurbg][blurfg];[blurbg]scale=270:480:');
+    expect(preview).toContain(
+      ',trim=start=0,fps=30,tpad=stop_mode=clone:stop=1,split=2[blurbg][blurfg];[blurbg]scale=270:480:',
+    );
     expect(preview).toMatch(/\[blurred\]\[sharp\]overlay=[^;]*,trim=start=1\[v\]$/);
     const atSplitEdit = graph(compileTimeline(comp, ctx()).steps[1]?.args);
-    expect(atSplitEdit).toContain('[0:v]split=2[blurbg][blurfg];');
+    expect(atSplitEdit).toContain(
+      '[0:v]fps=30,tpad=stop_mode=clone:stop=1,split=2[blurbg][blurfg];',
+    );
     expect(atSplitEdit).toMatch(/\[blurred\]\[sharp\]overlay=[^;]*,trim=duration=4\.5\[v\];/);
   });
 

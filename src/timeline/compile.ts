@@ -775,11 +775,13 @@ function buildSegmentStep(
 function clipFramingFilters(comp: Composition, clip: Clip, stillAtSourceSec?: number): string[] {
   const { width, height, fps, background } = comp;
   const { motion, ...still } = clipFraming(comp, clip);
-  if (!motion || clip.kind !== 'media') return framingFilters(still, width, height, background);
+  if (!motion || clip.kind !== 'media') {
+    return framingFilters(still, width, height, background, fps);
+  }
   assertMotionFills(clip.id, still, motion);
   if (stillAtSourceSec !== undefined) {
     const scale = zoomAt(still.scale, motion, stillAtSourceSec);
-    return framingFilters({ ...still, scale }, width, height, background);
+    return framingFilters({ ...still, scale }, width, height, background, fps);
   }
   return motionFramingFilters(still, motion, clip.sourceInSec, width, height, fps);
 }
@@ -932,9 +934,10 @@ function framingFilters(
   width: number,
   height: number,
   background: string,
+  fps: number,
 ): string[] {
   const pad = `color=${quoteColor(background, CANVAS_BACKGROUND)}`;
-  if (framing.fit === 'blur') return blurredFillFilters(framing, width, height);
+  if (framing.fit === 'blur') return blurredFillFilters(framing, width, height, fps);
   if (isDefaultFraming(framing)) {
     return [
       `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
@@ -968,9 +971,21 @@ const BLUR_DIM = 0.75;
  * subgraph that ends in the overlay, so the rest of the clip's chain carries on
  * after it with a comma. Both overlay inputs use limited range so they share
  * a black point. The dimming assumes 8-bit luma black at 16 and chroma gray at 128.
+ * `overlay` ends its output at its last frame's timestamp, which makes the
+ * canvas-rate `fps` after it drop that frame; so the picture is put on the
+ * canvas rate first and its last frame cloned once, and the clone is what
+ * gets dropped. An odd canvas side is rounded down to even, as `pad` rounds it
+ * for the other fits.
  */
-function blurredFillFilters(framing: Framing, width: number, height: number): string[] {
+function blurredFillFilters(
+  framing: Framing,
+  canvasWidth: number,
+  canvasHeight: number,
+  fps: number,
+): string[] {
   const { x, y } = framing;
+  const width = Math.max(2, canvasWidth - (canvasWidth % 2));
+  const height = Math.max(2, canvasHeight - (canvasHeight % 2));
   const smallW = even(width / BLUR_DOWNSCALE);
   const smallH = even(height / BLUR_DOWNSCALE);
   const sigma = decimal(Math.min(smallW, smallH) * BLUR_SIGMA_SHARE);
@@ -989,7 +1004,7 @@ function blurredFillFilters(framing: Framing, width: number, height: number): st
       `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
   ];
   return [
-    'split=2[blurbg][blurfg];' +
+    `fps=${fps},tpad=stop_mode=clone:stop=1,split=2[blurbg][blurfg];` +
       `[blurbg]${background.join(',')}[blurred];` +
       `[blurfg]${picture.join(',')}[sharp];` +
       `[blurred][sharp]overlay=x=${quoteFilterArg(`(W-w)*${x}`)}:y=${quoteFilterArg(`(H-h)*${y}`)}`,

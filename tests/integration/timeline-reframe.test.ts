@@ -61,6 +61,19 @@ async function colorAt(file: string, x: number, y: number): Promise<[number, num
   return [r, g, b];
 }
 
+/** How many frames a video decodes to. */
+async function frameCount(video: string): Promise<number> {
+  const { stdout } = await execa(
+    ffmpegPath(),
+    [
+      ...['-hide_banner', '-loglevel', 'error', '-i', video, '-map', '0:v'],
+      ...['-vf', 'scale=2:2', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
+    ],
+    { encoding: 'buffer' },
+  );
+  return stdout.length / 4;
+}
+
 /** Run a `clip timeline` subcommand, keeping its JSON out of the test output. */
 async function cli(args: string[]): Promise<void> {
   const spy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
@@ -156,8 +169,13 @@ describe.skipIf(!IS_CI)('blurred fill against real FFmpeg', () => {
     const video = join(workspace, 'blur.mp4');
     await cli(['export', video]);
     expect((await probe(video)).video).toMatchObject({ width: 360, height: 640 });
+    // Every source frame, the last one too, which the overlay's end would drop.
+    expect(await frameCount(video)).toBe(30);
     const frame = join(workspace, 'blur.jpg');
     await cli(['frame', '0.5', frame]);
+    const last = join(workspace, 'last.jpg');
+    await cli(['frame', String(29 / 30), last]);
+    expect(await frameCount(last)).toBe(1);
 
     for (const file of [video, frame]) {
       // The picture, whole and sharp, across the middle (rows 219–421).
@@ -176,6 +194,14 @@ describe.skipIf(!IS_CI)('blurred fill against real FFmpeg', () => {
       expect(right[2], file).toBeLessThan(blue - 25);
       expect(right[0], file).toBeLessThan(60);
     }
+
+    // An odd canvas side exports a pixel short, as the other fits do,
+    // instead of failing in the encoder.
+    await cli(['new', '--width', '360', '--height', '641', '--fit', 'blur']);
+    await cli(['add-media', source]);
+    const odd = join(workspace, 'odd.mp4');
+    await cli(['export', odd]);
+    expect((await probe(odd)).video).toMatchObject({ width: 360, height: 640 });
   }, 60_000);
 
   it('fills 16:9 beside a 10-bit vertical clip without a color cast, and refuses the editor export', async () => {
