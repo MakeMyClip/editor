@@ -223,6 +223,7 @@ export function App() {
   async function handleExport(): Promise<void> {
     setVerbBusy(true);
     setSafetyError(null);
+    setNotice(null);
     try {
       const res = await fetch(withTimeline('/api/timeline/export', timeline), {
         method: 'POST',
