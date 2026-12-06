@@ -38,6 +38,7 @@ export function makeVerbContext(): VerbContext {
     },
     readTimeline: (timeline) => readComposition(timeline),
     media: (comp) => confinedMediaMap(comp),
+    mediaRefs: () => buildMediaRefs(),
     speechLevels: async (comp, clipId, aroundSec) => {
       const clip = findClip(comp, clipId)?.clip;
       if (clip?.kind !== 'media') return null;

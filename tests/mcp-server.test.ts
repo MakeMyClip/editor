@@ -199,6 +199,27 @@ describe('MCP server', () => {
         }),
       );
       expect((loud.document as { loudness: unknown }).loudness).toEqual({ targetLufs: -14 });
+
+      const youtube = payload(
+        await client.callTool({
+          name: 'timeline_edit',
+          arguments: { verbs: [{ verb: 'set_target', target: 'youtube' }] },
+        }),
+      );
+      expect((youtube.document as { canvas: unknown }).canvas).toEqual({
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        fit: 'blur',
+      });
+
+      const beforeInvalidTarget = await readComposition();
+      const invalidTarget = await client.callTool({
+        name: 'timeline_edit',
+        arguments: { verbs: [{ verb: 'set_target', target: 'tiktok', y: 0.2 }] },
+      });
+      expect.soft(invalidTarget.isError).toBe(true);
+      expect.soft(await readComposition()).toEqual(beforeInvalidTarget);
     } finally {
       await close();
     }
