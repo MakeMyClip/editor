@@ -1,0 +1,3 @@
+# Keep balanced captions under the highlight budget
+
+Export highlights at most `MAX_HIGHLIGHTED_WORDS` (300) words over one picture clip and draws every caption over it whole past that, with a warning to split the clip. Balancing caption lines can move words off lines export can't highlight (mixed scripts, say), so a clip that greedy grouping kept at 300 highlighted words can reach 301 and lose every highlight. For example, 299 highlightable words then `go שלום yes now`. `groupCaptions` sees one clip's words, not the budget counted per picture clip at export. Either keep an under-budget grouping when balancing would cross it, or count the budget where captions are planned.
