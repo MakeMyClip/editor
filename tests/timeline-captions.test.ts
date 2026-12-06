@@ -554,6 +554,39 @@ describe('planCaptions', () => {
     ]);
   });
 
+  it("doesn't pop a word in again where a plain split runs through it", async () => {
+    // "of" (0.8–1.15) runs across a split at 1 s that removes nothing.
+    currentDoc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+      },
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'one-word' },
+      lookup(new Map([[M, RECORDING]])),
+      counter(),
+    );
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    expect(
+      captions.map((c) => [c.kind === 'text' ? c.text : '', c.kind === 'text' && c.style.pop]),
+    ).toEqual([
+      ['first', true],
+      ['part', true],
+      ['of', true],
+      ['of', false],
+      ['it', true],
+    ]);
+  });
+
   it('adds no word to a plain split that the clip before it left out', async () => {
     // A cut left only the end of "part" (0.4–0.75) on x, which then split at 0.7.
     currentDoc = applyOps(emptyComposition(), [
@@ -807,17 +840,19 @@ describe('caption_speech verb', () => {
       counter(),
     );
     expect(highlighted.warnings).toContainEqual(
-      expect.stringMatching(/right-to-left script are drawn without the word highlight/),
+      expect.stringMatching(
+        /script FFmpeg shapes or orders itself .* drawn without the word highlight/,
+      ),
     );
     const plain = await planCaptions(currentDoc, { preset: 'bold-yellow' }, hebrew, counter());
-    expect(plain.warnings.join(' ')).not.toMatch(/right-to-left/);
+    expect(plain.warnings.join(' ')).not.toMatch(/shapes or orders/);
     const latin = await planCaptions(
       currentDoc,
       { preset: 'word-highlight' },
       lookup(new Map([[M, RECORDING]])),
       counter(),
     );
-    expect(latin.warnings.join(' ')).not.toMatch(/right-to-left/);
+    expect(latin.warnings.join(' ')).not.toMatch(/shapes or orders/);
   });
 
   it('warns that captions on a box of their own are drawn without the word highlight', async () => {

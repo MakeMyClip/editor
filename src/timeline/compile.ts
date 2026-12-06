@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { buildPreviewFrameArgs } from '../ffmpeg/args/preview.js';
 import { quoteFilterArg } from '../ffmpeg/escape.js';
@@ -531,19 +532,17 @@ function atempoChain(factor: number): string {
 const SEG_PREFIX = 'tl-seg';
 const FOLD_PREFIX = 'tl-fold';
 const TEXT_PREFIX = 'tl-text';
-/** Text files of single words, named by the position and id of their clip,
- *  apart from the line files, so no clip id can match one. */
+/** Text files of single words, named apart from the line files, so no clip
+ *  id can match one. */
 const WORD_PREFIX = 'tl-word';
 
-/** A clip id as part of a file name: every byte but a letter, digit, `-` or
- *  `_` written as `%XX`, so no id leads out of the folder or matches another. */
-function fileToken(id: string): string {
-  let token = '';
-  for (const byte of new TextEncoder().encode(id)) {
-    const ch = String.fromCharCode(byte);
-    token += /[A-Za-z0-9_-]/.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
-  }
-  return token;
+/** A file-name key for a text clip drawn over a picture clip: hex, so no id
+ *  leads out of the folder, and as short for a long id as for a short one. */
+function clipPairKey(pictureId: string, textId: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify([pictureId, textId]))
+    .digest('hex')
+    .slice(0, 16);
 }
 
 /** A disambiguating infix for intermediate filenames — `<tag>-` when a tag is
@@ -584,7 +583,10 @@ function clipChains(
   const segment = { startSec: clip.startSec, ratio };
 
   const wordFiles = (n: number, id: string): string =>
-    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${fileToken(id)}`);
+    resolve(
+      ctx.dir,
+      `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${clipPairKey(clip.id, id)}`,
+    );
 
   if (clip.kind === 'text') {
     const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
@@ -1063,10 +1065,10 @@ function wordLayout(
     return sum;
   };
   const line = drawnText(clip.text, style);
-  // FFmpeg orders a right-to-left line itself; laid out a word at a time, its
-  // words would read in the wrong order. A line break would put words on a
-  // second line, which one baseline can't hold.
-  if (isRightToLeft(line) || /[\n\r\v\f\u2028\u2029]/u.test(line)) return null;
+  // A line FFmpeg shapes or orders itself can't be placed a word at a time by
+  // its advances. A line break would put words on a second line, which one
+  // baseline can't hold.
+  if (!isDrawnByAdvances(line) || /[\n\r\v\f\u2028\u2029]/u.test(line)) return null;
   const found: { text: string; at: number; startSec: number }[] = [];
   let cursor = 0;
   for (const word of words) {
@@ -1108,11 +1110,16 @@ function wordLayout(
   return { pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })), y };
 }
 
-/** Whether text has Hebrew, Arabic or a script written like them, which
- *  export draws without a word highlight. */
-export function isRightToLeft(text: string): boolean {
-  return /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u.test(
-    text,
+/** Whether FFmpeg draws text letter after letter at their advances, so its
+ *  words can be placed one at a time: Latin, Greek, Cyrillic, Armenian,
+ *  Georgian, Chinese, Japanese and Korean, with no combining mark or bidi
+ *  control. Arabic, Hebrew, Devanagari, Thai and the like it shapes or orders
+ *  itself, and export draws them without a word highlight. */
+export function isDrawnByAdvances(text: string): boolean {
+  return (
+    /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Georgian}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\p{Script=Common}\p{Variation_Selector}]*$/u.test(
+      text,
+    ) && !/\p{Bidi_Control}/u.test(text)
   );
 }
 

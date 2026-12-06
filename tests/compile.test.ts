@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { type FontChoice, MissingFontError } from '../src/ffmpeg/font.js';
 import {
@@ -9,7 +9,7 @@ import {
   CompileError,
   clipFraming,
   compileTimeline,
-  isRightToLeft,
+  isDrawnByAdvances,
 } from '../src/timeline/compile.js';
 import {
   type Composition,
@@ -828,6 +828,7 @@ describe('compileTimeline — text over the picture (captions)', () => {
           [0x20, 0x20, 0.25],
           [0x41, 0x5a, 0.6],
           [0x5d0, 0x5ea, 0.5],
+          [0x900, 0x97f, 0.5],
           [0x2661, 0x2661, 0.8],
         ],
         { ascender: 0.8, descender: 0.2 },
@@ -994,56 +995,85 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(filters.map((f) => f.x)).toEqual([0, 105, 0, 105].map((x) => `(w-285)/2+${x}`));
     });
 
-    it('names word files by position, apart from any clip id', () => {
-      const plan = compileTimeline(
-        captioned([
-          timed({ highlight: { color: 'yellow' } }, spoken, { startSec: 0.5 }),
-          textClip({
-            id: 'c1-w0',
-            text: 'other',
-            startSec: 2,
-            durationSec: 1,
-            style: { anchor: 'top-center' },
-          }),
-        ]),
-        ctx({ fontFor }),
-      );
-      const paths = plan.steps[0]?.textFiles.map((f) => f.path) ?? [];
+    it('names word files apart from the line files, for the caption and the picture under it', () => {
+      const doc = captioned([
+        timed({ highlight: { color: 'yellow' } }, spoken, { startSec: 0.5 }),
+        textClip({
+          id: 'c1-w0',
+          text: 'other',
+          startSec: 2,
+          durationSec: 1,
+          style: { anchor: 'top-center' },
+        }),
+      ]);
+      const wordFiles = (comp: Composition) =>
+        (compileTimeline(comp, ctx({ fontFor })).steps[0]?.textFiles ?? [])
+          .map((f) => f.path)
+          .filter((p) => p.includes('tl-word-'));
+      const paths = compileTimeline(doc, ctx({ fontFor })).steps[0]?.textFiles.map((f) => f.path);
       expect(paths).toHaveLength(4);
       expect(new Set(paths).size).toBe(4);
-      // Named for the clip too, so two timelines rendered at once don't share them.
-      expect(paths.filter((p) => p.includes('tl-word-'))).toEqual(
-        [0, 1, 2].map((i) => `/ws/tl-word-0-1-c1-${i}.txt`),
-      );
+      const words = wordFiles(doc);
+      expect(words).toHaveLength(3);
+      for (const [i, path] of words.entries()) {
+        expect(path).toMatch(new RegExp(`^/ws/tl-word-0-1-[0-9a-f]{16}-${i}\\.txt$`));
+      }
+      // Another timeline rendered at once, with another picture under the
+      // same caption, writes files of its own.
+      const repictured = structuredClone(doc);
+      const picture = repictured.tracks[0]?.clips[0];
+      if (picture) picture.id = 'b';
+      expect(wordFiles(repictured).some((p) => words.includes(p))).toBe(false);
     });
 
-    it('keeps word files in the folder whatever the clip id', () => {
-      for (const id of ['/..', '../../x', 'a/b', 'a\\b', '..']) {
-        const plan = compileTimeline(
-          captioned([{ ...timed({ highlight: { color: 'yellow' } }), id }]),
-          ctx({ fontFor }),
-        );
-        const words = (plan.steps[0]?.textFiles ?? []).filter((f) => f.path.includes('tl-word-'));
-        expect(words, id).toHaveLength(3);
-        for (const file of words) expect(dirname(file.path), id).toBe('/ws');
-      }
+    it('keeps word files in the folder, and their names short, whatever the clip id', () => {
       const named = (id: string) =>
         compileTimeline(
           captioned([{ ...timed({ highlight: { color: 'yellow' } }), id }]),
           ctx({ fontFor }),
-        ).steps[0]?.textFiles.find((f) => f.path.includes('tl-word-'))?.path;
-      expect(named('a/b')).toBe('/ws/tl-word-0-1-a%2Fb-0.txt');
-      // Two ids never share a name.
-      expect(named('a_b')).not.toBe(named('a/b'));
-      expect(named('a%2Fb')).not.toBe(named('a/b'));
+        )
+          .steps[0]?.textFiles.map((f) => f.path)
+          .filter((p) => p.includes('tl-word-')) ?? [];
+      const seen = new Set<string>();
+      for (const id of ['/..', '../../x', 'a/b', 'a\\b', '..', 'a_b', 'é'.repeat(200)]) {
+        const paths = named(id);
+        expect(paths, id).toHaveLength(3);
+        for (const path of paths) {
+          expect(dirname(path), id).toBe('/ws');
+          expect(basename(path).length, id).toBeLessThan(40);
+          expect(seen.has(path), id).toBe(false);
+          seen.add(path);
+        }
+      }
     });
 
-    it('knows right-to-left scripts, in and past the Basic Multilingual Plane', () => {
-      for (const text of ['שלום', 'مرحبا', '\u{1E900}\u{1E901}', '\u{10D00}\u{10D01}']) {
-        expect(isRightToLeft(text), text).toBe(true);
+    it('knows the scripts FFmpeg draws letter after letter at their advances', () => {
+      for (const text of [
+        'hello',
+        'ONE BIG TRICK!',
+        'Привет',
+        'Γειά',
+        '你好，世界',
+        'こんにちは',
+        '안녕',
+        'café',
+        '♡\uFE0E',
+      ]) {
+        expect(isDrawnByAdvances(text), text).toBe(true);
       }
-      for (const text of ['hello', 'Привет', '你好', '😀']) {
-        expect(isRightToLeft(text), text).toBe(false);
+      // Right-to-left scripts, in and past the Basic Multilingual Plane, the
+      // scripts FFmpeg shapes, a combining mark and a bidi control.
+      for (const text of [
+        'שלום',
+        'مرحبا',
+        '\u{1E900}\u{1E901}',
+        '\u{10D00}\u{10D01}',
+        'नमस्ते',
+        'สวัสดี',
+        'cafe\u0301',
+        'a\u202Eb',
+      ]) {
+        expect(isDrawnByAdvances(text), text).toBe(false);
       }
     });
 
@@ -1078,6 +1108,20 @@ describe('compileTimeline — text over the picture (captions)', () => {
       ).toBe(1);
       // A line break, which one baseline can't hold.
       expect(count(timed(highlight, spoken, { text: 'one big\ntrick' }))).toBe(1);
+      // A line FFmpeg shapes itself: alone, each word would be drawn at the
+      // width of its letters unjoined.
+      expect(
+        count(
+          timed(
+            highlight,
+            [
+              { text: 'नमस्ते', startSec: 0 },
+              { text: 'दुनिया', startSec: 0.5 },
+            ],
+            { text: 'नमस्ते दुनिया' },
+          ),
+        ),
+      ).toBe(1);
       // A right-to-left line, whose words FFmpeg orders itself.
       expect(
         count(

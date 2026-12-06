@@ -8,7 +8,7 @@ import {
 } from '../ffmpeg/font.js';
 import {
   BOX_PADDING_PX,
-  isRightToLeft,
+  isDrawnByAdvances,
   POP_SCALE,
   speedFactor,
   TEXT_EDGE_PX,
@@ -256,9 +256,15 @@ export async function planCaptions(
   const face: FontChoice = { family: style.fontFamily, weight: style.fontWeight };
   const widthsFor = captionFonts(face);
   const drawn = (text: string): string => drawnText(text, style);
-  const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) =>
-    groupCaptions(
-      captionedWords(comp, transcript, clip),
+  const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) => {
+    const words = captionedWords(comp, transcript, clip);
+    // A word said across a plain split popped in on the clip before; the
+    // caption it starts here carries on without popping again.
+    const isFirstCarried =
+      Boolean(style.pop && plainSplitBefore(comp, clip)) &&
+      (transcript.words[words[0]?.index ?? -1]?.startSec ?? clip.sourceInSec) < clip.sourceInSec;
+    return groupCaptions(
+      words,
       clipEndSec(clip),
       maxWords,
       maxWidth,
@@ -267,7 +273,7 @@ export async function planCaptions(
       drawn,
       gapEm,
     ).map(
-      (cue): CompositionOp => ({
+      (cue, i): CompositionOp => ({
         op: 'addClip',
         trackId,
         clip: textClip({
@@ -277,17 +283,20 @@ export async function planCaptions(
           durationSec: roundMs(cue.endSec - cue.startSec),
           // A highlight draws the word being spoken, so it keeps when each is.
           ...(style.highlight && { words: wordTimes(cue) }),
-          style: fitCaptionStyle(
-            drawn(cue.text),
-            style,
-            comp,
-            widthsFor(drawn(cue.text)) ?? undefined,
-            (cue.words.length - 1) * wordGapPx(style),
-          ),
+          style: {
+            ...fitCaptionStyle(
+              drawn(cue.text),
+              style,
+              comp,
+              widthsFor(drawn(cue.text)) ?? undefined,
+              (cue.words.length - 1) * wordGapPx(style),
+            ),
+            ...(i === 0 && isFirstCarried && { pop: false }),
+          },
         }),
       }),
-    ),
-  );
+    );
+  });
 
   // The caption track sits above the picture, so the picture can't hide it; one
   // left under it (the picture moved up a track since) is lifted to the top.
@@ -317,9 +326,9 @@ export async function planCaptions(
     track: trackId,
     warnings: [
       ...fontFamilyNotes(face, lines),
-      ...(style.highlight && lines.some(isRightToLeft)
+      ...(style.highlight && lines.some((line) => !isDrawnByAdvances(line))
         ? [
-            'Captions in a right-to-left script are drawn without the word highlight, since FFmpeg orders their words itself; pick a style without one (bold-yellow, clean-box or one-word) for these.',
+            "Captions in a script FFmpeg shapes or orders itself (such as Arabic, Hebrew, Devanagari or Thai) are drawn without the word highlight, since their words can't be placed one at a time; pick a style without one (bold-yellow, clean-box or one-word) for these.",
           ]
         : []),
       ...(style.highlight && style.background
@@ -354,8 +363,18 @@ function popGrowth(style: Pick<TextStyle, 'pop'>): number {
  * mid-word; a split adds no word the clip before didn't show.
  */
 function captionedWords(comp: Composition, transcript: Transcript, clip: MediaClip): ClipWord[] {
+  const before = plainSplitBefore(comp, clip);
+  const listed = clipWords(transcript, clip);
+  if (!before) return listed;
+  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
+  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
+}
+
+/** The clip just before on a clip's track when it plays the source right up
+ *  to this one, so the two meet at a plain split. */
+function plainSplitBefore(comp: Composition, clip: MediaClip): MediaClip | undefined {
   const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
-  const before = (track?.clips ?? []).find(
+  return (track?.clips ?? []).find(
     (c): c is MediaClip =>
       c.kind === 'media' &&
       c.id !== clip.id &&
@@ -363,10 +382,6 @@ function captionedWords(comp: Composition, transcript: Transcript, clip: MediaCl
       Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
       Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
   );
-  const listed = clipWords(transcript, clip);
-  if (!before) return listed;
-  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
-  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
 }
 
 /** Where the next clip on a clip's track starts (Infinity when it's the last). */
