@@ -753,7 +753,7 @@ export function galleryMarkdown(entries: readonly GalleryEntry[] = GALLERY): str
     '',
     'Examples of editing presets, caption styles, split edits, and starter recipes on synthetic footage with hand-written transcripts. Frame times are rounded to a tenth of a timeline second.',
     '',
-    `The CLI commands below apply the edits shown. The examples start with a fresh timeline made with \`clip timeline new --width ${W} --height ${H} --fps ${FPS} --fit cover\`. Each uses the full ${HOST.lengthSec}-second host clip except the split edits, which use two trimmed clips. Captions, recipes, and speech-timed split edits use stored transcripts.`,
+    `The examples use a ${W}×${H} timeline that fills the frame (\`--fit cover\`), with the host's ${HOST.lengthSec}-second recording on it; the split edits use two trimmed clips. Under each still are the CLI commands for that edit. They show how to run it on your own transcribed recording: the times fit the sample's lines, so take yours from \`clip timeline transcribe\`. Captions, recipes and speech-timed split edits need a stored transcript.`,
     '',
     'Run `pnpm gallery` to rebuild the page and all stills locally or `pnpm gallery <name>` to rebuild the page and one still. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks it.',
   ];

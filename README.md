@@ -50,7 +50,7 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Export to Premiere Pro** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
 | **Render** | mp4 of the finished cut | `clip timeline export` |
 
-All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles, editing presets and starter recipes aren't in the UI yet. The [example gallery](docs/gallery.md) shows each caption style, editing preset, J- and L-cut and starter recipe on a sample video. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
+All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles, editing presets and starter recipes aren't in the UI yet. The [example gallery](https://github.com/MakeMyClip/editor/blob/main/docs/gallery.md) shows each caption style, editing preset, J- and L-cut and starter recipe on a sample video. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
 
 ---
 
