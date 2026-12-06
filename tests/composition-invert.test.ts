@@ -317,6 +317,24 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     expect(start(plain, 't1b')).toBeUndefined();
   });
 
+  it('setText restarts a split caption’s pop for new text and undo restores its origin', () => {
+    const split = applyOps(richDoc(), [
+      { op: 'setText', clipId: 't1', style: { pop: true } },
+      { op: 'splitClip', clipId: 't1', atSec: 1, newClipId: 't1b' },
+    ]);
+    const secondHalf = (doc: Composition) => doc.tracks[1]?.clips.find((c) => c.id === 't1b');
+    const edit: CompositionOp = { op: 'setText', clipId: 't1b', text: 'bye' };
+    expect(secondHalf(applyOp(split, { ...edit, text: 'hi' }))).toMatchObject({ popStartSec: -1 });
+    expect(secondHalf(applyOp(split, edit))).not.toHaveProperty('popStartSec');
+    expectRoundtrip(split, edit);
+    const [undo] = invertOp(split, edit);
+    expect(CompositionOpSchema.parse(undo)).toMatchObject({ popStartSec: -1 });
+
+    const explicit = { ...edit, popStartSec: -0.2 };
+    expect(secondHalf(applyOp(split, explicit))).toMatchObject({ popStartSec: -0.2 });
+    expectRoundtrip(split, explicit);
+  });
+
   it('splitClip (media) WITH a following transition', () => {
     expectRoundtrip(richDoc(), { op: 'splitClip', clipId: 'c1', atSec: 2, newClipId: 'c1b' });
   });

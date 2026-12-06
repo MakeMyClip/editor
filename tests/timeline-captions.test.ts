@@ -1051,6 +1051,66 @@ describe('caption_speech verb', () => {
     expect(lowered[1]).toMatchObject({ clip: { style: { margin: { y: 120 } } } });
   });
 
+  it.each(['word-highlight', 'word-box', 'one-word'] as const)(
+    '%s attaches closing punctuation to the spoken word without using its time',
+    async (preset) => {
+      currentDoc = cutRecording();
+      const transcripts = lookup(new Map([[M, transcriptOf(M, spoken('! Well , hello !)'))]]));
+      const plan = await planCaptions(currentDoc, { clipId: 'a', preset }, transcripts, counter());
+      const clips = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+      if (preset === 'one-word') {
+        expect(clips).toMatchObject([
+          { text: 'Well,', startSec: 0.4, durationSec: 0.75 },
+          { text: 'hello!)', startSec: 1.2, durationSec: 0.75 },
+        ]);
+      } else {
+        expect(clips).toMatchObject([
+          {
+            text: 'Well, hello!)',
+            startSec: 0.4,
+            words: [
+              { text: 'Well,', startSec: 0 },
+              { text: 'hello!)', startSec: 0.8 },
+            ],
+          },
+        ]);
+      }
+      const plain = await planCaptions(
+        currentDoc,
+        { clipId: 'a', preset: 'bold-yellow' },
+        transcripts,
+        counter(),
+      );
+      expect(applyOps(currentDoc, plain.ops).tracks[1]?.clips).toMatchObject([
+        { text: '!', startSec: 0 },
+        { text: 'Well, hello', startSec: 0.4 },
+        { text: '!)', startSec: 1.6 },
+      ]);
+    },
+  );
+
+  it('attaches punctuation across a source split and carries the spoken word’s pop', async () => {
+    currentDoc = applyOps(cutRecording(), [
+      { op: 'splitClip', clipId: 'a', atSec: 1, newClipId: 'a2' },
+    ]);
+    const transcript = transcriptOf(M, [
+      word(0, 'Hello', 0.8, 1.15),
+      word(1, '!', 1.2, 1.5),
+      word(2, 'Again', 1.6, 1.95),
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'one-word' },
+      lookup(new Map([[M, transcript]])),
+      counter(),
+    );
+    expect(applyOps(currentDoc, plan.ops).tracks[1]?.clips).toMatchObject([
+      { text: 'Hello!', startSec: 0.8 },
+      { text: 'Hello!', startSec: 1, popStartSec: -0.2 },
+      { text: 'Again', startSec: 1.6 },
+    ]);
+  });
+
   it("lights a caption's first word from its start, and no word before the one ahead", async () => {
     currentDoc = cutRecording();
     // "late" is said 10 ms before the clip ends, so its caption starts a frame
@@ -1097,6 +1157,22 @@ describe('caption_speech verb', () => {
     expect(popped.fontSize).toBeLessThanOrEqual(Math.floor((still.fontSize + 1) / 1.14));
   });
 
+  it('keeps the one-word landscape margin wide enough for an overridden shadow', async () => {
+    const comp = cutRecording();
+    const ops = await lowerVerb(
+      comp,
+      {
+        verb: 'caption_speech',
+        clipId: 'a',
+        style: 'one-word',
+        anchor: 'bottom-left',
+        shadow: { x: -60, y: 0, color: 'black' },
+      },
+      verbCtx(),
+    );
+    expect(ops[1]).toMatchObject({ clip: { style: { margin: { x: 69, y: 432 } } } });
+  });
+
   it('warns that right-to-left captions are drawn without the word highlight', async () => {
     currentDoc = cutRecording();
     const hebrew = lookup(new Map([[M, transcriptOf(M, spoken('שלום עולם'))]]));
@@ -1120,6 +1196,20 @@ describe('caption_speech verb', () => {
       counter(),
     );
     expect(latin.warnings.join(' ')).not.toMatch(/shapes or orders/);
+  });
+
+  it.each(['\t', '\n'])('warns that %j prevents a word highlight', async (separator) => {
+    currentDoc = cutRecording();
+    const transcript = transcriptOf(M, spoken(`hello${separator}there again`));
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'word-highlight' },
+      lookup(new Map([[M, transcript]])),
+      counter(),
+    );
+    expect(plan.warnings).toContainEqual(
+      expect.stringMatching(/tabs or line breaks.*drawn without the word highlight/),
+    );
   });
 
   it('warns when one clip has more highlighted words than export highlights', async () => {

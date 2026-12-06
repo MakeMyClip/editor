@@ -8,13 +8,13 @@ import {
 } from '../ffmpeg/font.js';
 import {
   BOX_PADDING_PX,
-  isDrawnByAdvances,
   POP_SCALE,
   picturesPastHighlightBudget,
   speedFactor,
   TEXT_EDGE_PX,
   videoLayers,
   wordGapPx,
+  wordLayoutTextIssue,
 } from './compile.js';
 import {
   type Anchor,
@@ -250,7 +250,8 @@ export async function planCaptions(
   const look = request.preset ? captionLook(request.preset, comp) : undefined;
   const maxWords = request.maxWords ?? look?.maxWords ?? DEFAULT_CAPTION_WORDS;
   // The margins are made for what is drawn, the options included.
-  const style = defaultCaptionStyle(comp, { ...look?.style, ...request.style });
+  const { margin: presetMargin, ...lookStyle } = look?.style ?? {};
+  const style = defaultCaptionStyle(comp, { ...lookStyle, ...request.style }, presetMargin);
   // A pop draws the line larger at first, and a highlight box widens the
   // gaps between words, which the line must fit too.
   const maxWidth = captionWidthBudget(comp, style) / popGrowth(style);
@@ -265,7 +266,13 @@ export async function planCaptions(
   // end on a word said on across one, into the clip after.
   const splitEnds: number[] = [];
   const runOn: TextClip[] = [];
-  const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) => {
+  const timedTranscripts = new Map<Transcript, Transcript>();
+  const added: CompositionOp[] = sources.flatMap(({ clip, transcript: original }) => {
+    const transcript =
+      style.highlight || request.preset === 'one-word'
+        ? (timedTranscripts.get(original) ?? withAttachedPunctuation(original))
+        : original;
+    timedTranscripts.set(original, transcript);
     const words = captionedWords(comp, transcript, clip);
     const isFirstCarried =
       Boolean(plainSplitBefore(comp, clip)) &&
@@ -401,6 +408,7 @@ export async function planCaptions(
   const lines = added.flatMap((op) =>
     op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
   );
+  const layoutIssues = new Set(style.highlight ? lines.map(wordLayoutTextIssue) : []);
   return {
     ops:
       added.length > 0 || removed > 0 || lift || repopOps.length > 0
@@ -411,9 +419,14 @@ export async function planCaptions(
     track: trackId,
     warnings: [
       ...fontFamilyNotes(face, lines),
-      ...(style.highlight && lines.some((line) => !isDrawnByAdvances(line))
+      ...(layoutIssues.has('script')
         ? [
             "Captions in a script FFmpeg shapes or orders itself (such as Arabic, Hebrew, Devanagari or Thai) are drawn without the word highlight, since their words can't be placed one at a time; pick a style without one (bold-yellow, clean-box or one-word) for these.",
+          ]
+        : []),
+      ...(layoutIssues.has('spacing')
+        ? [
+            "Captions with tabs or line breaks are drawn without the word highlight, since it places words along one line and can't use tab stops.",
           ]
         : []),
       ...overBudget,
@@ -547,7 +560,11 @@ export function safeArea(comp: Composition): { side: number; bottom: number } {
 
 /** Captions sized to the canvas: white on a dark box unless `look` says
  *  otherwise, near the bottom, and on a portrait canvas inside its safe area. */
-export function defaultCaptionStyle(comp: Composition, look: Partial<TextStyle> = {}): TextStyle {
+export function defaultCaptionStyle(
+  comp: Composition,
+  look: Partial<TextStyle> = {},
+  presetMargin?: TextStyle['margin'],
+): TextStyle {
   const style: TextStyle = {
     fontSize: Math.round(Math.min(comp.width, comp.height) / 20),
     color: 'white',
@@ -559,17 +576,24 @@ export function defaultCaptionStyle(comp: Composition, look: Partial<TextStyle> 
   if (comp.height <= comp.width) {
     // Text keeps 40 px from the edges, which holds the usual box; a box,
     // outline or shadow reaching further moves it in to stay on the canvas.
-    if (look.margin || (reach.x <= TEXT_EDGE_PX && reach.y <= TEXT_EDGE_PX)) return style;
+    if (look.margin || (!presetMargin && reach.x <= TEXT_EDGE_PX && reach.y <= TEXT_EDGE_PX))
+      return style;
     return {
       ...style,
-      margin: { x: Math.max(TEXT_EDGE_PX, reach.x), y: Math.max(TEXT_EDGE_PX, reach.y) },
+      margin: {
+        x: Math.max(presetMargin?.x ?? TEXT_EDGE_PX, reach.x),
+        y: Math.max(presetMargin?.y ?? TEXT_EDGE_PX, reach.y),
+      },
     };
   }
   // A box, outline or shadow reaches past the text, so the text keeps that
   // much further in for all of it to stay inside the safe area too. A margin
   // asked for sets the distance from the bottom (or top) edge only.
   const { side, bottom } = safeArea(comp);
-  return { ...style, margin: { x: side + reach.x, y: look.margin?.y ?? bottom + reach.y } };
+  return {
+    ...style,
+    margin: { x: side + reach.x, y: look.margin?.y ?? presetMargin?.y ?? bottom + reach.y },
+  };
 }
 
 /** How far caption text keeps from the side edges: inside the safe area with
@@ -752,7 +776,22 @@ function shownMs(startSec: number, endSec: number): number {
 // ー are Common by script but belong to kana.
 const NO_SPACE_SCRIPT =
   /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/u;
-const CLOSING_PUNCTUATION = /^[,.!?;:%)\]}。，、！？：；）」』]/u;
+const CLOSING_PUNCTUATION = /^[,.!?;:%)\]}。，、！？：；）」』]+/u;
+
+function withAttachedPunctuation(transcript: Transcript): Transcript {
+  const words: Transcript['words'] = [];
+  // Attach marks before clipping so a cut between a word and its punctuation
+  // doesn't leave the punctuation on its own or remove it from the word.
+  for (const word of transcript.words) {
+    if (word.text.match(CLOSING_PUNCTUATION)?.[0] === word.text) {
+      const previous = words.at(-1);
+      if (previous) previous.text += word.text;
+    } else {
+      words.push({ ...word });
+    }
+  }
+  return { ...transcript, words };
+}
 
 /** Join words with spaces, except between Chinese/Japanese characters (written
  *  without them) and before closing punctuation. */

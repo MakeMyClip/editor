@@ -1059,17 +1059,20 @@ function textDrawing(
 function isLaidOutByWord(clip: TextClip): boolean {
   const { style, words } = clip;
   const { highlight } = style;
-  const line = drawnText(clip.text, style);
   // FFmpeg sizes a line's box from the line as it shapes it, which can kern
   // it narrower than the words placed by their advances, leaving a word
-  // outside the box. A line FFmpeg shapes or orders itself can't be placed a
-  // word at a time by its advances. A line break would put words on a second
-  // line, which one baseline can't hold, and a tab uses a tab stop.
+  // outside the box.
   return (
     Boolean(words?.length && (highlight?.color || highlight?.background) && !style.background) &&
-    isDrawnByAdvances(line) &&
-    !/[\t\n\r\v\f\u2028\u2029]/u.test(line)
+    wordLayoutTextIssue(drawnText(clip.text, style)) === undefined
   );
+}
+
+export function wordLayoutTextIssue(text: string): 'script' | 'spacing' | undefined {
+  if (!isDrawnByAdvances(text)) return 'script';
+  // The layout has one baseline and places words by advances, so it can't
+  // follow a line break or a tab stop.
+  if (/[\t\n\r\v\f\u2028\u2029]/u.test(text)) return 'spacing';
 }
 
 /** Where each of a text clip's words sits in its drawn line, or null when the

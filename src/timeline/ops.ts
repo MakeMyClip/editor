@@ -74,7 +74,8 @@ export type CompositionOp =
       /** The words' timings, or null to drop them; a text change without them
        *  drops them too, since they spell the old text. */
       words?: TextWord[] | null;
-      /** When its pop-in started (see `TextClip.popStartSec`), or null to drop it. */
+      /** When its pop-in started (see `TextClip.popStartSec`). Null or a text
+       *  change without a new origin drops the previous origin. */
       popStartSec?: number | null;
       style?: z.input<typeof TextStylePatchSchema>;
       /** Replace the whole style instead of merging (how undo restores it). */
@@ -336,15 +337,17 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
       if (clip.kind !== 'text') {
         throw new CompositionOpError(`setText only applies to text clips, not "${clip.kind}".`);
       }
+      const isTextChanged = op.text !== undefined && op.text !== clip.text;
       if (op.words !== undefined) {
         if (op.words === null) delete clip.words;
         else clip.words = op.words;
-      } else if (op.text !== undefined && op.text !== clip.text) {
+      } else if (isTextChanged) {
         delete clip.words;
       }
       if (op.text !== undefined) clip.text = op.text;
       if (op.popStartSec === null) delete clip.popStartSec;
       else if (op.popStartSec !== undefined) clip.popStartSec = op.popStartSec;
+      else if (isTextChanged) delete clip.popStartSec;
       if (op.style) {
         // Skip keys present but undefined, as setTransform does: the op log's
         // JSON drops them, so a redo after a reload wouldn't apply them either.
@@ -569,7 +572,9 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
           ...(op.text !== undefined || op.words !== undefined
             ? { words: clip.words ? structuredClone(clip.words) : null }
             : {}),
-          ...(op.popStartSec !== undefined ? { popStartSec: clip.popStartSec ?? null } : {}),
+          ...(op.popStartSec !== undefined || (op.text !== undefined && op.text !== clip.text)
+            ? { popStartSec: clip.popStartSec ?? null }
+            : {}),
           ...(op.style ? { style: structuredClone(clip.style), replaceStyle: true } : {}),
         },
       ];
