@@ -1,7 +1,15 @@
 import { z } from 'zod';
-import { type Composition, compositionDuration, type Fit } from './composition.js';
+import { isPictureShorterThanFrame, pictureClips, speedFactor, videoLayers } from './compile.js';
+import {
+  type Clip,
+  type Composition,
+  clipDuration,
+  compositionDuration,
+  type Fit,
+  type Transition,
+} from './composition.js';
 import { sourceRate } from './interchange-layout.js';
-import { applyOps, type CompositionOp } from './ops.js';
+import type { CompositionOp } from './ops.js';
 import { planReframe } from './reframe.js';
 import type { MediaId } from './schema.js';
 
@@ -264,7 +272,7 @@ export function targetFit(target: TargetName): Fit {
 
 export interface TargetRequest {
   target: TargetName;
-  /** Horizontal position for every media clip now on the timeline (0 left, 1 right). */
+  /** Horizontal alignment for media on the picture track (0 left, 1 right). */
   x?: number;
 }
 
@@ -278,8 +286,20 @@ export interface TargetPlan {
   warnings: string[];
 }
 
-/** A media source's recorded frame rate, or undefined when unknown or not video. */
-export type FrameRateLookup = (mediaId: MediaId) => number | undefined;
+/** Recorded frame rate (0 for a still image), null for audio-only media, or
+ *  undefined when unknown. */
+export type FrameRateLookup = (mediaId: MediaId) => number | null | undefined;
+
+/** Whether planning `target` on `comp` reads the sources' recorded frame
+ *  rates, so a caller can skip loading the media registry when it doesn't. */
+export function needsRecordedRates(comp: Composition, target: TargetName): boolean {
+  return (
+    definition(target).frameRateRule === 'recorded' &&
+    comp.tracks.some(
+      (track) => track.kind === 'video' && track.clips.some((clip) => clip.kind === 'media'),
+    )
+  );
+}
 
 /**
  * Ops that set a timeline to a platform target, and the warnings for what the
@@ -294,11 +314,21 @@ export function planTarget(
   const target = definition(request.target);
   const fit = targetFit(target.name);
   const warnings: string[] = [];
+  const { picture } = videoLayers(comp);
+  const clips = picture ? [...picture.clips].sort((a, b) => a.startSec - b.startSec) : [];
 
   const framed = planReframe(comp, { ...target.canvas, fit, x: request.x });
   const ops = [...framed.ops];
 
   const fps = targetFps(comp, target, frameRates, warnings);
+  if (fps < comp.fps) {
+    const short = shortenedSplitPicture(clips, comp.fps, fps);
+    if (short) {
+      warnings.push(
+        `At ${fps} fps, split edits leave clip "${short.id}" with less than one frame of picture. Shorten the split edits before exporting.`,
+      );
+    }
+  }
   if (fps !== comp.fps) {
     const canvas = ops.find(
       (op): op is Extract<CompositionOp, { op: 'setCanvas' }> => op.op === 'setCanvas',
@@ -317,14 +347,18 @@ export function planTarget(
   );
   if (resized && texts > 0) {
     warnings.push(
-      `${texts} text clip${texts === 1 ? ' was' : 's were'} made for the ${comp.width}x${comp.height} canvas and keep that size and placement on ${target.canvas.width}x${target.canvas.height}. Make the captions again, and place titles and cards again.`,
+      `${texts} text clip${texts === 1 ? ' keeps its font size' : 's keep their font sizes'} and positioning settings when the canvas changes from ${comp.width}x${comp.height} to ${target.canvas.width}x${target.canvas.height}. Regenerate captions and check the placement of titles and cards.`,
     );
   }
 
-  const durationSec = compositionDuration(applyOps(comp, ops));
-  const broken = target.lengths.find((limit) => durationSec > limit.overSec);
+  const durationSec = picture
+    ? playbackDuration(clips, picture.transitions)
+    : compositionDuration(comp);
+  // An exact limit can pick up floating-point error when clip times are added.
+  const broken = target.lengths.find((limit) => durationSec - limit.overSec > 1e-6);
   if (broken) {
-    warnings.push(`The timeline runs ${clock(durationSec)}; ${broken.warning}`);
+    const duration = Math.round(durationSec) === broken.overSec ? 'just over ' : '';
+    warnings.push(`The timeline runs ${duration}${clock(durationSec)}; ${broken.warning}`);
   }
 
   return {
@@ -335,6 +369,32 @@ export function planTarget(
     clipIds: framed.clipIds,
     warnings,
   };
+}
+
+function playbackDuration(clips: Clip[], transitions: Transition[]): number {
+  // The mp4 plays the picture sequence at edited speeds. Crossfades overlap
+  // adjacent clips, and text overlay tracks never extend the export.
+  const overlaps = new Map(transitions.map((t) => [t.afterClipId, t.durationSec]));
+  let durationSec = 0;
+  let overlap = 0;
+  for (const clip of clips) {
+    const speed = clip.kind === 'media' ? speedFactor(clip.effects) : 1;
+    durationSec = durationSec - overlap + clipDuration(clip) / speed;
+    overlap = overlaps.get(clip.id) ?? 0;
+  }
+  return durationSec;
+}
+
+function shortenedSplitPicture(clips: Clip[], beforeFps: number, fps: number): Clip | undefined {
+  const hasSplit = (clip: Clip | undefined): boolean =>
+    clip?.kind === 'media' && Boolean(clip.pictureOffsetSec);
+  if (!clips.some(hasSplit)) return undefined;
+  return pictureClips(clips).find(
+    (picture, i) =>
+      (hasSplit(clips[i]) || hasSplit(clips[i + 1])) &&
+      isPictureShorterThanFrame(picture, fps) &&
+      !isPictureShorterThanFrame(picture, beforeFps),
+  );
 }
 
 function targetFps(
@@ -350,12 +410,16 @@ function targetFps(
       // 29.97 is what phones and cameras call 30.
       return comp.fps >= (REELS_MIN_FPS * 1000) / 1001 - 0.005 ? comp.fps : REELS_MIN_FPS;
     case 'recorded': {
-      const rates = recordedRates(comp, frameRates);
+      const { rates, hasUnknownRate } = recordedRates(comp, frameRates);
       const [only] = rates;
-      if (rates.length === 1 && only !== undefined) return only;
+      if (rates.length === 1 && only !== undefined && !hasUnknownRate) return only;
       if (rates.length > 1) {
         warnings.push(
           `The sources were recorded at ${rates.join(', ')} fps; ${target.platform} asks for the recorded frame rate, so the canvas stays at ${comp.fps} fps.`,
+        );
+      } else if (hasUnknownRate) {
+        warnings.push(
+          `The recorded frame rate is unknown for one or more sources; ${target.platform} asks for the recorded frame rate, so the canvas stays at ${comp.fps} fps.`,
         );
       }
       return comp.fps;
@@ -363,19 +427,28 @@ function targetFps(
   }
 }
 
-/** The distinct recorded frame rates of the media on the timeline, each as a
- *  standard rate (29.97, 30, 59.94, …) or, for a phone's variable rate, its
- *  whole-number rounding. */
-function recordedRates(comp: Composition, frameRates: FrameRateLookup): number[] {
-  const rates = new Set<number>();
+function recordedRates(
+  comp: Composition,
+  frameRates: FrameRateLookup,
+): { rates: number[]; hasUnknownRate: boolean } {
+  const sources = new Set<MediaId>();
   for (const track of comp.tracks) {
+    if (track.kind !== 'video') continue;
     for (const clip of track.clips) {
-      if (clip.kind !== 'media') continue;
-      const rate = sourceRate(frameRates(clip.mediaId) ?? 0);
-      if (rate) rates.add(Math.round((rate.den / rate.num) * 1000) / 1000);
+      if (clip.kind === 'media') sources.add(clip.mediaId);
     }
   }
-  return [...rates].sort((a, b) => a - b);
+  const rates = new Set<number>();
+  let hasUnknownRate = false;
+  for (const mediaId of sources) {
+    const fps = frameRates(mediaId);
+    // Audio and still images have no rate to follow.
+    if (fps === null || fps === 0) continue;
+    const rate = sourceRate(fps ?? 0);
+    if (rate) rates.add(Math.round((rate.den / rate.num) * 1000) / 1000);
+    else hasUnknownRate = true;
+  }
+  return { rates: [...rates].sort((a, b) => a - b), hasUnknownRate };
 }
 
 function definition(name: TargetName): TargetDefinition {

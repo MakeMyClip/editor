@@ -46,7 +46,7 @@ import { MAIN_TIMELINE, type MediaId, type MediaRef, TimelineIdSchema } from './
 import { checkShortTimelines, planShort, type SpeechLevelsLookup } from './shorts.js';
 import { SensitivitySchema, type SilenceCut } from './silence.js';
 import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
-import { planTarget, TARGET_CATALOG, TargetNameSchema } from './targets.js';
+import { needsRecordedRates, planTarget, TARGET_CATALOG, TargetNameSchema } from './targets.js';
 import {
   clipWords,
   findRetakes,
@@ -503,10 +503,10 @@ const EDITABLE_VERB_SCHEMAS = [
       'Normalize the exported mp4 to this integrated loudness in LUFS: -14 for YouTube, Shorts, Reels and TikTok, -16 for podcasts. null turns it off. Applies to mp4 export only.',
     ),
   }),
-  z.object({
+  z.strictObject({
     verb: z.literal('set_target'),
     target: TargetNameSchema.describe(
-      `Platform to make the timeline ready for, in one edit (canvas, fill, frame rate, loudness); warnings name what it breaks, such as length. Run it again after later edits to re-check.\n${TARGET_CATALOG.map(
+      `Platform to make the timeline ready for, in one edit: canvas, fill, frame rate and the editor's -14 LUFS (no platform publishes a level). Warnings name what the platform won't take, such as the length; run it again after later edits to re-check.\n${TARGET_CATALOG.map(
         (t) => `- ${t.name}: ${t.summary}`,
       ).join('\n')}`,
     ),
@@ -516,7 +516,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .max(1)
       .optional()
       .describe(
-        'Horizontal position for every media clip now on the timeline: 0 shows the left edge of the source, 0.5 the center, 1 the right edge. Put the speaker in frame on a vertical target.',
+        'Horizontal position of the picture on every media clip now on the timeline: 0 shows the left edge of the source, 0.5 the center, 1 the right edge. Keeps the speaker in frame on a vertical target.',
       ),
   }),
   z.object({
@@ -943,8 +943,11 @@ export async function lowerVerb(
         ? []
         : [{ op: 'setLoudness', targetLufs: verb.targetLufs }];
     case 'set_target': {
-      const refs = (await ctx.mediaRefs?.()) ?? new Map<MediaId, MediaRef>();
-      const plan = planTarget(comp, verb, (mediaId) => refs.get(mediaId)?.video?.fps);
+      const refs = needsRecordedRates(comp, verb.target) ? await ctx.mediaRefs?.() : undefined;
+      const plan = planTarget(comp, verb, (mediaId) => {
+        const video = refs?.get(mediaId)?.video;
+        return video === null ? null : video?.fps;
+      });
       for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;
     }

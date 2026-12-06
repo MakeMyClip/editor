@@ -83,7 +83,13 @@ import { MAIN_TIMELINE, TimelineIdSchema } from './timeline/schema.js';
 import { checkShortTimelines, planShort, type ShortRange } from './timeline/shorts.js';
 import { analyzeSilence, DEFAULT_SENSITIVITY, SensitivitySchema } from './timeline/silence.js';
 import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/split-edit.js';
-import { planTarget, TARGET_CATALOG, TargetNameSchema, targetEntry } from './timeline/targets.js';
+import {
+  needsRecordedRates,
+  planTarget,
+  TARGET_CATALOG,
+  TargetNameSchema,
+  targetEntry,
+} from './timeline/targets.js';
 import {
   clipWords,
   findRetakes,
@@ -126,7 +132,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline preset <hook-title|hook-card> <fromSec> <toSec> --text T [--font-family F] [--dry-run]
   clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]
   clip timeline loudness <-14|-16|LUFS|off>
-  clip timeline targets [<name>]
+  clip timeline targets [tiktok|reels|shorts|youtube]
   clip timeline target <tiktok|reels|shorts|youtube> [--x 0..1] [--dry-run]
   clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
   clip timeline list
@@ -834,13 +840,13 @@ export async function runTimeline(args: string[]): Promise<void> {
           `Usage: clip timeline target <${TargetNameSchema.options.join('|')}> [--x 0..1] [--dry-run]`,
         );
       }
+      const x = optionalNum('x', flags.x);
       const comp = await readComposition(timeline);
-      const refs = await buildMediaRefs();
-      const plan = planTarget(
-        comp,
-        { target: target.data, x: optionalNum('x', flags.x) },
-        (mediaId) => refs.get(mediaId)?.video?.fps,
-      );
+      const refs = needsRecordedRates(comp, target.data) ? await buildMediaRefs() : undefined;
+      const plan = planTarget(comp, { target: target.data, x }, (mediaId) => {
+        const video = refs?.get(mediaId)?.video;
+        return video === null ? null : video?.fps;
+      });
       const { ops, ...report } = plan;
       if (flags['dry-run'] || ops.length === 0) {
         out({ ...report, applied: false, ...(flags['dry-run'] ? { dryRun: true } : {}) });

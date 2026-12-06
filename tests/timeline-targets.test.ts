@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runTimeline } from '../src/cli-timeline.js';
+import { checkExportable } from '../src/timeline/compile.js';
 import { type Composition, emptyComposition } from '../src/timeline/composition.js';
+import {
+  readComposition,
+  redoDocOp,
+  resetComposition,
+  undoLastDocOp,
+} from '../src/timeline/document-store.js';
 import {
   applyOps,
   type CompositionOp,
@@ -100,7 +111,25 @@ describe('planTarget', () => {
   });
 
   it('keeps the canvas rate when no source reports one', () => {
-    expect(planTarget(doc({ fps: 24 }), { target: 'youtube' }, noRates).canvas.fps).toBe(24);
+    const plan = planTarget(doc({ fps: 24 }), { target: 'youtube' }, noRates);
+    expect(plan.canvas.fps).toBe(24);
+    expect(plan.warnings).toEqual([expect.stringMatching(/recorded frame rate is unknown/)]);
+  });
+
+  it('keeps the canvas rate when only some sources report a recorded rate', () => {
+    const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, rates({ [A]: 60 }));
+    expect(plan.canvas.fps).toBe(30);
+    expect(plan.warnings).toEqual([expect.stringMatching(/recorded frame rate is unknown/)]);
+  });
+
+  it('follows the video when a still image sits beside it', () => {
+    const plan = planTarget(doc({}, [A, B]), { target: 'shorts' }, rates({ [A]: 60, [B]: 0 }));
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.warnings).toEqual([]);
+  });
+
+  it('omits the recorded-rate warning when there is no media', () => {
+    expect(planTarget(emptyComposition(), { target: 'youtube' }, noRates).warnings).toEqual([]);
   });
 
   it('raises Reels to 30 fps but keeps 29.97 and faster rates', () => {
@@ -146,7 +175,7 @@ describe('planTarget', () => {
     expect(() => planTarget(moving, { target: 'youtube' }, noRates)).toThrow(ReframeError);
   });
 
-  it('warns that text placed for another canvas keeps its size and placement', () => {
+  it('warns that text retains its styling and may be misplaced on a resized canvas', () => {
     const captioned = doc({}, [A], 10, [
       { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
       {
@@ -161,10 +190,98 @@ describe('planTarget', () => {
       },
     ]);
     expect(planTarget(captioned, { target: 'tiktok' }, noRates).warnings).toEqual([
-      '2 text clips were made for the 1920x1080 canvas and keep that size and placement on 1080x1920. Make the captions again, and place titles and cards again.',
+      '2 text clips keep their font sizes and positioning settings when the canvas changes from 1920x1080 to 1080x1920. Regenerate captions and check the placement of titles and cards.',
     ]);
     // Same canvas: nothing moved under the text.
-    expect(planTarget(captioned, { target: 'youtube' }, noRates).warnings).toEqual([]);
+    expect(planTarget(captioned, { target: 'youtube' }, rates({ [A]: 30 })).warnings).toEqual([]);
+  });
+
+  it.each([
+    [200, 2, []],
+    [100, 0.5, [expect.stringContaining('3:20')]],
+  ] as const)('checks played length for a %ds clip at %sx speed', (sec, factor, warnings) => {
+    const sped = doc({}, [A], sec, [
+      { op: 'addEffect', clipId: 'c0', effect: { type: 'speed', factor } },
+    ]);
+    expect(planTarget(sped, { target: 'shorts' }, rates({ [A]: 30 })).warnings).toEqual(warnings);
+  });
+
+  it('subtracts an active transition and ignores a dangling one in the length check', () => {
+    const blended = doc({}, [A, B], 90.5, [
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'c0', kind: 'fade', durationSec: 2 },
+      },
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'c1', kind: 'fade', durationSec: 2 },
+      },
+    ]);
+    const recorded = rates({ [A]: 30, [B]: 30 });
+    expect(planTarget(blended, { target: 'shorts' }, recorded).warnings).toEqual([]);
+    const dangling = applyOps(blended, [
+      { op: 'removeTransition', trackId: 'v0', afterClipId: 'c0' },
+    ]);
+    expect(planTarget(dangling, { target: 'shorts' }, recorded).warnings).toEqual([
+      expect.stringContaining('3:01'),
+    ]);
+  });
+
+  it('does not count a caption that ends past the last frame as extra video', () => {
+    const overlay = doc({ width: 1080, height: 1920, fit: 'cover' }, [A], 180, [
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'captions',
+        clip: textClip({ id: 'tail', text: 'Bye', durationSec: 1, startSec: 179.5 }),
+      },
+    ]);
+    expect(planTarget(overlay, { target: 'shorts' }, rates({ [A]: 30 })).warnings).toEqual([]);
+  });
+
+  it('says the timeline is just over the limit when rounding hides the excess', () => {
+    const plan = planTarget(doc({}, [A], 180.25), { target: 'shorts' }, rates({ [A]: 30 }));
+    expect(plan.warnings).toEqual([expect.stringContaining('runs just over 3:00')]);
+  });
+
+  it('does not warn when fractional source trims sum to exactly three minutes', () => {
+    const atLimit = doc({}, [A], 0.4, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'c1',
+          mediaId: A,
+          sourceInSec: 0.7,
+          sourceOutSec: 180.3,
+          startSec: 0.4,
+        }),
+      },
+    ]);
+    expect(planTarget(atLimit, { target: 'shorts' }, rates({ [A]: 30 })).warnings).toEqual([]);
+  });
+
+  it('warns when the target rate makes a split edit too short to export', () => {
+    const split = doc({ fps: 60 }, [A], 10, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'c1', mediaId: A, sourceOutSec: 0.52, startSec: 10 }),
+      },
+      { op: 'setSplitEdit', clipId: 'c1', pictureOffsetSec: 0.5 },
+    ]);
+    const media = new Map([[A, { path: '/a.mp4', hasAudio: false, durationSec: 11 }]]);
+    expect(checkExportable(split, media, '/').exportable).toBe(true);
+
+    const plan = planTarget(split, { target: 'youtube' }, rates({ [A]: 24 }));
+    expect(checkExportable(applyOps(split, plan.ops), media, '/').blockers).toEqual([
+      expect.stringContaining('less than a frame of picture'),
+    ]);
+    expect(plan.warnings).toEqual([
+      'At 24 fps, split edits leave clip "c1" with less than one frame of picture. Shorten the split edits before exporting.',
+    ]);
   });
 
   it.each([
@@ -202,10 +319,11 @@ describe('planTarget', () => {
   ] as const)(
     '%s: warns past %d s only, with the most severe limit broken',
     (target, limitSec, overSec, warning) => {
-      const at = planTarget(doc({}, [A], limitSec), { target }, noRates).warnings;
+      const recorded = rates({ [A]: 30 });
+      const at = planTarget(doc({}, [A], limitSec), { target }, recorded).warnings;
       expect(at.length).toBeLessThanOrEqual(1);
       expect(at.some((w) => w.endsWith(warning.split('; ')[1] ?? ''))).toBe(false);
-      expect(planTarget(doc({}, [A], overSec), { target }, noRates).warnings).toEqual([warning]);
+      expect(planTarget(doc({}, [A], overSec), { target }, recorded).warnings).toEqual([warning]);
     },
   );
 });
@@ -238,6 +356,61 @@ describe('TARGET_CATALOG', () => {
     expect(entry).not.toHaveProperty('lengths');
     expect(entry).not.toHaveProperty('frameRateRule');
     expect(targetEntry('vimeo')).toBeUndefined();
+  });
+});
+
+describe('clip timeline target and targets', () => {
+  let workspace: string;
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'mmc-target-'));
+    vi.stubEnv('MAKEMYCLIP_WORKSPACE', workspace);
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  it('applies targets that keep or raise the canvas rate without reading the media registry', async () => {
+    await resetComposition(doc({ fps: 25 }), 'cut');
+    await writeFile(join(workspace, 'session.json'), '{');
+    await runTimeline(['target', 'tiktok', '--timeline', 'cut']);
+    expect((await readComposition('cut')).fps).toBe(25);
+    await runTimeline(['target', 'reels', '--timeline', 'cut']);
+    expect((await readComposition('cut')).fps).toBe(30);
+  });
+
+  it('applies a recorded-rate target to an empty timeline without reading the media registry', async () => {
+    await resetComposition(emptyComposition({ fps: 25 }));
+    await writeFile(join(workspace, 'session.json'), '{');
+    await runTimeline(['target', 'shorts']);
+    expect(await readComposition()).toMatchObject({ width: 1080, height: 1920, fps: 25 });
+  });
+
+  it('dry-runs, applies, undoes and redoes a target on a named timeline', async () => {
+    const before = await resetComposition(doc({ fps: 25 }), 'cut');
+    await runTimeline(['target', 'reels', '--timeline', 'cut', '--x', '0.2', '--dry-run']);
+    expect(await readComposition('cut')).toEqual(before);
+
+    await runTimeline(['target', 'reels', '--timeline', 'cut', '--x', '0.2']);
+    const after = await readComposition('cut');
+    expect(after).toMatchObject({
+      width: 1080,
+      height: 1920,
+      fit: 'cover',
+      fps: 30,
+      loudness: { targetLufs: -14 },
+    });
+    expect(after.tracks[0]?.clips[0]?.transform?.x).toBe(0.2);
+    const undone = await undoLastDocOp('cut');
+    expect(undone.undone).toBe(true);
+    expect(undone.doc).toEqual({ ...before, rev: undone.doc.rev });
+    const redone = await redoDocOp('cut');
+    expect(redone.redone).toBe(true);
+    expect(redone.doc).toEqual({ ...after, rev: redone.doc.rev });
   });
 });
 
@@ -277,5 +450,22 @@ describe('set_target verb', () => {
     expect(warnings).toEqual([
       'The timeline runs 3:20; YouTube counts square and vertical videos up to 3 minutes as Shorts.',
     ]);
+
+    const mediaRefs = vi.fn(async () => {
+      throw new Error('the media registry is unavailable');
+    });
+    for (const target of ['tiktok', 'reels'] as const) {
+      await expect(
+        lowerVerb(doc(), { verb: 'set_target', target }, { ...ctx, mediaRefs }),
+      ).resolves.toContainEqual({ op: 'setLoudness', targetLufs: -14 });
+    }
+    await expect(
+      lowerVerb(
+        emptyComposition(),
+        { verb: 'set_target', target: 'shorts' },
+        { ...ctx, mediaRefs },
+      ),
+    ).resolves.toContainEqual({ op: 'setLoudness', targetLufs: -14 });
+    expect(mediaRefs).not.toHaveBeenCalled();
   });
 });

@@ -212,6 +212,14 @@ describe('MCP server', () => {
         fps: 30,
         fit: 'contain',
       });
+
+      const beforeInvalidTarget = await readComposition();
+      const invalidTarget = await client.callTool({
+        name: 'timeline_edit',
+        arguments: { verbs: [{ verb: 'set_target', target: 'tiktok', y: 0.2 }] },
+      });
+      expect.soft(invalidTarget.isError).toBe(true);
+      expect.soft(await readComposition()).toEqual(beforeInvalidTarget);
     } finally {
       await close();
     }
