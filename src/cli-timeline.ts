@@ -58,6 +58,17 @@ import { colorClip, mediaClip, textClip } from './timeline/ops.js';
 import { measureSpeechLevels } from './timeline/pauses.js';
 import { PRESET_CATALOG, PresetNameSchema, planPreset, presetEntry } from './timeline/presets.js';
 import {
+  planRecipe,
+  RECIPE_CATALOG,
+  RecipeNameSchema,
+  type RecipeRangeName,
+  RecipeRangeNameSchema,
+  RecipeTimeRangeSchema,
+  recipeEntry,
+  recipeListing,
+  type TimeRange,
+} from './timeline/recipes.js';
+import {
   AspectSchema,
   type FramingFit,
   FramingFitSchema,
@@ -110,6 +121,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run]
   clip timeline preset name-tag <fromSec> <toSec> --name N [--role R] [--font-family F] [--dry-run]
   clip timeline preset end-card <fromSec> <toSec> --name N [--handle H] [--cta C] [--font-family F] [--dry-run]
+  clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]
   clip timeline loudness <-14|-16|LUFS|off>
   clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
   clip timeline list
@@ -220,6 +232,16 @@ function wordIndex(value: string | undefined): number {
     throw new Error(`A word index is a whole number from 0, got "${value}".`);
   }
   return n;
+}
+
+/** A recipe's range flag, `<fromSec>-<toSec>` such as `0.3-2.85`. */
+function rangeFlag(range: RecipeRangeName, value: string): TimeRange {
+  const match = /^(\d+(?:\.\d*)?|\.\d+)\s*-\s*(\d+(?:\.\d*)?|\.\d+)$/.exec(value.trim());
+  const parsed = RecipeTimeRangeSchema.safeParse(
+    match && { fromSec: Number(match[1]), toSec: Number(match[2]) },
+  );
+  if (parsed.success) return parsed.data;
+  throw new Error(`--${range} takes <fromSec>-<toSec>, such as 0.3-2.85, got "${value}".`);
 }
 
 /** `off`, or a loudness target within the export's range. */
@@ -600,14 +622,20 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (name === undefined) {
         out({
           presets: PRESET_CATALOG.map(({ name, status, summary }) => ({ name, status, summary })),
-          more: 'clip timeline presets <name> shows when to use one, its rule and defaults.',
+          recipes: RECIPE_CATALOG.map(({ name, summary }) => ({ name, summary })),
+          more: 'clip timeline presets <name> shows when to use one, its rule and defaults; for a recipe, its beats and what it takes.',
         });
+        return;
+      }
+      const recipe = recipeEntry(name);
+      if (recipe) {
+        out(recipeListing(recipe));
         return;
       }
       const entry = presetEntry(name);
       if (!entry) {
         throw new Error(
-          `No preset "${name}". Presets: ${PRESET_CATALOG.map((p) => p.name).join(', ')}.`,
+          `No preset "${name}". Presets: ${PRESET_CATALOG.map((p) => p.name).join(', ')}. Recipes: ${RECIPE_CATALOG.map((r) => r.name).join(', ')}.`,
         );
       }
       out(entry);
@@ -628,6 +656,11 @@ export async function runTimeline(args: string[]): Promise<void> {
         'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run], or name-tag <fromSec> <toSec> --name N [--role R], or end-card <fromSec> <toSec> --name N [--handle H] [--cta C] (cards also take --font-family F)';
       const own = presetEntry(name ?? '');
       if (own?.status === 'own-command') throw new Error(`${own.name}: ${own.lowersTo}`);
+      if (recipeEntry(name ?? '')) {
+        throw new Error(
+          `${name} is a recipe: run clip timeline recipe ${name} (see clip timeline presets ${name}).`,
+        );
+      }
       const preset = PresetNameSchema.safeParse(name);
       if (!preset.success || fromArg === undefined || toArg === undefined) {
         throw new Error(usage);
@@ -662,6 +695,69 @@ export async function runTimeline(args: string[]): Promise<void> {
       // The audio was measured outside the write lock; reject if the doc moved since.
       const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
       out({ ...report, applied: true, rev: doc.rev });
+      return;
+    }
+
+    case 'recipe': {
+      const textFlags = ['--name', '--role', '--handle', '--cta', '--font-family'];
+      const rangeFlags = RecipeRangeNameSchema.options.map((r) => `--${r}`);
+      const valueFlags = [...textFlags, ...rangeFlags, '--end-card', '--timeline'];
+      // The shared parser can swallow a mistyped dry-run option and allow a write.
+      for (let index = 0; index < args.length; index++) {
+        const flag = args[index] ?? '';
+        if (!flag.startsWith('--') || flag === '--dry-run') continue;
+        if (!valueFlags.includes(flag)) throw new Error(`Unknown recipe option "${flag}".`);
+        const value = args[index + 1];
+        if (!value?.trim() || /^-(?:-|[a-z])\S*$/i.test(value)) {
+          throw new Error(`${flag} needs a value.`);
+        }
+        index++;
+      }
+      const [name, ...extra] = positional;
+      const recipe = RecipeNameSchema.safeParse(name);
+      if (!recipe.success || extra.length > 0) {
+        throw new Error(
+          'Usage: clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]. clip timeline presets <recipe> lists its beats and the ranges it takes.',
+        );
+      }
+      const ranges: Partial<Record<RecipeRangeName, TimeRange>> = {};
+      for (const range of RecipeRangeNameSchema.options) {
+        const value = flags[range];
+        if (value !== undefined) ranges[range] = rangeFlag(range, value);
+      }
+      const comp = await readComposition(timeline);
+      const media = await buildMediaMap();
+      const plan = await planRecipe(
+        comp,
+        {
+          recipe: recipe.data,
+          ...ranges,
+          endCardSec: optionalNum('end-card', flags['end-card']),
+          name: flags.name,
+          role: flags.role,
+          handle: flags.handle,
+          cta: flags.cta,
+          fontFamily: flags['font-family'],
+        },
+        {
+          transcript: (doc, clipId, transcriptId) =>
+            storedTranscriptForClip(doc, clipId, media, transcriptId),
+          levels: async (doc, clipId, aroundSec) => {
+            const clip = findClip(doc, clipId)?.clip;
+            const info = clip?.kind === 'media' ? media.get(clip.mediaId) : undefined;
+            return info?.hasAudio ? measureSpeechLevels(info.path, aroundSec) : null;
+          },
+        },
+      );
+      const { ops: _ops, warnings, ...report } = plan;
+      const reply = { ...report, ...(warnings.length > 0 ? { warnings } : {}) };
+      if (flags['dry-run']) {
+        out({ ...reply, applied: false, dryRun: true });
+        return;
+      }
+      // The audio and transcripts were read outside the write lock; reject if the doc moved since.
+      const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
+      out({ ...reply, applied: true, rev: doc.rev });
       return;
     }
 
