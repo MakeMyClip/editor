@@ -12,7 +12,7 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
   <a href="https://www.npmjs.com/package/@makemyclip/editor"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.npmjs.org%2Fdownloads%2Fpoint%2Flast-week%2F%40makemyclip%2Feditor&query=%24.downloads&label=npm&labelColor=CB3837&color=CB3837&logo=npm&logoColor=white" alt="npm weekly downloads"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="./package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-brightgreen" alt="Node 24+"></a>
-  <img src="https://img.shields.io/badge/tests-1356%20passing-brightgreen" alt="Tests: 1356 passing">
+  <img src="https://img.shields.io/badge/tests-1618%20passing-brightgreen" alt="Tests: 1618 passing">
 </p>
 
 <p align="center">
@@ -116,7 +116,7 @@ args = ["-y", "@makemyclip/editor", "mcp"]
 env = { MAKEMYCLIP_WORKSPACE = "/path/to/your/media", MAKEMYCLIP_WHISPER_MODEL = "/path/to/ggml-base.en.bin" }
 ```
 
-It is listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.MakeMyClip/editor) as `io.github.MakeMyClip/editor`, so MCP clients that browse the registry can install it from there. The Claude Code skill auto-discovers triggers and shells out via `npx -y` on demand. The MCP server exposes the timeline tools (show / edit / check / transcribe / undo / redo / export) a `doctor` setup check and a `fonts` list of recommended caption fonts over stdio; media stays confined to `MAKEMYCLIP_WORKSPACE`, and `MAKEMYCLIP_WHISPER_MODEL` is only needed for transcription and captions. Everything runs locally and offline — no API key.
+It is listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.MakeMyClip/editor) as `io.github.MakeMyClip/editor`, so MCP clients that browse the registry can install it from there. The Claude Code skill auto-discovers triggers and shells out via `npx -y` on demand. The MCP server exposes the timeline tools (show / edit / check / transcribe / undo / redo / export), a `doctor` setup check and a `fonts` list of recommended caption fonts over stdio; media stays confined to `MAKEMYCLIP_WORKSPACE`, and `MAKEMYCLIP_WHISPER_MODEL` is only needed for transcription and captions. Everything runs locally and offline — no API key.
 
 **Optional: local transcription** (for editing by transcript, removing retakes, and captions):
 
@@ -359,7 +359,7 @@ No — nowhere. The CLI, the browser UI, the Claude Code skill, and the MCP serv
 ### Capabilities & limits
 
 **Is it production-ready?**
-This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1356 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
+This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1618 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
 
 **What's the maximum video size or duration?**
 No hardcoded limit. FFmpeg streams the file rather than loading it into memory, and the browser UI streams uploads to disk — multi-GB recordings work fine. This release isn't tuned for projects with hundreds of clips or runtime above 30 minutes; for those, drive the CLI directly.
@@ -441,7 +441,7 @@ Yes. In MakeMyClip Editor, `clip timeline captions --style word-highlight` (or `
 
 ### Can I caption a video in my own font?
 
-Yes. MakeMyClip Editor draws captions and text in any font family installed on your computer: `--font-family Montserrat --font-weight 900` on `clip timeline captions` or `clip timeline add-text` (`fontFamily` and `fontWeight` from chat). `clip fonts` lists four free fonts that suit captions (Montserrat, Noto Sans, Poppins and Anton), whether each is installed, and where to get it. The editor never downloads a font. Install a font's static files: variable fonts are skipped, since FFmpeg draws them at their default weight only. A family that isn't installed, or has no glyphs for the text, falls back to the system bold, and the reply's warnings say so.
+Yes. MakeMyClip Editor draws captions and text in any font family installed on your computer: `--font-family Montserrat --font-weight 900` on `clip timeline captions` or `clip timeline add-text` (`fontFamily` and `fontWeight` from chat). `clip fonts` lists four free fonts that suit captions (Montserrat, Noto Sans, Poppins and Anton), whether each is installed, and where to get it. The editor never downloads a font. Install a font's static files: variable fonts are skipped, since FFmpeg draws them at their default weight only. A family that isn't installed, or has no glyphs for the text, falls back to a system font, bold from weight 600 up, and the reply's warnings say so.
 
 ### Can Claude add punch-ins and zooms to a talking-head video?
 
