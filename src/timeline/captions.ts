@@ -293,6 +293,7 @@ export async function planCaptions(
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
       drawn,
       gapEm,
+      Boolean(style.highlight),
     ).map((cue, i, cues): CompositionOp => {
       const caption = textClip({
         id: mintId(),
@@ -670,18 +671,18 @@ export function fitCaptionStyle(
 }
 
 /**
- * Group a clip's words (timeline times) into captions: a new one starts after
- * a pause or a sentence end, and the words between are split into as few
- * captions as fit `maxWords` words, 32 characters and `maxWidthEm` em of
- * estimated width each, broken where the speech pauses or a clause ends,
- * before a word that leads into the next rather than after it, and with
- * widths as even as the words allow. Each stays up a moment after its
+ * Group a clip's words (timeline times) into captions. Fill each line up to
+ * `maxWords` words, 32 characters or `maxWidthEm` em of estimated width, or
+ * until a pause or sentence end. Then balance the breaks within each phrase
+ * at the same line count, favoring pauses, clause endings, breaks before
+ * leading words, and even widths. Each stays up a moment after its
  * last word, but never into the next one or past `endSec`. `widthsFor` gives
  * the widths of the font a line is drawn with (null when no font has all of
  * its glyphs); it is asked for each candidate line, since export picks the
  * font per caption by its text. `drawn` turns a line into the text drawn
  * (capitals, say), which is what gets measured, and `gapEm` how much wider
- * than a space each gap between its words is drawn.
+ * than a space each gap between its words is drawn. With `hasHighlight`,
+ * breaks favor keeping more words on lines that can be highlighted.
  *
  * A break leaves the captions on both sides of it at least `frameMs` (by
  * default, a millisecond; `captionFrameMs` gives a frame): a caption whose word
@@ -704,6 +705,7 @@ export function groupCaptions(
   frameMs = 1,
   drawn: (text: string) => string = (text) => text,
   gapEm = 0,
+  hasHighlight = false,
 ): CaptionCue[] {
   const groups: CaptionGroup[] = [];
   let current: ClipWord[] = [];
@@ -753,7 +755,16 @@ export function groupCaptions(
   if (current.length > 0) groups.push({ words: current, startSec: currentStart });
   const lines =
     maxWords > 1
-      ? balanceLines(groups, { endSec, maxWords, maxWidthEm, widthsFor, frameMs, drawn, gapEm })
+      ? balanceLines(groups, {
+          endSec,
+          maxWords,
+          maxWidthEm,
+          widthsFor,
+          frameMs,
+          drawn,
+          gapEm,
+          hasHighlight,
+        })
       : groups;
 
   const cues: CaptionCue[] = [];
@@ -788,6 +799,7 @@ interface LineRules {
   frameMs: number;
   drawn: (text: string) => string;
   gapEm: number;
+  hasHighlight: boolean;
 }
 
 // These English words tend to belong with the words that follow them. Other
@@ -857,55 +869,41 @@ function balanceLines(groups: CaptionGroup[], rules: LineRules): CaptionGroup[] 
 function rebreak(
   stretch: CaptionGroup[],
   nextStart: number,
-  { endSec, maxWords, maxWidthEm, widthsFor, frameMs, drawn, gapEm }: LineRules,
+  { endSec, maxWords, maxWidthEm, widthsFor, frameMs, drawn, gapEm, hasHighlight }: LineRules,
 ): CaptionGroup[] | undefined {
   const lineCount = stretch.length;
   // Every boundary is determined if greedy left just one word per line.
   if (stretch.every((g) => g.words.length === 1)) return undefined;
-  if (stretch.some((g) => g.words.length > maxWords)) return undefined;
   const words = stretch.flatMap((g) => g.words);
   const n = words.length;
-  const firstStart = stretch[0]?.startSec ?? 0;
+  const greedyLines = new Map<
+    number,
+    { to: number; startSec: number; text: string; width: number }
+  >();
+  const lineText = (i: number, j: number): string =>
+    drawn(joinWords(words.slice(i, j).map((w) => w.text)));
+  let total = 0;
+  let at = 0;
+  for (const group of stretch) {
+    const to = at + group.words.length;
+    const text = lineText(at, to);
+    const width = textWidthEm(text, widthsFor(text) ?? undefined) + (to - at - 1) * gapEm;
+    greedyLines.set(at, { to, startSec: group.startSec, text, width });
+    total += width;
+    at = to;
+  }
+  const average = total / lineCount;
   const latestStart = floorMs(endSec) - frameMs / 1000;
+  const wordStart = (word: ClipWord): number => Math.min(word.startSec, latestStart);
+  // A boundary kept at the same word keeps its time, including any shift
+  // greedy needed for a font change. This also preserves an intact line's end.
   const startOf = (i: number): number =>
-    i === 0 ? firstStart : Math.min((words[i] as ClipWord).startSec, latestStart);
+    greedyLines.get(i)?.startSec ?? wordStart(words[i] as ClipWord);
   const endOf = (last: ClipWord, start: number, limit: number): number =>
     Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit, endSec);
   const greedyLast = stretch[lineCount - 1] as CaptionGroup;
   const greedyEnd = floorMs(endOf(words[n - 1] as ClipWord, greedyLast.startSec, nextStart));
-  const greedySingles = new Set<number>();
-  const lineMetrics = (i: number, j: number): { text: string; width: number } | undefined => {
-    const text = drawn(joinWords(words.slice(i, j).map((w) => w.text)));
-    const font = widthsFor(text);
-    if (font === null) return undefined;
-    const gaps = (j - i - 1) * gapEm;
-    // An existing single-word cue can still use greedy's font-size fallback.
-    if (!(j === i + 1 && greedySingles.has(i)) && tooWide(text, maxWidthEm - gaps, () => font)) {
-      return undefined;
-    }
-    return { text, width: textWidthEm(text, font) + gaps };
-  };
-
-  let total = 0;
-  let at = 0;
-  let minDurationMs = MIN_CAPTION_SEC * 1000;
-  for (const [i, group] of stretch.entries()) {
-    if (group.words.length === 1) greedySingles.add(at);
-    const to = at + group.words.length;
-    const metrics = lineMetrics(at, to);
-    if (!metrics) return undefined;
-    total += metrics.width;
-    // Greedy may have had to show a shorter cue, for example before a clip ends.
-    const end = endOf(
-      words[to - 1] as ClipWord,
-      group.startSec,
-      stretch[i + 1]?.startSec ?? nextStart,
-    );
-    minDurationMs = Math.min(minDurationMs, shownMs(group.startSec, end));
-    at = to;
-  }
-  minDurationMs = Math.max(frameMs, minDurationMs);
-  const average = total / lineCount;
+  const minDurationMs = Math.max(frameMs, MIN_CAPTION_SEC * 1000);
   const isLeading = (text: string): boolean =>
     LEADING_WORDS.has(
       text.toLowerCase().replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, ''),
@@ -944,37 +942,52 @@ function rebreak(
     const shownStart = roundMs(start);
     const costAtStart = i > 0 ? breakCost(i) : 0;
     const following: LineChoice[] = [];
+    const addChoice = (to: number, text: string, width: number): void => {
+      const minRemaining = minLines[to] as number;
+      const evenness = average > 0 ? ((width - average) / average) ** 2 : 0;
+      const cost = costAtStart + evenness + (to === i + 1 ? LONE_WORD_COST : 0);
+      // Export draws variation selectors with the whole line since shaping
+      // can change the preceding glyph's advance.
+      const unhighlightedWords =
+        hasHighlight && (wordLayoutTextIssue(text) || /\p{Variation_Selector}/u.test(text))
+          ? to - i
+          : 0;
+      following.push({ to, cost, unhighlightedWords, minRemaining });
+      minLines[i] = Math.min(minLines[i] as number, 1 + minRemaining);
+    };
+    // Greedy already chose how to handle limits it couldn't meet here.
+    const greedy = greedyLines.get(i);
+    if (greedy) addChoice(greedy.to, greedy.text, greedy.width);
     let latestWordStart = start;
     for (let j = i + 1; j <= Math.min(n, i + maxWords); j++) {
       const last = words[j - 1] as ClipWord;
       // Out-of-order words can already be over when a moved cue appears.
-      if (i > 0 && last.endSec < shownStart) break;
+      if (last.endSec < shownStart) break;
       latestWordStart = Math.max(latestWordStart, last.startSec);
       if (j > i + 1) {
         const prev = words[j - 2] as ClipWord;
         if (
           (last.startSec - prev.endSec > PAUSE_SEC || endsSentence(prev.text)) &&
-          shownMs(start, startOf(j - 1)) >= frameMs
+          shownMs(start, wordStart(last)) >= frameMs
         ) {
           break;
         }
       }
+      if (j === greedy?.to) continue;
       const minRemaining = minLines[j] as number;
       if (minRemaining >= lineCount) continue;
       const end = endOf(last, start, j === n ? nextStart : startOf(j));
       if (shownMs(start, end) < minDurationMs) continue;
       // A moved break must leave a frame after every word's onset.
-      if (j < n && shownMs(latestWordStart, end) < frameMs) continue;
+      if (shownMs(latestWordStart, end) < frameMs) continue;
       // At a fixed boundary, shifting the last cue's start can change its end
       // when the minimum duration outlasts the hold on the last word.
       if (j === n && floorMs(end) !== greedyEnd) continue;
-      const metrics = lineMetrics(i, j);
-      if (!metrics) continue;
-      const evenness = average > 0 ? ((metrics.width - average) / average) ** 2 : 0;
-      const cost = costAtStart + evenness + (j === i + 1 ? LONE_WORD_COST : 0);
-      const unhighlightedWords = wordLayoutTextIssue(metrics.text) ? j - i : 0;
-      following.push({ to: j, cost, unhighlightedWords, minRemaining });
-      minLines[i] = Math.min(minLines[i] as number, 1 + minRemaining);
+      const text = lineText(i, j);
+      const font = widthsFor(text);
+      const gaps = (j - i - 1) * gapEm;
+      if (font === null || tooWide(text, maxWidthEm - gaps, () => font)) continue;
+      addChoice(j, text, textWidthEm(text, font) + gaps);
     }
     choices[i] = following;
   }
