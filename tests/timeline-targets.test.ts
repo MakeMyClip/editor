@@ -644,6 +644,16 @@ describe('recordedFrameRate', () => {
     expect(plan.warnings).toEqual([]);
   });
 
+  it('gives no rate to other image formats or to a source one frame long', () => {
+    expect(recordedFrameRate(media('jpeg2000', 0, 25))).toBeNull();
+    expect(recordedFrameRate(media('jpegxl', 0, 25))).toBeNull();
+    expect(recordedFrameRate(media('targa', 0.04, 25))).toBeNull();
+    expect(recordedFrameRate(media('h264', 0.04, 25))).toBeNull();
+    expect(recordedFrameRate(media('jpeg2000', 10, 24))).toBe(24);
+    expect(recordedFrameRate(media('h264', 0.08, 25))).toBe(25);
+    expect(recordedFrameRate(media('h264', 10, 0))).toBe(0);
+  });
+
   it('keeps the rate of a video with no duration, and no rate for audio or a missing source', () => {
     expect(recordedFrameRate(media('vp9', 0, 0))).toBe(0);
     expect(recordedFrameRate(media('h264', 0, 30))).toBe(30);

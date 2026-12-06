@@ -293,19 +293,41 @@ export interface TargetPlan {
 export type FrameRateLookup = (mediaId: MediaId) => number | null | undefined;
 
 /** Codecs FFmpeg reads a single image with. */
-const STILL_CODECS = new Set(['png', 'mjpeg', 'bmp', 'tiff', 'webp', 'gif']);
+const STILL_CODECS = new Set([
+  'png',
+  'mjpeg',
+  'bmp',
+  'tiff',
+  'webp',
+  'gif',
+  'jpeg2000',
+  'jpegxl',
+  'qoi',
+  'ppm',
+  'pgm',
+  'pbm',
+  'pam',
+  'targa',
+  'exr',
+  'dpx',
+  'sgi',
+]);
 
 /**
  * A source's recorded frame rate for `planTarget`. FFmpeg gives a still image
- * no duration and a made-up 25 fps, so a picture with no duration in an image
- * codec has no rate to follow; a video with no duration (a browser recording,
- * say) keeps its rate, or 0 when that is unknown too.
+ * a made-up 25 fps and either no duration or one frame's worth, so a picture
+ * with no duration in an image codec, or any source one frame long, has no
+ * rate to follow; a video with no duration (a browser recording, say) keeps
+ * its rate, or 0 when that is unknown too.
  */
 export function recordedFrameRate(ref: MediaRef | undefined): number | null | undefined {
   if (!ref) return undefined;
   const { video } = ref;
   if (video === null) return null;
   if (ref.durationSec === 0 && STILL_CODECS.has(video.codec)) return null;
+  if (video.fps > 0 && ref.durationSec > 0 && ref.durationSec * video.fps <= 1 + 1e-6) {
+    return null;
+  }
   return video.fps;
 }
 
