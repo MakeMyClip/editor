@@ -531,7 +531,8 @@ function atempoChain(factor: number): string {
 const SEG_PREFIX = 'tl-seg';
 const FOLD_PREFIX = 'tl-fold';
 const TEXT_PREFIX = 'tl-text';
-/** Text files of single words, named by position, so no clip id can match one. */
+/** Text files of single words, named by the position and id of their clip,
+ *  apart from the line files, so no clip id can match one. */
 const WORD_PREFIX = 'tl-word';
 
 /** A disambiguating infix for intermediate filenames — `<tag>-` when a tag is
@@ -571,8 +572,8 @@ function clipChains(
   const end = clipEndSec(clip);
   const segment = { startSec: clip.startSec, ratio };
 
-  const wordFiles = (n: number): string =>
-    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}`);
+  const wordFiles = (n: number, id: string): string =>
+    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${id}`);
 
   if (clip.kind === 'text') {
     const line = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
@@ -582,7 +583,7 @@ function clipChains(
     const drawn = textDrawing(
       clip,
       fontFor(ctx, clip, isTimed),
-      { line, words: wordFiles(0) },
+      { line, words: wordFiles(0, clip.id) },
       segment,
     );
     textFiles.push(...drawn.files);
@@ -600,7 +601,7 @@ function clipChains(
     const drawn = textDrawing(
       overlay,
       fontFor(ctx, overlay, true),
-      { line, words: wordFiles(n + 1) },
+      { line, words: wordFiles(n + 1, overlay.id) },
       segment,
       { from, to },
     );
@@ -1060,8 +1061,9 @@ function wordLayout(
   };
   const line = drawnText(clip.text, style);
   // FFmpeg orders a right-to-left line itself; laid out a word at a time, its
-  // words would read in the wrong order.
-  if (isRightToLeft(line)) return null;
+  // words would read in the wrong order. A line break would put words on a
+  // second line, which one baseline can't hold.
+  if (isRightToLeft(line) || /[\n\r\v\f\u2028\u2029]/u.test(line)) return null;
   const found: { text: string; at: number; startSec: number }[] = [];
   let cursor = 0;
   for (const word of words) {
@@ -1110,7 +1112,9 @@ function wordLayout(
 /** Whether text has Hebrew, Arabic or a script written like them, which
  *  export draws without a word highlight. */
 export function isRightToLeft(text: string): boolean {
-  return /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u.test(text);
+  return /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u.test(
+    text,
+  );
 }
 
 /** A pixel length for a filter expression, to a hundredth. */

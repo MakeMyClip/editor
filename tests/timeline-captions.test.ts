@@ -728,14 +728,27 @@ describe('caption_speech verb', () => {
       background: '#7C3AED',
       padding: 10,
     });
-    // One word at a time, popping in, higher than a caption line on a
-    // portrait canvas and in the middle of a landscape one. It needs no word
-    // timings: each caption is one word.
+    // One word at a time, popping in, 40% of the way up, higher than a
+    // caption line. It needs no word timings: each caption is one word.
     const single = await captionsOf(vertical, 'one-word');
     expect(single.map((c) => c.text)).toEqual(['first', 'part', 'of', 'it']);
-    expect(single[0]?.style).toMatchObject({ pop: true, margin: { x: 160, y: 768 } });
+    expect(single[0]?.style).toMatchObject({
+      anchor: 'bottom-center',
+      pop: true,
+      margin: { x: 160, y: 768 },
+    });
     expect(single[0]).not.toHaveProperty('words');
-    expect((await captionsOf(cutRecording(), 'one-word'))[0]?.style.anchor).toBe('center');
+    expect((await captionsOf(cutRecording(), 'one-word'))[0]?.style).toMatchObject({
+      anchor: 'bottom-center',
+      margin: { x: 40, y: 432 },
+    });
+    // A margin asked for moves it, on any canvas.
+    const lowered = await lowerVerb(
+      cutRecording(),
+      { verb: 'caption_speech', clipId: 'a', style: 'one-word', margin: 120 },
+      verbCtx(),
+    );
+    expect(lowered[1]).toMatchObject({ clip: { style: { margin: { y: 120 } } } });
   });
 
   it("lights a caption's first word from its start, and no word before the one ahead", async () => {

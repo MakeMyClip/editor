@@ -135,7 +135,7 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     summary:
       'One big word at a time in white capitals with a black outline, popping in as it is spoken.',
     when: 'Punchy hooks and fast cuts, where each word lands on its own.',
-    rule: 'Each word grows 14% larger as it appears and settles over 0.1 s. It sits 40% of the way up a portrait frame, above the usual caption line, and in the middle of a landscape one.',
+    rule: 'Each word grows 14% larger as it appears and settles over 0.1 s. It sits 40% of the way up the frame, above the usual caption line.',
     defaults: { fontSize: 132, fontWeight: 900, outline: 9, maxWords: 1 },
     lowersTo:
       'Not applied with timeline preset, since it styles captions rather than a range: run clip timeline captions --style one-word (over MCP, caption_speech with style "one-word"). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',

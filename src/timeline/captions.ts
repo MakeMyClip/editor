@@ -155,11 +155,8 @@ const CAPTION_LOOKS: Record<CaptionStyleName, CaptionLook> = {
       outline: { width: px(9, OUTLINE_MAX), color: 'black' },
       shadow: { x: 0, y: px(8, SHADOW_MAX), color: 'black@0.5' },
       pop: true,
-      // One big word sits higher than a caption line: 40% of the way up a
-      // portrait frame, and in the middle of a landscape one.
-      ...(comp.height > comp.width
-        ? { margin: { x: safeArea(comp).side, y: Math.round(comp.height * 0.4) } }
-        : { anchor: 'center' as const }),
+      // One big word sits higher than a caption line: 40% of the way up.
+      margin: { x: safeArea(comp).side, y: Math.round(comp.height * 0.4) },
     }),
   },
 };

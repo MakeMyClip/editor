@@ -9,6 +9,7 @@ import {
   CompileError,
   clipFraming,
   compileTimeline,
+  isRightToLeft,
 } from '../src/timeline/compile.js';
 import {
   type Composition,
@@ -1021,6 +1022,19 @@ describe('compileTimeline — text over the picture (captions)', () => {
       const paths = plan.steps[0]?.textFiles.map((f) => f.path) ?? [];
       expect(paths).toHaveLength(4);
       expect(new Set(paths).size).toBe(4);
+      // Named for the clip too, so two timelines rendered at once don't share them.
+      expect(paths.filter((p) => p.includes('tl-word-'))).toEqual(
+        [0, 1, 2].map((i) => `/ws/tl-word-0-1-c1-${i}.txt`),
+      );
+    });
+
+    it('knows right-to-left scripts, in and past the Basic Multilingual Plane', () => {
+      for (const text of ['שלום', 'مرحبا', '\u{1E900}\u{1E901}', '\u{10D00}\u{10D01}']) {
+        expect(isRightToLeft(text), text).toBe(true);
+      }
+      for (const text of ['hello', 'Привет', '你好', '😀']) {
+        expect(isRightToLeft(text), text).toBe(false);
+      }
     });
 
     it('draws the line whole when it cannot lay it out word by word', () => {
@@ -1052,6 +1066,8 @@ describe('compileTimeline — text over the picture (captions)', () => {
           ]),
         ),
       ).toBe(1);
+      // A line break, which one baseline can't hold.
+      expect(count(timed(highlight, spoken, { text: 'one big\ntrick' }))).toBe(1);
       // A right-to-left line, whose words FFmpeg orders itself.
       expect(
         count(
