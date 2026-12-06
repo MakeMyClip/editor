@@ -15,11 +15,17 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { quoteFilterArg } from '../src/ffmpeg/escape.js';
-import { familyFontFile } from '../src/ffmpeg/font.js';
+import { familyFontFile, fontFamilyNotes } from '../src/ffmpeg/font.js';
 import { listFilters, runFfmpeg } from '../src/ffmpeg/run.js';
 import { type CaptionStyleName, planCaptions } from '../src/timeline/captions.js';
 import { buildFrameAtPlan, type MediaInfo } from '../src/timeline/compile.js';
-import { type Composition, emptyComposition, findClip } from '../src/timeline/composition.js';
+import {
+  type Composition,
+  clipEndSec,
+  emptyComposition,
+  findClip,
+  type MediaClip,
+} from '../src/timeline/composition.js';
 import { applyOps, mediaClip, videoTrack } from '../src/timeline/ops.js';
 import { measureSpeechLevels } from '../src/timeline/pauses.js';
 import { PRESET_CATALOG, planPreset } from '../src/timeline/presets.js';
@@ -27,7 +33,7 @@ import { planRecipe, RECIPE_CATALOG, type RecipeRequest } from '../src/timeline/
 import { runPlan } from '../src/timeline/run-plan.js';
 import type { MediaId } from '../src/timeline/schema.js';
 import type { ShortTranscriptLookup, SpeechLevelsLookup } from '../src/timeline/shorts.js';
-import { planSplitEdit, splitEditOf } from '../src/timeline/split-edit.js';
+import { planSplitEdit } from '../src/timeline/split-edit.js';
 import type { Transcript } from '../src/timeline/transcript.js';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
@@ -95,7 +101,6 @@ const AUTHOR = {
 interface Scene {
   dir: string;
   media: Map<MediaId, MediaInfo>;
-  transcripts: Map<MediaId, Transcript>;
   transcript: ShortTranscriptLookup;
   levels: SpeechLevelsLookup;
   /** Mints clip ids in order, so a remade still matches the last one byte for byte. */
@@ -118,6 +123,11 @@ interface Row {
 interface Shot {
   rows: Row[];
   warnings: string[];
+}
+
+interface GalleryPlan {
+  name: string;
+  rows: Row[];
 }
 
 export type GallerySection =
@@ -163,6 +173,12 @@ function transcriptOf(speaker: Speaker): Transcript {
   };
 }
 
+function spokenWord(text: string): Transcript['words'][number] {
+  const word = HOST.lines.flatMap(words).find((w) => w.text.replace(/\W/g, '') === text);
+  if (!word) throw new Error(`The gallery transcript has no word "${text}".`);
+  return word;
+}
+
 /** A figure on a gradient: a face with eyes over a body, on a faint grid. */
 function sceneFilter({ top, bottom, faceX }: Speaker['look']): string {
   const channel = (i: 0 | 1 | 2, skin: number, eye: number, body: number): string => {
@@ -178,7 +194,7 @@ function sceneFilter({ top, bottom, faceX }: Speaker['look']): string {
   ].join(',');
 }
 
-async function makeSource(speaker: Speaker, dir: string): Promise<string> {
+async function makeSource(speaker: Speaker, dir: string): Promise<void> {
   const still = join(dir, `${speaker.file}.png`);
   await runFfmpeg([
     ...['-hide_banner', '-loglevel', 'error', '-y'],
@@ -200,14 +216,13 @@ async function makeSource(speaker: Speaker, dir: string): Promise<string> {
     ],
     ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path],
   ]);
-  return path;
 }
 
-async function makeScene(dir: string, speakers: Speaker[]): Promise<Scene> {
+export function galleryScene(dir: string, levels?: SpeechLevelsLookup): Scene {
   const media = new Map<MediaId, MediaInfo>();
   const transcripts = new Map<MediaId, Transcript>();
-  for (const speaker of speakers) {
-    const path = await makeSource(speaker, dir);
+  for (const speaker of [HOST, GUEST]) {
+    const path = join(dir, speaker.file);
     media.set(speaker.mediaId, { path, hasAudio: true, durationSec: speaker.lengthSec });
     transcripts.set(speaker.mediaId, transcriptOf(speaker));
   }
@@ -221,17 +236,18 @@ async function makeScene(dir: string, speakers: Speaker[]): Promise<Scene> {
   return {
     dir,
     media,
-    transcripts,
     transcript: async (doc, clipId) => {
       const clip = mediaClipOf(doc, clipId);
       const transcript = transcripts.get(clip.mediaId);
       if (!transcript) throw new Error(`No transcript for ${clip.mediaId}.`);
       return { clip, transcript };
     },
-    levels: async (doc, clipId, aroundSec) => {
-      const info = media.get(mediaClipOf(doc, clipId).mediaId);
-      return info ? measureSpeechLevels(info.path, aroundSec) : null;
-    },
+    levels:
+      levels ??
+      (async (doc, clipId, aroundSec) => {
+        const info = media.get(mediaClipOf(doc, clipId).mediaId);
+        return info ? measureSpeechLevels(info.path, aroundSec) : null;
+      }),
     mintId: () => `clip_${(++next).toString(16).padStart(8, '0')}`,
   };
 }
@@ -255,9 +271,9 @@ function hostTimeline(): Composition {
 
 const seconds = (sec: number): string => `${(Math.round(sec * 10) / 10).toFixed(1)} s`;
 const mid = (fromSec: number, toSec: number): number => (fromSec + toSec) / 2;
-/** A value as the shell would need it: quoted when it has a space. */
-const shellArg = (value: string): string =>
-  /[\s"'$`\\]/.test(value) ? JSON.stringify(value) : value;
+export function shellArg(value: string): string {
+  return /^[\w./@+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 function zoomEntry(
   preset: 'punch-in' | 'push-in' | 'pull-back',
@@ -287,13 +303,15 @@ function zoomEntry(
           : preset === 'push-in'
             ? [
                 at(plan.fromSec + 0.1, 'push-in starts'),
-                at(plan.toSec - 0.1, `pushed in to ${plan.scale}`),
+                at(mid(plan.fromSec, plan.toSec), 'zooming in'),
+                at(plan.toSec - 0.1, 'near full zoom'),
                 at(plan.toSec + 0.6, 'cut back wide'),
               ]
             : [
                 at(plan.fromSec - 0.6, 'wide'),
-                at(plan.fromSec + 0.1, `cut in at ${plan.scale}`),
-                at(plan.toSec - 0.1, 'pulled back wide'),
+                at(plan.fromSec + 0.1, 'cut in tight'),
+                at(mid(plan.fromSec, plan.toSec), 'zooming out'),
+                at(plan.toSec + 0.2, 'pulled back wide'),
               ];
       return { rows: [{ frames }], warnings: plan.warnings };
     },
@@ -314,55 +332,74 @@ function captionsEntry(style: CaptionStyleName): GalleryEntry {
         scene.mintId,
       );
       const captioned = applyOps(doc, plan.ops);
-      const spoken = HOST.lines.flatMap(words);
-      // A frame in the middle of a word, where a highlight or a pop has settled.
       const saying = (text: string): Frame => {
-        const word = spoken.find((w) => w.text.replace(/\W/g, '') === text);
-        if (!word) throw new Error(`The gallery transcript has no word "${text}".`);
+        const word = spokenWord(text);
         return {
           doc: captioned,
           atSec: mid(word.startSec, word.endSec),
           label: `saying "${text}"`,
         };
       };
+      const editing = saying('editing');
+      const frames = [editing, saying('zooms'), saying('matters')];
+      if (style === 'one-word') {
+        const cue = captioned.tracks
+          .find((track) => track.id === plan.track)
+          ?.clips.find(
+            (clip) =>
+              clip.kind === 'text' && clip.text.toLowerCase() === 'editing' && clip.style.pop,
+          );
+        if (!cue) throw new Error('The gallery has no popping caption for "editing".');
+        // Leave room for preview to advance to the next canvas frame while the pop is active.
+        frames.unshift({
+          doc: captioned,
+          atSec: cue.startSec + 0.5 / captioned.fps,
+          label: '"editing" pops in',
+        });
+        editing.label = '"editing" settles';
+      }
       return {
-        rows: [{ frames: [saying('editing'), saying('zooms'), saying('matters')] }],
+        rows: [{ frames }],
         warnings: plan.warnings,
       };
     },
   };
 }
 
-const NAME_TAG = { fromSec: 3.1, toSec: 6.2 };
+const NAME_TAG = { fromSec: 0.3, toSec: 2.6 };
 
 const nameTagEntry: GalleryEntry = {
   name: 'name-tag',
   section: 'Author cards',
   commands: [
-    `clip timeline preset name-tag ${NAME_TAG.fromSec} ${NAME_TAG.toSec} --name ${shellArg(AUTHOR.name)} --role ${shellArg(AUTHOR.role)}`,
     'clip timeline captions --style bold-yellow',
+    `clip timeline preset name-tag ${NAME_TAG.fromSec} ${NAME_TAG.toSec} --name ${shellArg(AUTHOR.name)} --role ${shellArg(AUTHOR.role)}`,
   ],
+  note: 'The first frame shows the tag by itself. The second shows the same tag above the captions.',
   shoot: async (scene) => {
+    const doc = hostTimeline();
+    const captions = await planCaptions(
+      doc,
+      { preset: 'bold-yellow' },
+      (clipId, transcriptId) => scene.transcript(doc, clipId, transcriptId),
+      scene.mintId,
+    );
+    const captioned = applyOps(doc, captions.ops);
+    // The tag planner can check for overlap only when the captions are already there.
     const tag = await planPreset(
-      hostTimeline(),
+      captioned,
       { preset: 'name-tag', ...NAME_TAG, name: AUTHOR.name, role: AUTHOR.role },
       undefined,
       scene.mintId,
     );
-    const tagged = applyOps(hostTimeline(), tag.ops);
-    const captions = await planCaptions(
-      tagged,
-      { preset: 'bold-yellow' },
-      (clipId, transcriptId) => scene.transcript(tagged, clipId, transcriptId),
-      scene.mintId,
-    );
-    const atSec = mid(tag.fromSec, tag.toSec);
+    const word = spokenWord('editing');
+    const atSec = mid(word.startSec, word.endSec);
     return {
       rows: [
         {
           frames: [
-            { doc: tagged, atSec, label: 'name tag' },
-            { doc: applyOps(tagged, captions.ops), atSec, label: 'over captions' },
+            { doc: applyOps(doc, tag.ops), atSec, label: 'name tag' },
+            { doc: applyOps(captioned, tag.ops), atSec, label: 'over captions' },
           ],
         },
       ],
@@ -397,7 +434,7 @@ const endCardEntry: GalleryEntry = {
       rows: [
         {
           frames: [
-            { doc, atSec: plan.fromSec - 0.3, label: 'the picture ends' },
+            { doc, atSec: plan.fromSec - 0.3, label: 'last shot' },
             { doc, atSec: mid(plan.fromSec, plan.toSec), label: 'end card' },
           ],
         },
@@ -407,9 +444,10 @@ const endCardEntry: GalleryEntry = {
   },
 };
 
-/** Where the host's recording is cut to the guest in the split-edit examples. */
+const GUEST_CLIP_ID = 'guest';
 const HOST_OUT_SEC = 6.5;
 const GUEST_IN_SEC = 2;
+const SPLIT_KINDS = ['L', 'J'] as const;
 
 /** The host's first two lines, then the guest. */
 function interviewTimeline(): Composition {
@@ -429,7 +467,7 @@ function interviewTimeline(): Composition {
       op: 'addClip',
       trackId: 'v0',
       clip: mediaClip({
-        id: 'guest',
+        id: GUEST_CLIP_ID,
         mediaId: GUEST.mediaId,
         sourceInSec: GUEST_IN_SEC,
         sourceOutSec: GUEST.lengthSec,
@@ -439,45 +477,83 @@ function interviewTimeline(): Composition {
   ]);
 }
 
+function speakingAt(
+  speaker: Speaker,
+  clip: MediaClip,
+  fromSec: number,
+  toSec: number,
+  isLast = false,
+): number {
+  const shift = clip.startSec - clip.sourceInSec;
+  const windows = speaker.lines.map((line) => ({
+    from: Math.max(fromSec, line.fromSec + shift),
+    to: Math.min(toSec, line.toSec + shift),
+  }));
+  // Leave room for frame selection and for the rounded time printed on the still.
+  const fits = ({ from, to }: (typeof windows)[number]): boolean => to - from > 0.2;
+  const line = isLast ? windows.findLast(fits) : windows.find(fits);
+  if (!line) throw new Error(`No audible line from "${clip.id}" at ${fromSec}–${toSec} s.`);
+  return mid(line.from, line.to);
+}
+
 const splitEditEntry: GalleryEntry = {
   name: 'split-edit',
   section: 'Split edits',
-  commands: ['clip timeline split-edit guest L', 'clip timeline split-edit guest J'],
-  note: `A is the host's recording and B the guest's, cut together at ${HOST_OUT_SEC} s; each row is one split edit on that cut. The frames show the picture, and the labels say whose sound plays.`,
+  commands: SPLIT_KINDS.map((kind) => `clip timeline split-edit GUEST_CLIP_ID ${kind}`),
+  note: `A is the host, trimmed to its first ${HOST_OUT_SEC} s. B is the guest, trimmed to start at ${GUEST_IN_SEC} s of its recording. The clips have transcripts and meet at ${HOST_OUT_SEC} s on the timeline. Replace \`GUEST_CLIP_ID\` with the incoming clip ID from \`clip timeline show\`. Run the first command for the top row or the second for the bottom row. The labels identify the picture and whose tone is playing.`,
   shoot: async (scene) => {
     const rows: Row[] = [];
     const warnings: string[] = [];
-    for (const kind of ['L', 'J'] as const) {
+    for (const kind of SPLIT_KINDS) {
       const doc = interviewTimeline();
       const plan = await planSplitEdit(
         doc,
-        { clipId: 'guest', kind },
+        { clipId: GUEST_CLIP_ID, kind },
         {
           transcript: scene.transcript,
           media: async () => scene.media,
         },
       );
+      // The first note reports the cut times. Any others describe a fallback or adjustment.
+      const notices = plan.notes.slice(1);
+      if (notices.length > 0) {
+        warnings.push(...notices);
+        continue;
+      }
       const edited = applyOps(doc, plan.ops);
-      const guest = findClip(edited, 'guest')?.clip;
-      const offset = guest ? splitEditOf(guest).splitEdit?.pictureOffsetSec : undefined;
-      if (offset === undefined) throw new Error(`The ${kind}-cut set no picture offset.`);
-      // The picture cut moves; the sound cut stays where the clips meet.
-      const pictureCut = HOST_OUT_SEC + offset;
-      const [first, second] =
-        kind === 'L' ? [pictureCut, HOST_OUT_SEC] : [HOST_OUT_SEC, pictureCut];
+      const host = findClip(edited, 'host')?.clip;
+      const guest = findClip(edited, GUEST_CLIP_ID)?.clip;
+      if (host?.kind !== 'media' || guest?.kind !== 'media' || !guest.pictureOffsetSec) {
+        throw new Error(`The ${kind}-cut did not split the host and guest cut.`);
+      }
+      const soundCut = guest.startSec;
+      const pictureCut = soundCut + guest.pictureOffsetSec;
+      const first = Math.min(soundCut, pictureCut);
+      const second = Math.max(soundCut, pictureCut);
       rows.push({
         title:
           kind === 'L'
             ? "L-cut: A's sound runs on under B's picture"
             : "J-cut: B's sound starts under A's picture",
         frames: [
-          { doc: edited, atSec: first - 0.4, label: 'picture A, sound A' },
           {
             doc: edited,
-            atSec: mid(first, second),
+            atSec: speakingAt(HOST, host, host.startSec, first, true),
+            label: 'picture A, sound A',
+          },
+          {
+            doc: edited,
+            atSec:
+              kind === 'L'
+                ? speakingAt(HOST, host, first, second)
+                : speakingAt(GUEST, guest, first, second),
             label: kind === 'L' ? 'picture B, sound A' : 'picture A, sound B',
           },
-          { doc: edited, atSec: second + 0.4, label: 'picture B, sound B' },
+          {
+            doc: edited,
+            atSec: speakingAt(GUEST, guest, second, clipEndSec(guest)),
+            label: 'picture B, sound B',
+          },
         ],
       });
     }
@@ -521,11 +597,19 @@ function recipeEntry(request: RecipeRequest): GalleryEntry {
       const frames: Frame[] = [];
       for (const beat of plan.beats) {
         if (beat.fromSec === undefined || beat.toSec === undefined) continue;
+        const atSec = mid(beat.fromSec, beat.toSec);
+        if (beat.beat === 'push-in' || beat.beat === 'pull-back') {
+          frames.push(
+            { doc, atSec: mid(beat.fromSec, atSec), label: `${beat.beat} starts` },
+            { doc, atSec: mid(atSec, beat.toSec), label: `${beat.beat} continues` },
+          );
+          continue;
+        }
         const label =
           beat.beat === 'name-tag' || beat.beat === 'end-card'
             ? beat.beat.replace('-', ' ')
             : `${beat.beat} on ${beat.on}`;
-        frames.push({ doc, atSec: mid(beat.fromSec, beat.toSec), label });
+        frames.push({ doc, atSec, label });
       }
       frames.sort((a, b) => a.atSec - b.atSec);
       return { rows: [{ frames }], warnings: plan.warnings };
@@ -667,7 +751,11 @@ export function galleryMarkdown(entries: readonly GalleryEntry[] = GALLERY): str
   const out = [
     '# Example gallery',
     '',
-    'What each editing preset, caption style and starter recipe does, on a synthetic 1080×1920 talking video with a hand-written transcript. Under each still is the command that made it; the times on the frames are timeline seconds. Remake the stills with `pnpm gallery` after changing a preset, or `pnpm gallery <name>` for one.',
+    'Examples of editing presets, caption styles, split edits, and starter recipes on synthetic footage with hand-written transcripts. Frame times are rounded to a tenth of a timeline second.',
+    '',
+    `The CLI commands below apply the edits shown. The examples start with a fresh timeline made with \`clip timeline new --width ${W} --height ${H} --fps ${FPS} --fit cover\`. Each uses the full ${HOST.lengthSec}-second host clip except the split edits, which use two trimmed clips. Captions, recipes, and speech-timed split edits use stored transcripts.`,
+    '',
+    'Run `pnpm gallery` to rebuild the page and all stills locally or `pnpm gallery <name>` to rebuild the page and one still. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks it.',
   ];
   for (const section of SECTIONS) {
     const inSection = entries.filter((e) => e.section === section);
@@ -692,6 +780,32 @@ export function galleryMarkdown(entries: readonly GalleryEntry[] = GALLERY): str
   return `${out.join('\n')}\n`;
 }
 
+export async function planGallery(
+  entries: readonly GalleryEntry[],
+  scene: Scene,
+): Promise<GalleryPlan[]> {
+  const plans: GalleryPlan[] = [];
+  for (const entry of entries) {
+    const { rows, warnings } = await entry.shoot(scene);
+    if (warnings.length > 0) {
+      throw new Error(
+        `${entry.name} warned, so its still would not show the look:\n${warnings.join('\n')}`,
+      );
+    }
+    plans.push({ name: entry.name, rows });
+  }
+  return plans;
+}
+
+export function galleryLabelFont(): string {
+  const face = { family: 'Montserrat', weight: 700 };
+  const font = familyFontFile(face.family, face.weight);
+  const warnings = fontFamilyNotes(face, []);
+  if (warnings.length > 0) throw new Error(warnings.join('\n'));
+  if (!font) throw new Error('No Montserrat font file. Run `clip fonts` to see where to get it.');
+  return font;
+}
+
 async function main(names: string[]): Promise<void> {
   const unknown = names.filter((n) => !GALLERY.some((e) => e.name === n));
   if (unknown.length > 0) {
@@ -704,26 +818,18 @@ async function main(names: string[]): Promise<void> {
       "This FFmpeg can't draw text (no drawtext filter). Set MAKEMYCLIP_FFMPEG_PATH to one that can.",
     );
   }
-  const font = familyFontFile('Montserrat', 700);
-  if (!font) {
-    throw new Error(
-      'The gallery is drawn in Montserrat, which is not installed. Run `clip fonts` to see where to get it.',
-    );
-  }
+  const font = galleryLabelFont();
   const chosen = names.length > 0 ? GALLERY.filter((e) => names.includes(e.name)) : GALLERY;
   const dir = await mkdtemp(join(tmpdir(), 'mmc-gallery-'));
   try {
-    const scene = await makeScene(dir, [HOST, GUEST]);
+    const scene = galleryScene(dir);
+    for (const speaker of [HOST, GUEST]) await makeSource(speaker, dir);
+    // A warning should leave the existing gallery intact, even on a later entry.
+    const plans = await planGallery(chosen, scene);
     await mkdir(GALLERY_DIR, { recursive: true });
-    for (const entry of chosen) {
-      const shot = await entry.shoot(scene);
-      if (shot.warnings.length > 0) {
-        throw new Error(
-          `${entry.name} warned, so its still would not show the look:\n${shot.warnings.join('\n')}`,
-        );
-      }
-      await tile(scene, shot.rows, entry.name, font, join(GALLERY_DIR, `${entry.name}.jpg`));
-      process.stdout.write(`docs/gallery/${entry.name}.jpg\n`);
+    for (const { name, rows } of plans) {
+      await tile(scene, rows, name, font, join(GALLERY_DIR, `${name}.jpg`));
+      process.stdout.write(`docs/gallery/${name}.jpg\n`);
     }
     await writeFile(GALLERY_PAGE, galleryMarkdown());
     process.stdout.write('docs/gallery.md\n');

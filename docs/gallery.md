@@ -1,6 +1,10 @@
 # Example gallery
 
-What each editing preset, caption style and starter recipe does, on a synthetic 1080×1920 talking video with a hand-written transcript. Under each still is the command that made it; the times on the frames are timeline seconds. Remake the stills with `pnpm gallery` after changing a preset, or `pnpm gallery <name>` for one.
+Examples of editing presets, caption styles, split edits, and starter recipes on synthetic footage with hand-written transcripts. Frame times are rounded to a tenth of a timeline second.
+
+The CLI commands below apply the edits shown. The examples start with a fresh timeline made with `clip timeline new --width 1080 --height 1920 --fps 30 --fit cover`. Each uses the full 12-second host clip except the split edits, which use two trimmed clips. Captions, recipes, and speech-timed split edits use stored transcripts.
+
+Run `pnpm gallery` to rebuild the page and all stills locally or `pnpm gallery <name>` to rebuild the page and one still. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks it.
 
 ## Zoom presets
 
@@ -40,11 +44,13 @@ clip timeline preset pull-back 3.1 6.2
 
 The speaker's name in white and their role in yellow, each on a dark box over the picture, at the safe side just above the caption line.
 
+The first frame shows the tag by itself. The second shows the same tag above the captions.
+
 ![name-tag](gallery/name-tag.jpg)
 
 ```bash
-clip timeline preset name-tag 3.1 6.2 --name "Alex Rivera" --role "Founder, Northwind"
 clip timeline captions --style bold-yellow
+clip timeline preset name-tag 0.3 2.6 --name 'Alex Rivera' --role 'Founder, Northwind'
 ```
 
 ### end-card
@@ -54,7 +60,7 @@ A full-frame dark card after the picture: the name in white, a handle in yellow 
 ![end-card](gallery/end-card.jpg)
 
 ```bash
-clip timeline preset end-card 12 15 --name "Alex Rivera" --handle @alexrivera --cta "Follow for part 2"
+clip timeline preset end-card 12 15 --name 'Alex Rivera' --handle @alexrivera --cta 'Follow for part 2'
 ```
 
 ## Split edits
@@ -63,13 +69,13 @@ clip timeline preset end-card 12 15 --name "Alex Rivera" --handle @alexrivera --
 
 J-cut or L-cut: the next shot's sound starts under the current picture, or the current sound runs on under the next shot.
 
-A is the host's recording and B the guest's, cut together at 6.5 s; each row is one split edit on that cut. The frames show the picture, and the labels say whose sound plays.
+A is the host, trimmed to its first 6.5 s. B is the guest, trimmed to start at 2 s of its recording. The clips have transcripts and meet at 6.5 s on the timeline. Replace `GUEST_CLIP_ID` with the incoming clip ID from `clip timeline show`. Run the first command for the top row or the second for the bottom row. The labels identify the picture and whose tone is playing.
 
 ![split-edit](gallery/split-edit.jpg)
 
 ```bash
-clip timeline split-edit guest L
-clip timeline split-edit guest J
+clip timeline split-edit GUEST_CLIP_ID L
+clip timeline split-edit GUEST_CLIP_ID J
 ```
 
 ## Caption styles
@@ -133,7 +139,7 @@ A slow push-in on the hook, a punch-in on the key line, bold yellow captions, a 
 ![talking-head](gallery/talking-head.jpg)
 
 ```bash
-clip timeline recipe talking-head --hook 0.3-2.85 --key 6.8-9.4 --tag 3.1-6.2 --end-card 3 --name "Alex Rivera" --role "Founder, Northwind" --handle @alexrivera --cta "Follow for part 2"
+clip timeline recipe talking-head --hook 0.3-2.85 --key 6.8-9.4 --tag 3.1-6.2 --end-card 3 --name 'Alex Rivera' --role 'Founder, Northwind' --handle @alexrivera --cta 'Follow for part 2'
 ```
 
 ### explainer
@@ -143,7 +149,7 @@ A pull-back that opens on a detail and widens at the reveal, captions on a dark 
 ![explainer](gallery/explainer.jpg)
 
 ```bash
-clip timeline recipe explainer --reveal 3.1-6.2 --tag 0.3-2.6 --end-card 3 --name "Alex Rivera" --role "Founder, Northwind" --handle @alexrivera --cta "Follow for part 2"
+clip timeline recipe explainer --reveal 3.1-6.2 --tag 0.3-2.6 --end-card 3 --name 'Alex Rivera' --role 'Founder, Northwind' --handle @alexrivera --cta 'Follow for part 2'
 ```
 
 ### word-pop
@@ -153,5 +159,5 @@ A punch-in on the hook and on the key line, one big word at a time, and an end c
 ![word-pop](gallery/word-pop.jpg)
 
 ```bash
-clip timeline recipe word-pop --hook 0.3-2.85 --key 6.8-9.4 --end-card 3 --name "Alex Rivera" --handle @alexrivera --cta "Follow for part 2"
+clip timeline recipe word-pop --hook 0.3-2.85 --key 6.8-9.4 --end-card 3 --name 'Alex Rivera' --handle @alexrivera --cta 'Follow for part 2'
 ```
