@@ -708,7 +708,7 @@ export async function runTimeline(args: string[]): Promise<void> {
         if (!flag.startsWith('--') || flag === '--dry-run') continue;
         if (!valueFlags.includes(flag)) throw new Error(`Unknown recipe option "${flag}".`);
         const value = args[index + 1];
-        if (!value?.trim() || /^-(?:-|[a-z])/i.test(value)) {
+        if (!value?.trim() || /^-(?:-|[a-z])\S*$/i.test(value)) {
           throw new Error(`${flag} needs a value.`);
         }
         index++;

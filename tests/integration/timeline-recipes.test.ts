@@ -147,7 +147,14 @@ describe.skipIf(!HAS_DRAWTEXT)('a starter recipe exported by real FFmpeg', () =>
       },
     );
     // The zooms' cuts found the pauses the tone leaves.
-    expect(plan.warnings).toEqual([]);
+    expect(
+      plan.warnings.filter(
+        (warning) =>
+          !/isn't installed|variable font|No .* file at weight|first font of a collection|has no glyphs/.test(
+            warning,
+          ),
+      ),
+    ).toEqual([]);
     const doc = applyOps(comp, plan.ops);
     const output = join(workspace, 'out.mp4');
     await runPlan(

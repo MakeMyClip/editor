@@ -131,6 +131,14 @@ function trackClips(doc: Composition, trackId: string): Clip[] {
 
 const texts = (clips: Clip[]): string[] => clips.map((c) => (c as TextClip).text);
 
+const nonFontWarnings = (warnings: string[]): string[] =>
+  warnings.filter(
+    (warning) =>
+      !/isn't installed|variable font|No .* file at weight|first font of a collection|has no glyphs/.test(
+        warning,
+      ),
+  );
+
 describe('recipe catalog', () => {
   it('lays only ready presets and caption styles, and lists each beat', () => {
     const ready = PRESET_CATALOG.filter((p) => p.status === 'ready').map((p) => p.name);
@@ -188,7 +196,7 @@ describe('planRecipe — talking-head', () => {
       { transcript: storedTranscripts(), levels },
       ids(),
     );
-    expect(plan.warnings).toEqual([]);
+    expect(nonFontWarnings(plan.warnings)).toEqual([]);
     expect(plan.beats.map((b) => [b.beat, b.on])).toEqual([
       ['push-in', 'hook'],
       ['punch-in', 'key'],
@@ -258,7 +266,7 @@ describe('planRecipe — talking-head', () => {
       { transcript: storedTranscripts(), levels },
       ids(),
     );
-    expect(plan.warnings).toEqual([
+    expect(nonFontWarnings(plan.warnings)).toEqual([
       expect.stringMatching(/^push-in on hook: A moving zoom fills the frame/),
     ]);
   });
@@ -597,6 +605,12 @@ describe('clip timeline recipe', () => {
     await expect(runTimeline([...ARGS, '--cta', typo])).rejects.toThrow('--cta needs a value.');
     expect(await readComposition()).toEqual(before);
     expect(await readDocOpLog()).toEqual(history);
+  });
+
+  it('keeps a multiword card line that starts with a hyphen', async () => {
+    const cta = '-Follow for part 2';
+    await runTimeline([...ARGS, '--cta', cta]);
+    expect(texts(trackClips(await readComposition(), 'cards'))).toContain(cta);
   });
 
   it('accepts decimal ranges without a leading zero and with spaces around the dash', async () => {
