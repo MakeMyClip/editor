@@ -1104,6 +1104,10 @@ function spelledWords(clip: TextClip): { text: string; at: number; startSec: num
 function wordLayout(clip: TextClip, fontFile: string | undefined): WordLayout | null {
   const { style } = clip;
   if (!fontFile) return null;
+  const line = drawnText(clip.text, style);
+  // A variation selector can change the preceding glyph's advance in shaping.
+  if (/\p{Variation_Selector}/u.test(line)) return null;
+  const formatCharacter = /\p{Cf}/u;
   const widths = glyphWidthsOf(fontFile);
   const metrics = fontLineMetricsOf(fontFile);
   if (!widths || !metrics) return null;
@@ -1114,27 +1118,22 @@ function wordLayout(clip: TextClip, fontFile: string | undefined): WordLayout | 
       const width = widths(cp);
       // FFmpeg can give a missing space an advance when it shapes the line.
       if (width === undefined && (!isInvisible(cp) || /\p{White_Space}/u.test(ch))) return null;
-      // A mapped soft hyphen or selector can still lose its advance in shaping.
-      if (width && /[\p{Cf}\p{Variation_Selector}]/u.test(ch)) return null;
+      // A mapped format character can still lose its advance in shaping.
+      if (width && formatCharacter.test(ch)) return null;
       sum += width ?? 0;
     }
     return sum;
   };
-  const line = drawnText(clip.text, style);
   const found = spelledWords(clip);
   if (!found) return null;
   const gap = wordGapPx(style);
   const lineEm = em(line);
   if (lineEm === null) return null;
   const width = lineEm * style.fontSize + (found.length - 1) * gap;
-  // An invisible character the font has no glyph for takes no room, and isn't
-  // drawn, or FFmpeg 6 would draw its missing-glyph box over the next word.
+  // FFmpeg 6 can draw a missing format character's glyph box over the next word.
   const shown = (text: string): string =>
     [...text]
-      .filter((ch) => {
-        const cp = ch.codePointAt(0) ?? 0;
-        return widths(cp) !== undefined || !isInvisible(cp);
-      })
+      .filter((ch) => !formatCharacter.test(ch) || widths(ch.codePointAt(0) ?? 0) !== undefined)
       .join('');
   const pieces: { text: string; x: string; startSec: number }[] = [];
   let before = 0;

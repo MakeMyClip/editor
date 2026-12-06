@@ -1137,34 +1137,21 @@ describe('compileTimeline — text over the picture (captions)', () => {
       expect(enables.join(' ')).not.toContain('0.201');
     });
 
-    it('gives a variation selector the font has no glyph for no room', () => {
-      const filters = drawtexts(
-        drawn(
-          timed(
-            { highlight: { color: 'yellow' } },
-            [
-              { text: '♡\uFE0F', startSec: 0 },
-              { text: 'one', startSec: 0.5 },
-            ],
-            { text: '♡\uFE0F one' },
-          ),
-        )[0]?.args,
+    it('draws the whole line with its variation selector even without a glyph for it', () => {
+      const first = '♡\uFE0F';
+      const text = `${first} ONE`;
+      const [step] = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: first, startSec: 0 },
+            { text: 'ONE', startSec: 0.5 },
+          ],
+          { text },
+        ),
       );
-      // ♡ is 0.8 em and the space 0.25: "ONE" starts 105 px in.
-      expect(filters.map((f) => f.x)).toEqual([0, 105, 0, 105].map((x) => `(w-285)/2+${x}`));
-      // Nor is it drawn, where an older FFmpeg would draw a missing-glyph box.
-      expect(
-        drawn(
-          timed(
-            { highlight: { color: 'yellow' } },
-            [
-              { text: '♡\uFE0F', startSec: 0 },
-              { text: 'one', startSec: 0.5 },
-            ],
-            { text: '♡\uFE0F one' },
-          ),
-        )[0]?.textFiles.map((f) => f.content),
-      ).toEqual(['♡', 'ONE']);
+      expect(step?.textFiles.map((f) => f.content)).toEqual([text]);
+      expect(drawtexts(step?.args)).toHaveLength(1);
     });
 
     it('names word files apart from the line files, for the caption and the picture under it', () => {
