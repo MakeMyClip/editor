@@ -870,14 +870,11 @@ function rebreak(
   const startOf = (i: number): number =>
     i === 0 ? firstStart : Math.min((words[i] as ClipWord).startSec, latestStart);
   const endOf = (last: ClipWord, start: number, limit: number): number =>
-    Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit);
-  const limitAfterStretch = Math.min(nextStart, endSec);
+    Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit, endSec);
   const greedyLast = stretch[lineCount - 1] as CaptionGroup;
-  const greedyEnd = floorMs(
-    endOf(words[n - 1] as ClipWord, greedyLast.startSec, limitAfterStretch),
-  );
+  const greedyEnd = floorMs(endOf(words[n - 1] as ClipWord, greedyLast.startSec, nextStart));
   const greedySingles = new Set<number>();
-  const lineWidth = (i: number, j: number): number | undefined => {
+  const lineMetrics = (i: number, j: number): { text: string; width: number } | undefined => {
     const text = drawn(joinWords(words.slice(i, j).map((w) => w.text)));
     const font = widthsFor(text);
     if (font === null) return undefined;
@@ -886,18 +883,28 @@ function rebreak(
     if (!(j === i + 1 && greedySingles.has(i)) && tooWide(text, maxWidthEm - gaps, () => font)) {
       return undefined;
     }
-    return textWidthEm(text, font) + gaps;
+    return { text, width: textWidthEm(text, font) + gaps };
   };
 
   let total = 0;
   let at = 0;
-  for (const group of stretch) {
+  let minDurationMs = MIN_CAPTION_SEC * 1000;
+  for (const [i, group] of stretch.entries()) {
     if (group.words.length === 1) greedySingles.add(at);
-    const width = lineWidth(at, at + group.words.length);
-    if (width === undefined) return undefined;
-    total += width;
-    at += group.words.length;
+    const to = at + group.words.length;
+    const metrics = lineMetrics(at, to);
+    if (!metrics) return undefined;
+    total += metrics.width;
+    // Greedy may have had to show a shorter cue, for example before a clip ends.
+    const end = endOf(
+      words[to - 1] as ClipWord,
+      group.startSec,
+      stretch[i + 1]?.startSec ?? nextStart,
+    );
+    minDurationMs = Math.min(minDurationMs, shownMs(group.startSec, end));
+    at = to;
   }
+  minDurationMs = Math.max(frameMs, minDurationMs);
   const average = total / lineCount;
   const isLeading = (text: string): boolean =>
     LEADING_WORDS.has(
@@ -924,6 +931,7 @@ function rebreak(
   interface LineChoice {
     to: number;
     cost: number;
+    unhighlightedWords: number;
     minRemaining: number;
   }
   // The shortest valid suffix prunes prefixes that would use too many lines.
@@ -932,11 +940,15 @@ function rebreak(
   const choices: LineChoice[][] = [];
   for (let i = n - 1; i >= 0; i--) {
     const start = startOf(i);
+    // Subtracting a frame can land slightly above the millisecond shown.
+    const shownStart = roundMs(start);
     const costAtStart = i > 0 ? breakCost(i) : 0;
     const following: LineChoice[] = [];
     let latestWordStart = start;
     for (let j = i + 1; j <= Math.min(n, i + maxWords); j++) {
       const last = words[j - 1] as ClipWord;
+      // Out-of-order words can already be over when a moved cue appears.
+      if (i > 0 && last.endSec < shownStart) break;
       latestWordStart = Math.max(latestWordStart, last.startSec);
       if (j > i + 1) {
         const prev = words[j - 2] as ClipWord;
@@ -949,18 +961,19 @@ function rebreak(
       }
       const minRemaining = minLines[j] as number;
       if (minRemaining >= lineCount) continue;
-      const end = endOf(last, start, j === n ? limitAfterStretch : startOf(j));
-      // A moved break must leave a frame after every word's onset. Transcript
-      // timestamps can be out of order, even when the words are in text order.
-      if (shownMs(j === n ? start : latestWordStart, end) < frameMs) continue;
+      const end = endOf(last, start, j === n ? nextStart : startOf(j));
+      if (shownMs(start, end) < minDurationMs) continue;
+      // A moved break must leave a frame after every word's onset.
+      if (j < n && shownMs(latestWordStart, end) < frameMs) continue;
       // At a fixed boundary, shifting the last cue's start can change its end
       // when the minimum duration outlasts the hold on the last word.
       if (j === n && floorMs(end) !== greedyEnd) continue;
-      const width = lineWidth(i, j);
-      if (width === undefined) continue;
-      const evenness = average > 0 ? ((width - average) / average) ** 2 : 0;
+      const metrics = lineMetrics(i, j);
+      if (!metrics) continue;
+      const evenness = average > 0 ? ((metrics.width - average) / average) ** 2 : 0;
       const cost = costAtStart + evenness + (j === i + 1 ? LONE_WORD_COST : 0);
-      following.push({ to: j, cost, minRemaining });
+      const unhighlightedWords = wordLayoutTextIssue(metrics.text) ? j - i : 0;
+      following.push({ to: j, cost, unhighlightedWords, minRemaining });
       minLines[i] = Math.min(minLines[i] as number, 1 + minRemaining);
     }
     choices[i] = following;
@@ -969,6 +982,7 @@ function rebreak(
   interface LineStep {
     cost: number;
     from: number;
+    unhighlightedWords: number;
   }
   interface LineLengths {
     first: number;
@@ -976,7 +990,9 @@ function rebreak(
   }
   // A font change can make a longer line fit. Keep costs by line count so a
   // shorter partition cannot hide a valid partition at greedy's count.
-  const best: (Map<number, LineStep> | undefined)[] = [new Map([[0, { cost: 0, from: 0 }]])];
+  const best: (Map<number, LineStep> | undefined)[] = [
+    new Map([[0, { cost: 0, from: 0, unhighlightedWords: 0 }]]),
+  ];
   const lengthsByEnd: LineLengths[] = [];
   for (let i = 0; i <= n; i++) {
     const prefix = best[i];
@@ -995,15 +1011,21 @@ function rebreak(
     for (const [before, step] of prefix) {
       lengths[before - first] = i - step.from;
       const lines = before + 1;
-      for (const { to, cost, minRemaining } of choices[i] ?? []) {
+      for (const { to, cost, unhighlightedWords, minRemaining } of choices[i] ?? []) {
         if (lines + minRemaining > lineCount || lines + n - to < lineCount) continue;
         const ending = best[to] ?? new Map<number, LineStep>();
         best[to] = ending;
         const pick = ending.get(lines);
         const totalCost = step.cost + cost;
-        // In a tie keep the later break, as greedy filling would.
-        if (!pick || totalCost <= pick.cost + 1e-9) {
-          ending.set(lines, { cost: totalCost, from: i });
+        const totalUnhighlighted = step.unhighlightedWords + unhighlightedWords;
+        // Preserving a word's highlight takes priority over how the lines break.
+        // When both costs tie, keep the later break as greedy filling would.
+        if (
+          !pick ||
+          totalUnhighlighted < pick.unhighlightedWords ||
+          (totalUnhighlighted === pick.unhighlightedWords && totalCost <= pick.cost + 1e-9)
+        ) {
+          ending.set(lines, { cost: totalCost, from: i, unhighlightedWords: totalUnhighlighted });
         }
       }
     }

@@ -192,6 +192,82 @@ describe('groupCaptions', () => {
     ]);
   });
 
+  it('keeps a clause break from turning a readable caption into a flash', () => {
+    const words = [
+      word(0, 'No,', 0, 0.02),
+      word(1, 'no,', 0.02, 0.05),
+      word(2, 'look', 0.054, 0.4),
+      word(3, 'here.', 0.8, 1.1),
+    ];
+    const cues = groupCaptions(
+      words,
+      2,
+      3,
+      Number.POSITIVE_INFINITY,
+      undefined,
+      captionFrameMs(30),
+    );
+    expect(cues).toMatchObject([
+      { text: 'No, no, look', startSec: 0, endSec: 0.8 },
+      { text: 'here.', startSec: 0.8 },
+    ]);
+  });
+
+  it('keeps a word out of a moved caption that starts after the word ends', () => {
+    const cuesWith = (dd: ClipWord): ReturnType<typeof groupCaptions> =>
+      groupCaptions(
+        [
+          word(0, 'aa', 0, 0.35),
+          word(1, 'bb,', 0.4, 0.75),
+          word(2, 'cc', 0.8, 1.05),
+          dd,
+          word(4, 'ee', 1.2, 1.55),
+        ],
+        2,
+        4,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        captionFrameMs(30),
+      );
+    expect(cuesWith(word(3, 'dd', 0.6, 0.7))).toMatchObject([
+      { text: 'aa bb, cc dd', startSec: 0 },
+      { text: 'ee', startSec: 1.2 },
+    ]);
+    expect(cuesWith(word(3, 'dd', 0.8, 0.8))).toMatchObject([
+      { text: 'aa bb,', startSec: 0 },
+      { text: 'cc dd ee', startSec: 0.8 },
+    ]);
+  });
+
+  it('allows a zero-length word at the rounded start of the last frame', () => {
+    const words = [
+      word(0, 'aa', 1.2, 1.55),
+      word(1, 'bb,', 1.6, 1.9),
+      word(2, 'cc', 2.002, 2.034),
+      word(3, 'dd', 2.001, 2.001),
+    ];
+    const cues = groupCaptions(
+      words,
+      2.035,
+      3,
+      Number.POSITIVE_INFINITY,
+      undefined,
+      captionFrameMs(30),
+    );
+    expect(cues).toMatchObject([
+      { text: 'aa bb,', startSec: 1.2, endSec: 2.001 },
+      { text: 'cc dd', startSec: 2.001, endSec: 2.035 },
+    ]);
+  });
+
+  it.each(['שלום', 'a\tb', 'a\nb'])(
+    'keeps highlightable words off a line that cannot highlight %j',
+    (text) => {
+      const cues = groupCaptions(spoken(`I am ready ${text}`), 2, 3);
+      expect(cues.map((c) => c.text)).toEqual(['I am ready', text]);
+    },
+  );
+
   it('leaves a full frame for the latest word when timestamps are out of order', () => {
     const words = [
       word(0, 'aa', 0, 0.35),
