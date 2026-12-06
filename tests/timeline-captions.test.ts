@@ -554,6 +554,39 @@ describe('planCaptions', () => {
     ]);
   });
 
+  it('carries a word through two splits and stops at a cut that removes footage', async () => {
+    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.1, startSec: 0 }),
+      },
+      { op: 'splitClip', clipId: 'a', atSec: 0.94, newClipId: 'b' },
+      { op: 'splitClip', clipId: 'b', atSec: 1, newClipId: 'c' },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'd', mediaId: M, sourceInSec: 1.12, sourceOutSec: 2, startSec: 1.1 }),
+      },
+    ]);
+    const transcripts = lookup(new Map([[M, RECORDING]]));
+    const plan = await planCaptions(currentDoc, { maxWords: 1 }, transcripts, counter());
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    expect(
+      captions.filter((c) => c.kind === 'text' && c.text === 'of').map((c) => c.startSec),
+    ).toEqual([0.8, 0.94, 1]);
+    const third = await planCaptions(
+      currentDoc,
+      { clipId: 'c', maxWords: 1 },
+      transcripts,
+      counter(),
+    );
+    expect(applyOps(currentDoc, third.ops).tracks[1]?.clips).toMatchObject([
+      { text: 'of', startSec: 1, durationSec: 0.1 },
+    ]);
+  });
+
   it('carries a pop on where a plain split runs through its word', async () => {
     // "of" (0.8–1.15) runs across a split at 1 s that removes nothing.
     currentDoc = applyOps(emptyComposition(), [

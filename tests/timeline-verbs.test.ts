@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { emptyComposition } from '../src/timeline/composition.js';
+import { emptyComposition, findClip } from '../src/timeline/composition.js';
 import {
   applyVerbs,
   CompositionConflictError,
@@ -18,6 +18,7 @@ import {
   textClip,
   videoTrack,
 } from '../src/timeline/ops.js';
+import { ReframeError } from '../src/timeline/reframe.js';
 import type { MediaId } from '../src/timeline/schema.js';
 import { type Transcript, TranscriptError } from '../src/timeline/transcript.js';
 import {
@@ -475,11 +476,87 @@ describe('reframe and set_framing', () => {
     ]);
   });
 
+  it('reframe refuses contain when a moving clip inherits the canvas fit', async () => {
+    const cover = applyOps(picture, [{ op: 'setCanvas', width: 640, height: 360, fit: 'cover' }]);
+    const pushIn = applyOps(
+      cover,
+      await lowerVerb(
+        cover,
+        { verb: 'apply_preset', preset: 'push-in', fromSec: 0, toSec: 4 },
+        ctx(),
+      ),
+    );
+    const framing = { verb: 'set_framing', clipId: 'c1' } as const;
+    const inherited = applyOps(
+      pushIn,
+      await lowerVerb(pushIn, { ...framing, fit: 'inherit' }, ctx()),
+    );
+    const reframe = { verb: 'reframe', aspect: '16:9' } as const;
+    const contain = { ...reframe, fit: 'contain' } as const;
+    const canvasChange = [{ op: 'setCanvas', fit: 'contain' }];
+
+    await expect(lowerVerb(inherited, contain, ctx())).rejects.toThrow(ReframeError);
+    await expect(lowerVerb(inherited, contain, ctx())).rejects.toThrow(
+      /Clip "c1".*fit contain.*clip timeline framing c1 --fit cover.*--reset/,
+    );
+    await expect(lowerVerb(inherited, { ...reframe, aspect: '1:1' }, ctx())).resolves.toEqual([
+      { op: 'setCanvas', width: 360 },
+    ]);
+    await expect(lowerVerb(pushIn, contain, ctx())).resolves.toEqual(canvasChange);
+    const reset = applyOps(
+      inherited,
+      await lowerVerb(inherited, { ...framing, reset: true }, ctx()),
+    );
+    await expect(lowerVerb(reset, contain, ctx())).resolves.toEqual(canvasChange);
+  });
+
   it('set_framing lowers to a transform on one media clip', async () => {
     expect(
       await lowerVerb(picture, { verb: 'set_framing', clipId: 'c1', scale: 1.3, y: 0 }, ctx()),
     ).toEqual([{ op: 'setTransform', clipId: 'c1', transform: { scale: 1.3, y: 0 } }]);
   });
+
+  it('reframe allows cover on a saved move whose zoom needs a separate edit', async () => {
+    const legacy = applyOps(picture, [
+      {
+        op: 'setTransform',
+        clipId: 'c1',
+        transform: { fit: 'cover', scale: 0.8, motion: { scale: 1.3, fromSec: 0, toSec: 4 } },
+      },
+    ]);
+    await expect(
+      lowerVerb(legacy, { verb: 'reframe', aspect: '1:1', fit: 'contain' }, ctx()),
+    ).resolves.toEqual([{ op: 'setCanvas', width: 1080 }]);
+  });
+
+  it.each(['push-in', 'pull-back'] as const)(
+    'set_framing keeps a %s frame-filling unless it resets the move',
+    async (preset) => {
+      const withMove = applyOps(
+        picture,
+        await lowerVerb(picture, { verb: 'apply_preset', preset, fromSec: 0, toSec: 4 }, ctx()),
+      );
+      const verb = { verb: 'set_framing', clipId: 'c1' } as const;
+      for (const fit of ['contain', 'inherit'] as const) {
+        await expect(lowerVerb(withMove, { ...verb, fit }, ctx())).rejects.toThrow(ReframeError);
+        await expect(lowerVerb(withMove, { ...verb, fit }, ctx())).rejects.toThrow(
+          /Set it to cover .* or remove the move \(--reset\)/,
+        );
+      }
+      await expect(lowerVerb(withMove, { ...verb, scale: 0.8 }, ctx())).rejects.toThrow(
+        /Start and end the move at 1 or tighter/,
+      );
+      expect(await lowerVerb(withMove, { ...verb, scale: 1, x: 0.1 }, ctx())).not.toHaveLength(0);
+      const reset = await lowerVerb(
+        withMove,
+        { ...verb, reset: true, fit: 'contain', scale: 0.8 },
+        ctx(),
+      );
+      const framed = findClip(applyOps(withMove, reset), 'c1')?.clip;
+      expect(framed?.transform).toMatchObject({ fit: 'contain', scale: 0.8 });
+      expect(framed?.transform?.motion).toBeUndefined();
+    },
+  );
 
   it('are editable verbs with bounded positions and zoom', () => {
     expect(EditableVerbSchema.parse({ verb: 'reframe', aspect: '4:5' })).toEqual({

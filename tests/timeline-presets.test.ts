@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CaptionStyleNameSchema, captionLook } from '../src/timeline/captions.js';
+import { checkExportable } from '../src/timeline/compile.js';
 import {
   type Composition,
   emptyComposition,
@@ -559,6 +560,90 @@ describe('planPreset — refusals', () => {
       { preset: 'punch-in', fromSec: 4, toSec: 9.5 },
       /inside the 1 s fade at the end of clip/,
     );
+  });
+
+  it.each([
+    { kind: 'L', offset: -1, fromSec: 1, toSec: 2.5, safeFrom: 1, safeTo: 2 - 1 / 30 },
+    { kind: 'J', offset: 1, fromSec: 3.5, toSec: 5, safeFrom: 4 + 1 / 30, safeTo: 5.5 },
+  ])('refuses a preset cut inside a $kind-cut overlap', async (range) => {
+    const comp = applyOps(timeline([{ id: 'a', mediaId: A, sourceOutSec: 8, startSec: 0 }]), [
+      { op: 'splitClip', clipId: 'a', atSec: 3, newClipId: 'b' },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: range.offset },
+    ]);
+    await refuses(
+      comp,
+      { preset: 'punch-in', fromSec: range.fromSec, toSec: range.toSec },
+      new RegExp(`${range.kind}-cut into "b".*picture cut.*split-edit b none`),
+    );
+    const safe = await planPreset(comp, {
+      preset: 'punch-in',
+      fromSec: range.safeFrom,
+      toSec: range.safeTo,
+    });
+    const media = new Map([[A, { path: '/take.mp4', hasAudio: true, durationSec: 8 }]]);
+    expect(checkExportable(applyOps(comp, safe.ops), media, '.').exportable).toBe(true);
+  });
+
+  it('explains how to keep a preset edge clear of an L-cut after pause snapping', async () => {
+    const comp = applyOps(oneShot(), [
+      { op: 'splitClip', clipId: 'a', atSec: 3, newClipId: 'b' },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -1 },
+    ]);
+    const request = { preset: 'punch-in', fromSec: 0.5, toSec: 1.9667 } as const;
+    const levels = levelsWith([2.3, 2.4]);
+    await expect(planPreset(comp, request, levels)).rejects.toThrow(
+      /L-cut into "b".*1\.9667 s or earlier.*Pause snapping can move the edge.*more than 0\.5 s earlier/,
+    );
+
+    const safe = await planPreset(comp, { ...request, toSec: 1.46 }, levels);
+    expect(safe.toSec).toBe(1.467);
+    const media = new Map([[A, { path: '/take.mp4', hasAudio: true, durationSec: 10 }]]);
+    expect(checkExportable(applyOps(comp, safe.ops), media, '.').exportable).toBe(true);
+  });
+
+  it.each([
+    {
+      offset: -0.98,
+      fromSec: 1,
+      toSec: 2.5,
+      edge: 'toSec',
+      limit: '1.9667',
+      frame: 59,
+      side: 'earlier',
+    },
+    {
+      offset: -0.9667,
+      fromSec: 1,
+      toSec: 2.5,
+      edge: 'toSec',
+      limit: '2.0000',
+      frame: 60,
+      side: 'earlier',
+    },
+    {
+      offset: 0.98,
+      fromSec: 3.5,
+      toSec: 5,
+      edge: 'fromSec',
+      limit: '4.0333',
+      frame: 121,
+      side: 'later',
+    },
+  ] as const)('reports a frame-safe $edge for an off-grid picture cut', async (range) => {
+    const comp = applyOps(oneShot(), [
+      { op: 'splitClip', clipId: 'a', atSec: 3, newClipId: 'b' },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: range.offset },
+    ]);
+    const request = { preset: 'punch-in', fromSec: range.fromSec, toSec: range.toSec } as const;
+    await expect(planPreset(comp, request)).rejects.toThrow(
+      `Move the range edge to ${range.limit} s or ${range.side}. The limit applies after cuts snap to frames.`,
+    );
+    const safe = await planPreset(comp, { ...request, [range.edge]: Number(range.limit) });
+    expect(safe.ops).toContainEqual(
+      expect.objectContaining({ op: 'splitClip', atSec: range.frame / 30 }),
+    );
+    const media = new Map([[A, { path: '/take.mp4', hasAudio: true, durationSec: 10 }]]);
+    expect(checkExportable(applyOps(comp, safe.ops), media, '.').exportable).toBe(true);
   });
 
   it('measures a fade on a retimed clip in output seconds', async () => {

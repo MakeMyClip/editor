@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { aCard, type CardName, type CardPlan, planCard } from './cards.js';
-import { clipFraming, speedFactor, videoLayers } from './compile.js';
+import {
+  clipFraming,
+  isPictureShorterThanFrame,
+  pictureClips,
+  speedFactor,
+  videoLayers,
+} from './compile.js';
 import {
   type Clip,
   type Composition,
@@ -326,6 +332,7 @@ export async function planPreset(
     ops.push(...step);
     split.add(piece.id).add(newClipId);
   }
+  assertSplitEditsFit(doc, split, levels !== undefined);
   assertTransitionsFit(doc, split);
 
   // A split can leave a piece of an earlier move wholly before or after it,
@@ -451,6 +458,55 @@ function assertOutsideFades(piece: MediaClip, sec: number): void {
       const edge = e.type === 'fadeIn' ? 'start' : 'end';
       throw new PresetError(
         `A cut at ${sec.toFixed(2)} s falls inside the ${e.durationSec} s fade at the ${edge} of clip "${piece.id}". Move the range out of the fade, or shorten it.`,
+      );
+    }
+  }
+}
+
+function assertSplitEditsFit(
+  comp: Composition,
+  split: Set<string>,
+  canSnapToPauses: boolean,
+): void {
+  const track = videoLayers(comp).picture;
+  if (!track || split.size === 0) return;
+  const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
+  const pictures = pictureClips(clips);
+  for (const [i, incoming] of clips.entries()) {
+    if (incoming.kind !== 'media' || !incoming.pictureOffsetSec) continue;
+    const kind = incoming.pictureOffsetSec < 0 ? 'L' : 'J';
+    for (const [piece, side] of [
+      [pictures[i - 1], 'before'],
+      [pictures[i], 'after'],
+    ] as const) {
+      if (
+        piece?.kind !== 'media' ||
+        !split.has(piece.id) ||
+        !isPictureShorterThanFrame(piece, comp.fps)
+      )
+        continue;
+      const before = side === 'before';
+      const at = before ? clipEndSec(piece) : piece.startSec;
+      const nearest = before ? Math.floor(at * comp.fps) : Math.ceil(at * comp.fps);
+      const distance = Math.abs(at - nearest / comp.fps);
+      // Match export's tolerance for picture cuts just off the frame grid.
+      const candidate = { ...piece, sourceInSec: 0, sourceOutSec: distance };
+      const frame = isPictureShorterThanFrame(candidate, comp.fps)
+        ? nearest + (before ? -1 : 1)
+        : nearest;
+      const safe = (frame / comp.fps).toFixed(4);
+      const direction = before ? 'earlier' : 'later';
+      const pauseAdvice = canSnapToPauses
+        ? `Pause snapping can move the edge by up to ${PAUSE_REACH_SEC} s before frame rounding. ` +
+          `To allow for snapping, request an edge more than ${PAUSE_REACH_SEC} s ${direction} than this limit. `
+        : '';
+      throw new PresetError(
+        `The range leaves less than a frame of picture at the ${kind}-cut into "${incoming.id}". ` +
+          `The picture cut is at ${at.toFixed(4)} s. ` +
+          `Move the range edge to ${safe} s or ${direction}. ` +
+          `The limit applies after cuts snap to frames. ` +
+          pauseAdvice +
+          `You can also clear the split edit first (clip timeline split-edit ${incoming.id} none).`,
       );
     }
   }
