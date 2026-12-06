@@ -103,6 +103,110 @@ describe('groupCaptions', () => {
     ]);
   });
 
+  it('recognizes a clause ending before nested closing punctuation', () => {
+    expect(groupCaptions(spoken('aa bb,”) cc the ee'), 10, 3).map((c) => c.text)).toEqual([
+      'aa bb,”)',
+      'cc the ee',
+    ]);
+  });
+
+  it('keeps a closing quote with the words before it', () => {
+    expect(groupCaptions(spoken('aa bb, ” cc dd'), 10, 3).map((c) => c.text)).toEqual([
+      'aa bb, ”',
+      'cc dd',
+    ]);
+  });
+
+  it('keeps combining accents when checking for English leading words', () => {
+    const words = [...spoken('bb a\u0308'), ...spoken('cc dd ee', 1.08)];
+    expect(groupCaptions(words, 10, 3).map((c) => c.text)).toEqual(['bb a\u0308', 'cc dd ee']);
+  });
+
+  it('balances at the greedy line count even when a fallback font could fit fewer lines', () => {
+    // Adding Ω chooses a font in which even "one two Ω," fits on one line.
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 32 ? undefined : 1.1);
+    const cues = groupCaptions(spoken('one two Ω, go now'), 10, 3, 6.5, fontFor);
+    expect(cues.map((c) => c.text)).toEqual(['one', 'two Ω,', 'go now']);
+  });
+
+  it('does not isolate a word that only fits in the font of a longer line', () => {
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 114 ? 1.05 : undefined);
+    const cues = groupCaptions(spoken('rrrr, Ω hey'), 10, 2, 4.5, fontFor);
+    expect(cues.map((c) => c.text)).toEqual(['rrrr, Ω', 'hey']);
+  });
+
+  it('keeps a word in the cue that is on screen when it starts in the last frame', () => {
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 32 ? undefined : 1.1);
+    const words = [
+      word(0, 'one', 0, 0.35),
+      word(1, 'two', 0.4, 0.8),
+      word(2, 'Ω,', 0.98, 0.985),
+      word(3, 'go', 0.99, 1),
+    ];
+    // Putting "go" on its own would start it at 0.966, before "Ω," is spoken.
+    const cues = groupCaptions(words, 1, 3, 6.5, fontFor, captionFrameMs(30));
+    expect(cues).toMatchObject([
+      { text: 'one', startSec: 0, endSec: 0.4 },
+      { text: 'two Ω, go', startSec: 0.4, endSec: 1 },
+    ]);
+  });
+
+  it('checks the held cue duration as well as the time to the next cue', () => {
+    const words = [
+      word(0, 'aa', 0, 0.02),
+      word(1, 'bb,', 0.04, 0.07),
+      word(2, 'cc', 0.6, 0.95),
+      word(3, 'dd', 1, 1.25),
+    ];
+    const cues = groupCaptions(words, 3, 3, Number.POSITIVE_INFINITY, undefined, captionFrameMs(2));
+    expect(cues).toMatchObject([
+      { text: 'aa bb, cc', startSec: 0, endSec: 1 },
+      { text: 'dd', startSec: 1, endSec: 1.65 },
+    ]);
+  });
+
+  it('only moves a break beside a short font cue when the revised line gets a full frame', () => {
+    const fontFor = (text: string): null | undefined =>
+      /[a-z]/u.test(text) && text.includes('Ж') ? null : undefined;
+    const wordsAt = (startSec: number): ClipWord[] => [
+      word(0, 'aa', 0, 0.3),
+      word(1, 'bb,', 0.305, 0.4),
+      word(2, 'cc', startSec, 0.455),
+      word(3, 'dd', 0.46, 0.466),
+      word(4, 'ee', 0.47, 0.474),
+      word(5, 'Ж', 0.475, 0.495),
+    ];
+    const cuesAt = (startSec: number): ReturnType<typeof groupCaptions> =>
+      groupCaptions(
+        wordsAt(startSec),
+        0.5,
+        3,
+        Number.POSITIVE_INFINITY,
+        fontFor,
+        captionFrameMs(30),
+      );
+    expect(cuesAt(0.45)).toMatchObject([
+      { text: 'aa bb, cc', startSec: 0, endSec: 0.46 },
+      { text: 'dd ee', startSec: 0.46, endSec: 0.475 },
+      { text: 'Ж', startSec: 0.475, endSec: 0.5 },
+    ]);
+    expect(cuesAt(0.43)).toMatchObject([
+      { text: 'aa bb,', startSec: 0, endSec: 0.43 },
+      { text: 'cc dd ee', startSec: 0.43, endSec: 0.475 },
+      { text: 'Ж', startSec: 0.475, endSec: 0.5 },
+    ]);
+  });
+
+  it('keeps all captions in a stretch longer than the function argument limit', () => {
+    const count = 150_000;
+    const words = Array.from({ length: count }, (_, i) => word(i, 'aa', i * 0.4, i * 0.4 + 0.35));
+    const cues = groupCaptions(words, count * 0.4, 2, textWidthEm('aa'));
+    expect(cues).toHaveLength(count);
+  });
+
   it('starts a line with a word that leads into the next rather than ending on one', () => {
     // The picked mock's words, timings and breaks, on lines as wide as "that changed".
     const mock = [
