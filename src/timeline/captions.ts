@@ -261,11 +261,17 @@ export async function planCaptions(
   // Captions that start with a word said across a plain split, which the clip
   // before captions too.
   const carried: TextClip[] = [];
+  // Captions that end on a word said on across a plain split, into the clip after.
+  const runOn: TextClip[] = [];
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript }) => {
     const words = captionedWords(comp, transcript, clip);
     const isFirstCarried =
       Boolean(plainSplitBefore(comp, clip)) &&
       (transcript.words[words[0]?.index ?? -1]?.startSec ?? clip.sourceInSec) < clip.sourceInSec;
+    const isLastRunOn =
+      Boolean(plainSplitAfter(comp, clip)) &&
+      (transcript.words[words.at(-1)?.index ?? -1]?.endSec ?? clip.sourceOutSec) >
+        clip.sourceOutSec;
     return groupCaptions(
       words,
       clipEndSec(clip),
@@ -275,7 +281,7 @@ export async function planCaptions(
       captionFrameMs(comp.fps, speedFactor(clip.effects)),
       drawn,
       gapEm,
-    ).map((cue, i): CompositionOp => {
+    ).map((cue, i, cues): CompositionOp => {
       const caption = textClip({
         id: mintId(),
         text: cue.text,
@@ -292,6 +298,7 @@ export async function planCaptions(
         ),
       });
       if (i === 0 && isFirstCarried) carried.push(caption);
+      if (i === cues.length - 1 && isLastRunOn) runOn.push(caption);
       return { op: 'addClip', trackId, clip: caption };
     });
   });
@@ -315,37 +322,24 @@ export async function planCaptions(
     }
   }
 
-  const { picture } = videoLayers(comp);
-  // A caption kept at the start of a clip after a plain split, whose word a new
-  // caption before it pops in, carries that pop on too, as it would captioned
-  // together with it.
-  const repopped = new Map<string, TextClip>();
-  for (const caption of kept) {
+  // A caption kept after a plain split, on the word a new caption before the
+  // split pops in, carries that pop on too, as it would captioned with it.
+  const repops = kept.flatMap((caption): CompositionOp[] => {
     if (caption.kind !== 'text' || !caption.style.pop || caption.popStartSec !== undefined) {
-      continue;
+      return [];
     }
-    const isAfterSplit = (picture?.clips ?? []).some(
+    const popped = runOn.find(
       (c) =>
-        c.kind === 'media' &&
-        Math.abs(c.startSec - caption.startSec) < 0.002 &&
-        Boolean(plainSplitBefore(comp, c)),
-    );
-    const popped = addedClips.find(
-      (c): c is TextClip =>
-        c.kind === 'text' &&
         Boolean(c.style.pop) &&
         c.text === caption.text &&
         Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
     );
-    if (isAfterSplit && popped) {
-      repopped.set(caption.id, {
-        ...caption,
-        popStartSec: roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec),
-      });
-    }
-  }
-  const keptNow = kept.map((c) => repopped.get(c.id) ?? c);
+    if (!popped) return [];
+    const popStartSec = roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec);
+    return [{ op: 'setText', clipId: caption.id, popStartSec }];
+  });
 
+  const { picture } = videoLayers(comp);
   // The caption track sits above the picture, so the picture can't hide it; one
   // left under it (the picture moved up a track since) is lifted to the top.
   const lift = Boolean(
@@ -356,15 +350,12 @@ export async function planCaptions(
   else if (lift) {
     trackOps = [
       { op: 'removeTrack', trackId },
-      { op: 'addTrack', track: { ...track, clips: keptNow, transitions: [] } },
+      { op: 'addTrack', track: { ...track, clips: kept, transitions: [] } },
     ];
   } else {
-    trackOps = [
-      ...track.clips
-        .filter((c) => !kept.includes(c) || repopped.has(c.id))
-        .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id })),
-      ...[...repopped.values()].map((clip): CompositionOp => ({ op: 'addClip', trackId, clip })),
-    ];
+    trackOps = track.clips
+      .filter((c) => !kept.includes(c))
+      .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id }));
   }
   // Pictures under the new captions that export draws them whole over, judged
   // the way export judges them: on every caption track, where each picture plays.
@@ -372,7 +363,7 @@ export async function planCaptions(
     ...comp,
     tracks: [
       ...comp.tracks.filter((t) => t.id !== trackId),
-      { ...(track ?? videoTrack({ id: trackId })), clips: [...keptNow, ...addedClips] },
+      { ...(track ?? videoTrack({ id: trackId })), clips: [...kept, ...addedClips] },
     ],
   };
   const overBudget = style.highlight
@@ -386,7 +377,7 @@ export async function planCaptions(
     op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
   );
   return {
-    ops: added.length > 0 || removed > 0 || lift ? [...trackOps, ...added] : [],
+    ops: added.length > 0 || removed > 0 || lift ? [...trackOps, ...repops, ...added] : [],
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
@@ -448,6 +439,15 @@ function plainSplitBefore(comp: Composition, clip: MediaClip): MediaClip | undef
       c.mediaId === clip.mediaId &&
       Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
       Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
+  );
+}
+
+/** The clip just after on a clip's track when it plays on where this one stops
+ *  in the source, so the two meet at a plain split. */
+function plainSplitAfter(comp: Composition, clip: MediaClip): MediaClip | undefined {
+  const track = comp.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+  return (track?.clips ?? []).find(
+    (c): c is MediaClip => c.kind === 'media' && plainSplitBefore(comp, c)?.id === clip.id,
   );
 }
 

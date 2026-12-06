@@ -74,6 +74,8 @@ export type CompositionOp =
       /** The words' timings, or null to drop them; a text change without them
        *  drops them too, since they spell the old text. */
       words?: TextWord[] | null;
+      /** When its pop-in started (see `TextClip.popStartSec`), or null to drop it. */
+      popStartSec?: number | null;
       style?: z.input<typeof TextStylePatchSchema>;
       /** Replace the whole style instead of merging (how undo restores it). */
       replaceStyle?: boolean;
@@ -154,6 +156,7 @@ export const CompositionOpSchema = z.discriminatedUnion('op', [
     clipId: z.string(),
     text: z.string().min(1).optional(),
     words: TextWordsSchema.nullable().optional(),
+    popStartSec: z.number().max(0).nullable().optional(),
     style: TextStylePatchSchema.optional(),
     replaceStyle: z.boolean().optional(),
   }),
@@ -340,6 +343,8 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
         delete clip.words;
       }
       if (op.text !== undefined) clip.text = op.text;
+      if (op.popStartSec === null) delete clip.popStartSec;
+      else if (op.popStartSec !== undefined) clip.popStartSec = op.popStartSec;
       if (op.style) {
         // Skip keys present but undefined, as setTransform does: the op log's
         // JSON drops them, so a redo after a reload wouldn't apply them either.
@@ -564,6 +569,7 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
           ...(op.text !== undefined || op.words !== undefined
             ? { words: clip.words ? structuredClone(clip.words) : null }
             : {}),
+          ...(op.popStartSec !== undefined ? { popStartSec: clip.popStartSec ?? null } : {}),
           ...(op.style ? { style: structuredClone(clip.style), replaceStyle: true } : {}),
         },
       ];

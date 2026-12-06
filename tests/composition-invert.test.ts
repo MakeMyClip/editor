@@ -134,6 +134,18 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     });
   });
 
+  it('setText sets when a pop started, null takes it off, and undo restores either', () => {
+    expectRoundtrip(richDoc(), { op: 'setText', clipId: 't1', popStartSec: -0.2 });
+    const popped = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', popStartSec: -0.2 }]);
+    expect(popped.tracks.flatMap((t) => t.clips).find((c) => c.id === 't1')).toMatchObject({
+      popStartSec: -0.2,
+    });
+    expectRoundtrip(popped, { op: 'setText', clipId: 't1', popStartSec: null });
+    expect(() =>
+      applyOps(richDoc(), [{ op: 'setText', clipId: 't1', popStartSec: 0.2 }]),
+    ).toThrow();
+  });
+
   it('setText leaves a style field passed as undefined alone', () => {
     const doc = applyOps(richDoc(), [
       { op: 'setText', clipId: 't1', style: { fontSize: 96 } },
