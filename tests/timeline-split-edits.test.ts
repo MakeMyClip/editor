@@ -179,7 +179,7 @@ describe('compileTimeline — split edits', () => {
     ]);
     const [a, b] = compileTimeline(doc, ctx({ fontFor: () => undefined })).steps;
     expect(filterOf(a?.args ?? [])).not.toContain('drawtext');
-    expect(filterOf(b?.args ?? [])).toContain("enable='gte(t,0.5)*lt(t,2.5)'");
+    expect(filterOf(b?.args ?? [])).toContain("enable='gte(t,0.483)*lt(t,2.483)'");
   });
 
   it('previews the incoming picture inside an L-cut', () => {

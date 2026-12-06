@@ -701,8 +701,8 @@ describe('compileTimeline — text over the picture (captions)', () => {
     ]);
     const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
     const [segA, segB] = plan.steps;
-    expect(drawtexts(segA?.args).map((o) => o.enable)).toEqual(['gte(t,0.5)*lt(t,2)']);
-    expect(drawtexts(segB?.args).map((o) => o.enable)).toEqual(['gte(t,0.2)*lt(t,1.2)']);
+    expect(drawtexts(segA?.args).map((o) => o.enable)).toEqual(['gte(t,0.483)*lt(t,1.983)']);
+    expect(drawtexts(segB?.args).map((o) => o.enable)).toEqual(['gte(t,0.183)*lt(t,1.183)']);
     expect(segA?.textFiles.map((f) => f.content)).toEqual(['hello there']);
     expect(segB?.textFiles.map((f) => f.content)).toEqual(['and you']);
     // The picture runs only as long as v0; captions don't lengthen the export.
@@ -712,8 +712,8 @@ describe('compileTimeline — text over the picture (captions)', () => {
   it('splits a caption across a cut and draws it over the effects', () => {
     const comp = captioned([caption('c1', 'across', 3.5, 1)]);
     const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
-    expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,3.5)*lt(t,4)');
-    expect(drawtexts(plan.steps[1]?.args)[0]?.enable).toBe('gte(t,0)*lt(t,0.5)');
+    expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,3.483)*lt(t,3.983)');
+    expect(drawtexts(plan.steps[1]?.args)[0]?.enable).toBe('gte(t,-0.017)*lt(t,0.483)');
     const fc = plan.steps[0]?.args.join(' ') ?? '';
     expect(fc.indexOf('fps=30')).toBeLessThan(fc.indexOf('drawtext='));
   });
@@ -721,7 +721,15 @@ describe('compileTimeline — text over the picture (captions)', () => {
   it('scales caption times with a speed effect so they stay on the speech', () => {
     const comp = captioned([caption('c1', 'fast', 1, 2)], 2);
     const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
-    expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,0.5)*lt(t,1.5)');
+    expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,0.483)*lt(t,1.483)');
+  });
+
+  it('shows text on the frame its time covers after a speed change', () => {
+    // At 1.5×, 0.1 s plays at 1/15 s: frame 2 at 30 fps. Rounded to 0.067 s,
+    // the start would fall after that frame and the end before frame 3.
+    const comp = captioned([caption('c1', 'quick', 0.1, 0.049)], 1.5);
+    const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
+    expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,0.05)*lt(t,0.083)');
   });
 
   it('turns off % expansion and uses the font that has the glyphs', () => {
@@ -874,12 +882,12 @@ describe('compileTimeline — text over the picture (captions)', () => {
       const filters = drawtexts(step?.args);
       // The words not being spoken are drawn last, over any highlight box.
       expect(filters.map((f) => [f.x, f.y, f.fontcolor, f.enable])).toEqual([
-        [`${line}+0`, y, '#FFE600', 'gte(t,1)*lt(t,1.3)'],
-        [`${line}+205`, y, '#FFE600', 'gte(t,1.3)*lt(t,1.5)'],
-        [`${line}+410`, y, '#FFE600', 'gte(t,1.5)*lt(t,2)'],
-        [`${line}+0`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1)*lt(t,1.3))'],
-        [`${line}+205`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.3)*lt(t,1.5))'],
-        [`${line}+410`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.5)*lt(t,2))'],
+        [`${line}+0`, y, '#FFE600', 'gte(t,0.983)*lt(t,1.283)'],
+        [`${line}+205`, y, '#FFE600', 'gte(t,1.283)*lt(t,1.483)'],
+        [`${line}+410`, y, '#FFE600', 'gte(t,1.483)*lt(t,1.983)'],
+        [`${line}+0`, y, 'white', 'gte(t,0.983)*lt(t,1.983)*not(gte(t,0.983)*lt(t,1.283))'],
+        [`${line}+205`, y, 'white', 'gte(t,0.983)*lt(t,1.983)*not(gte(t,1.283)*lt(t,1.483))'],
+        [`${line}+410`, y, 'white', 'gte(t,0.983)*lt(t,1.983)*not(gte(t,1.483)*lt(t,1.983))'],
       ]);
       expect(filters.every((f) => f.borderw === '6' && f.fontsize === '100')).toBe(true);
     });
@@ -944,18 +952,18 @@ describe('compileTimeline — text over the picture (captions)', () => {
         ),
       );
       expect(drawtexts(steps[0]?.args).map((f) => f.enable)).toEqual([
-        'gte(t,3.5)*lt(t,3.8)',
-        'gte(t,3.8)*lt(t,4)',
-        'gte(t,3.5)*lt(t,4)*not(gte(t,3.5)*lt(t,3.8))',
-        'gte(t,3.5)*lt(t,4)*not(gte(t,3.8)*lt(t,4))',
-        'gte(t,3.5)*lt(t,4)',
+        'gte(t,3.483)*lt(t,3.783)',
+        'gte(t,3.783)*lt(t,3.983)',
+        'gte(t,3.483)*lt(t,3.983)*not(gte(t,3.483)*lt(t,3.783))',
+        'gte(t,3.483)*lt(t,3.983)*not(gte(t,3.783)*lt(t,3.983))',
+        'gte(t,3.483)*lt(t,3.983)',
       ]);
       expect(drawtexts(steps[1]?.args).map((f) => f.enable)).toEqual([
-        'gte(t,0)*lt(t,0.1)',
-        'gte(t,0.1)*lt(t,0.5)',
-        'gte(t,0)*lt(t,0.5)',
-        'gte(t,0)*lt(t,0.5)*not(gte(t,0)*lt(t,0.1))',
-        'gte(t,0)*lt(t,0.5)*not(gte(t,0.1)*lt(t,0.5))',
+        'gte(t,-0.017)*lt(t,0.083)',
+        'gte(t,0.083)*lt(t,0.483)',
+        'gte(t,-0.017)*lt(t,0.483)',
+        'gte(t,-0.017)*lt(t,0.483)*not(gte(t,-0.017)*lt(t,0.083))',
+        'gte(t,-0.017)*lt(t,0.483)*not(gte(t,0.083)*lt(t,0.483))',
       ]);
     });
 
@@ -1039,9 +1047,9 @@ describe('compileTimeline — text over the picture (captions)', () => {
       const enables = drawtexts(compileTimeline(split, ctx({ fontFor })).steps[0]?.args).map(
         (f) => f.enable,
       );
-      // "big" is lit from 0.2 s in both halves' filters, not a rounded 0.201.
-      expect(enables).toContain('gte(t,0.2)*lt(t,1)');
-      expect(enables.join(' ')).not.toContain('0.201');
+      // "big" is lit from frame 6 (0.2 s) in both halves' filters, not a frame later.
+      expect(enables).toContain('gte(t,0.183)*lt(t,0.983)');
+      expect(enables.join(' ')).not.toContain('0.217');
     });
 
     it('gives a variation selector the font has no glyph for no room', () => {
