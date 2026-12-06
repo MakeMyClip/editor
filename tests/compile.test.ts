@@ -743,7 +743,14 @@ describe('compileTimeline — text over the picture (captions)', () => {
       { op: 'addClip', trackId: 'captions', clip: caption('c1', 'across', 0.967, 0.5) },
     ]);
     const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
-    expect(drawtexts(plan.steps[1]?.args)[0]?.enable).toBe('gte(t,-0.017)*lt(t,0.483)');
+    expect(drawtexts(plan.steps[1]?.args)[0]?.enable).toBe('gte(t,-0.017)*lt(t,0.517)');
+  });
+
+  it('shows text a millisecond past a frame from the next frame on a slowed clip', () => {
+    // At 0.25×, 0.501 s plays at 2.004 s, after frame 60 (2 s) at 30 fps.
+    const comp = captioned([caption('c1', 'slow', 0.501, 0.5)], 0.25);
+    const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
+    expect(drawtexts(plan.steps[0]?.args)[0]?.enable).toBe('gte(t,2.017)*lt(t,4.017)');
   });
 
   it('shows text on the frame its time covers after a speed change', () => {
@@ -1052,6 +1059,12 @@ describe('compileTimeline — text over the picture (captions)', () => {
         ctx({ fontFor }),
       );
       expect(drawtexts(withBox.steps[0]?.args)).toHaveLength(byWord.length + 1);
+      // Nor do the words of a caption they don't spell, which is drawn whole too.
+      const misspelled = compileTimeline(
+        captioned([first, { ...many(half), id: 'c2', startSec: 1.5, durationSec: 0.5, text: 'B' }]),
+        ctx({ fontFor }),
+      );
+      expect(drawtexts(misspelled.steps[0]?.args)).toHaveLength(byWord.length + 1);
     });
 
     it('changes the highlight on the same frame after a split of its caption', () => {

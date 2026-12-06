@@ -991,11 +991,12 @@ function textDrawing(
   const at = (sec: number): string => seconds((sec - segment.startSec) * segment.ratio);
   // A window shows the frames from the first at or after its start up to the
   // first at or after its end. Each edge sits halfway between that frame and
-  // the one before, so rounding the time can't move it across a frame. Times
-  // are kept to the millisecond, so one up to a millisecond past a frame (a
-  // caption carried over a cut between milliseconds) is taken as that frame.
+  // the one before, so rounding the time can't move it across a frame. A
+  // caption carried over a cut between milliseconds starts up to a millisecond
+  // after it, and still shows from the cut's first frame.
   const edge = (sec: number): string => {
-    const frame = Math.ceil((sec - segment.startSec - 0.001) * segment.ratio * segment.fps);
+    const into = sec - segment.startSec;
+    const frame = into <= 0.001 ? 0 : Math.ceil(into * segment.ratio * segment.fps - 1e-6);
     return seconds((frame - 0.5) / segment.fps);
   };
   const during = (from: number, to: number): string => `gte(t,${edge(from)})*lt(t,${edge(to)})`;
@@ -1065,8 +1066,26 @@ function isLaidOutByWord(clip: TextClip): boolean {
   return (
     Boolean(words?.length && style.highlight && !style.background) &&
     isDrawnByAdvances(line) &&
-    !/[\n\r\v\f\u2028\u2029]/u.test(line)
+    !/[\n\r\v\f\u2028\u2029]/u.test(line) &&
+    spelledWords(clip) !== null
   );
+}
+
+/** Where each of a text clip's words sits in its drawn line, or null when the
+ *  words don't spell the line with only spaces between them, since a part of
+ *  the line would then go undrawn. */
+function spelledWords(clip: TextClip): { text: string; at: number; startSec: number }[] | null {
+  const line = drawnText(clip.text, clip.style);
+  const found: { text: string; at: number; startSec: number }[] = [];
+  let cursor = 0;
+  for (const word of clip.words ?? []) {
+    const text = drawnText(word.text, clip.style);
+    const at = line.indexOf(text, cursor);
+    if (at < 0 || line.slice(cursor, at).trim() !== '') return null;
+    found.push({ text, at, startSec: word.startSec });
+    cursor = at + text.length;
+  }
+  return line.slice(cursor).trim() === '' ? found : null;
 }
 
 /**
@@ -1098,17 +1117,8 @@ function wordLayout(
     return sum;
   };
   const line = drawnText(clip.text, style);
-  const found: { text: string; at: number; startSec: number }[] = [];
-  let cursor = 0;
-  for (const word of words) {
-    const text = drawnText(word.text, style);
-    const at = line.indexOf(text, cursor);
-    // Only spaces may sit between the words, or a part of the line would go undrawn.
-    if (at < 0 || line.slice(cursor, at).trim() !== '') return null;
-    found.push({ text, at, startSec: word.startSec });
-    cursor = at + text.length;
-  }
-  if (line.slice(cursor).trim() !== '') return null;
+  const found = spelledWords(clip);
+  if (!found) return null;
   const gap = wordGapPx(style);
   const lineEm = em(line);
   if (lineEm === null) return null;
