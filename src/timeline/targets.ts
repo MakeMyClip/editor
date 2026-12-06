@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { isPictureShorterThanFrame, pictureClips, speedFactor, videoLayers } from './compile.js';
+import { pictureClips, speedFactor, videoLayers } from './compile.js';
 import {
   type Clip,
   type Composition,
   clipDuration,
   compositionDuration,
   type Fit,
+  type Track,
   type Transition,
 } from './composition.js';
 import { standardRate } from './interchange-layout.js';
@@ -83,7 +84,7 @@ const PORTRAIT_CAPTIONS =
   'Captions made after it keep clear of the bottom quarter and of 14% of the width at each side. The platform publishes safe zones for ads only, so vertical targets share this one box.';
 const NO_LOUDNESS = `${TARGET_LUFS} LUFS: the platform publishes no loudness target, so this is the level the editor uses for it.`;
 const RECORDED_RATE =
-  "The source's recorded frame rate, when every source on the timeline shares one; otherwise kept as it is, with a warning.";
+  "The source's recorded frame rate, when every source on the timeline shares one and no clip would last less than a frame at it; otherwise kept as it is, with a warning.";
 
 const TIKTOK_STUDIO = 'https://www.tiktok.com/tiktokstudio/upload';
 const YOUTUBE_ENCODING = 'https://support.google.com/youtube/answer/1722171';
@@ -322,11 +323,10 @@ export function planTarget(
 
   let fps = targetFps(comp, target, frameRates, warnings);
   if (fps < comp.fps) {
-    const short = pictureLosingFrame(clips, comp.fps, fps);
+    const short = clipUnderFrame(comp, picture, clips, fps);
     if (short) {
-      const fix = short.isSplit ? 'Shorten the split edits next to it' : 'Lengthen or remove it';
       warnings.push(
-        `At ${fps} fps, clip "${short.id}" would have less than one frame of picture, so the canvas stays at ${comp.fps} fps. ${fix} and set the target again.`,
+        `At ${fps} fps, clip "${short.id}" would last less than one frame, so the canvas stays at ${comp.fps} fps. ${short.fix} and set the target again.`,
       );
       fps = comp.fps;
     }
@@ -384,29 +384,47 @@ function playbackDuration(clips: Clip[], transitions: Transition[]): number {
   let durationSec = 0;
   let overlap = 0;
   for (const clip of clips) {
-    const speed = clip.kind === 'media' ? speedFactor(clip.effects) : 1;
-    durationSec = durationSec - overlap + clipDuration(clip) / speed;
+    durationSec = durationSec - overlap + playbackSec(clip);
     overlap = overlaps.get(clip.id) ?? 0;
   }
   return durationSec;
 }
 
-/** The first clip whose picture has a frame at `beforeFps` and none at `fps`:
- *  export refuses that next to a split edit, and can hang on it elsewhere. */
-function pictureLosingFrame(
-  clips: Clip[],
-  beforeFps: number,
+function playbackSec(clip: Clip): number {
+  return clipDuration(clip) / (clip.kind === 'media' ? speedFactor(clip.effects) : 1);
+}
+
+/**
+ * The first clip that would play for less than one frame at `fps`. Export
+ * refuses such a picture next to a split edit and can hang on such a card,
+ * and a caption that short can fall between frames. It guards rather than
+ * repeating export's frame rounding, so a clip of about one frame counts too.
+ */
+function clipUnderFrame(
+  comp: Composition,
+  picture: Track | undefined,
+  sorted: Clip[],
   fps: number,
-): { id: string; isSplit: boolean } | undefined {
+): { id: string; fix: string } | undefined {
+  const frameSec = 1 / fps + 1e-6;
   const hasSplit = (clip: Clip | undefined): boolean =>
     clip?.kind === 'media' && Boolean(clip.pictureOffsetSec);
-  const index = pictureClips(clips).findIndex(
-    (picture) =>
-      isPictureShorterThanFrame(picture, fps) && !isPictureShorterThanFrame(picture, beforeFps),
-  );
-  const clip = clips[index];
-  if (!clip) return undefined;
-  return { id: clip.id, isSplit: hasSplit(clip) || hasSplit(clips[index + 1]) };
+  const pictures = pictureClips(sorted);
+  for (const [i, clip] of sorted.entries()) {
+    const shown = pictures[i] ?? clip;
+    if (playbackSec(shown) >= frameSec) continue;
+    const isSplit = hasSplit(clip) || hasSplit(sorted[i + 1]);
+    return {
+      id: clip.id,
+      fix: isSplit ? 'Shorten the split edits next to it' : 'Lengthen or remove it',
+    };
+  }
+  for (const track of comp.tracks) {
+    if (track.kind !== 'video' || track === picture) continue;
+    const clip = track.clips.find((c) => playbackSec(c) < frameSec);
+    if (clip) return { id: clip.id, fix: 'Lengthen or remove it' };
+  }
+  return undefined;
 }
 
 function targetFps(

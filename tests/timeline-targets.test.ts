@@ -309,23 +309,59 @@ describe('planTarget', () => {
     expect(plan.ops.some((op) => op.op === 'setCanvas' && op.fps !== undefined)).toBe(false);
     expect(checkExportable(applyOps(split, plan.ops), media, '/').exportable).toBe(true);
     expect(plan.warnings).toEqual([
-      'At 24 fps, clip "c1" would have less than one frame of picture, so the canvas stays at 60 fps. Shorten the split edits next to it and set the target again.',
+      'At 24 fps, clip "c1" would last less than one frame, so the canvas stays at 60 fps. Shorten the split edits next to it and set the target again.',
     ]);
   });
 
-  it('keeps the frame rate when the target rate would leave a short card without a frame', () => {
+  it.each([
+    ['a 20 ms card', 0.02, []],
+    ['a 12 ms card that export rounds up to a frame at 60 fps', 0.012, []],
+    [
+      'a 60 ms clip played at 3x',
+      0.06,
+      [{ op: 'addEffect', clipId: 'flash', effect: { type: 'speed', factor: 3 } }],
+    ],
+  ] as const)('keeps the frame rate when %s would last under a frame', (_, sec, effects) => {
+    const flash =
+      effects.length > 0
+        ? mediaClip({ id: 'flash', mediaId: A, sourceOutSec: sec, startSec: 10 })
+        : colorClip({ id: 'flash', durationSec: sec, startSec: 10 });
     const card = doc({ fps: 60 }, [A], 10, [
-      {
-        op: 'addClip',
-        trackId: 'v0',
-        clip: colorClip({ id: 'flash', durationSec: 0.02, startSec: 10 }),
-      },
+      { op: 'addClip', trackId: 'v0', clip: flash },
+      ...effects,
     ]);
     const plan = planTarget(card, { target: 'shorts' }, rates({ [A]: 24 }));
     expect(plan.canvas.fps).toBe(60);
+    expect(plan.ops.some((op) => op.op === 'setCanvas' && op.fps !== undefined)).toBe(false);
     expect(plan.warnings).toEqual([
-      'At 24 fps, clip "flash" would have less than one frame of picture, so the canvas stays at 60 fps. Lengthen or remove it and set the target again.',
+      'At 24 fps, clip "flash" would last less than one frame, so the canvas stays at 60 fps. Lengthen or remove it and set the target again.',
     ]);
+  });
+
+  it('keeps the frame rate when a caption would fall between frames', () => {
+    const captioned = doc({ width: 1080, height: 1920, fit: 'cover', fps: 60 }, [A], 10, [
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'captions',
+        clip: textClip({ id: 'cue', text: 'Go', durationSec: 0.017, startSec: 1.983 }),
+      },
+    ]);
+    const plan = planTarget(captioned, { target: 'shorts' }, rates({ [A]: 24 }));
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.warnings).toEqual([
+      expect.stringContaining('clip "cue" would last less than one frame'),
+    ]);
+  });
+
+  it('lowers the frame rate when every clip lasts at least a frame at it', () => {
+    const plan = planTarget(
+      doc({ fps: 60 }, [A, B]),
+      { target: 'shorts' },
+      rates({ [A]: 24, [B]: 24 }),
+    );
+    expect(plan.canvas.fps).toBe(24);
+    expect(plan.warnings).toEqual([]);
   });
 
   it.each([
