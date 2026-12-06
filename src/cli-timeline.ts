@@ -99,7 +99,7 @@ const TIMELINE_HELP = `clip timeline — build and export a non-destructive comp
 Every command works on the main timeline unless --timeline <id> names another
 (a short made with \`short\` is a timeline of its own).
 
-  clip timeline new [--width W --height H --fps F --background C --fit contain|cover]
+  clip timeline new [--width W --height H --fps F --background C --fit contain|cover|blur]
   clip timeline add-media <path> [<inSec> <outSec>] [--start S] [--track T]
   clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase]
   clip timeline add-color <durationSec> [--color C] [--start S] [--track T]
@@ -115,8 +115,8 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline cut-words <clipId> <fromIndex> <toIndex> [--transcript <id>]
   clip timeline remove-retakes <clipId> [--dry-run] [--transcript <id>]
   clip timeline captions [<clipId>] [--style bold-yellow|clean-box|word-highlight|word-box|one-word] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase] [--dry-run]
-  clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]
-  clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
+  clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain|blur] [--x 0..1] [--y 0..1] [--dry-run]
+  clip timeline framing <clipId> [--fit cover|contain|blur|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
   clip timeline presets [<name>]
   clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run]
   clip timeline preset name-tag <fromSec> <toSec> --name N [--role R] [--font-family F] [--dry-run]
@@ -196,14 +196,15 @@ function colorFlag(name: string, value: string | undefined): string | undefined 
 function fitFlag(value: string | undefined): Fit | undefined {
   if (value === undefined) return undefined;
   const parsed = FitSchema.safeParse(value);
-  if (!parsed.success) throw new Error(`--fit must be cover or contain, got "${value}".`);
+  if (!parsed.success) throw new Error(`--fit must be cover, contain or blur, got "${value}".`);
   return parsed.data;
 }
 
 function framingFitFlag(value: string | undefined): FramingFit | undefined {
   if (value === undefined) return undefined;
   const parsed = FramingFitSchema.safeParse(value);
-  if (!parsed.success) throw new Error(`--fit must be cover, contain or inherit, got "${value}".`);
+  if (!parsed.success)
+    throw new Error(`--fit must be cover, contain, blur or inherit, got "${value}".`);
   return parsed.data;
 }
 
@@ -559,7 +560,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       const [shape] = positional;
       if (!shape) {
         throw new Error(
-          'Usage: clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]',
+          'Usage: clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain|blur] [--x 0..1] [--y 0..1] [--dry-run]',
         );
       }
       const aspect = AspectSchema.safeParse(shape);
@@ -590,7 +591,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       const [clipId] = positional;
       if (!clipId) {
         throw new Error(
-          'Usage: clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]',
+          'Usage: clip timeline framing <clipId> [--fit cover|contain|blur|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]',
         );
       }
       const comp = await readComposition(timeline);

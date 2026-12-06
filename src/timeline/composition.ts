@@ -16,7 +16,8 @@ import { MediaIdSchema } from './schema.js';
  *  - A clip sits on a track at `startSec` (timeline time). Its on-screen duration
  *    is derived for media (sourceOut − sourceIn) or explicit for text/color.
  *  - Media fill the canvas by the composition's `fit` (contain = whole picture,
- *    bars where it doesn't fill; cover = fill the canvas, crop the overflow).
+ *    bars where it doesn't fill; cover = fill the canvas, crop the overflow;
+ *    blur = whole picture over a blurred copy of itself that fills the canvas).
  *  - Visual clips carry an optional `transform` (fit override, zoom, position,
  *    rotation, opacity) and an ordered, non-destructive `effects` stack.
  *  - Transitions live on a track, keyed to the clip they follow.
@@ -63,9 +64,11 @@ export type TransitionKind = z.infer<typeof TransitionKindSchema>;
 
 /**
  * How a picture fills the canvas: `contain` shows all of it (bars where the
- * aspect differs), `cover` fills the canvas and crops the overflow.
+ * aspect differs), `cover` fills the canvas and crops the overflow, `blur`
+ * shows all of it over a blurred, darkened copy of itself that covers the
+ * canvas where the bars would be.
  */
-export const FitSchema = z.enum(['contain', 'cover']);
+export const FitSchema = z.enum(['contain', 'cover', 'blur']);
 export type Fit = z.infer<typeof FitSchema>;
 
 /**
@@ -87,7 +90,7 @@ export type Motion = z.infer<typeof MotionSchema>;
 /**
  * Placement of a visual clip on the canvas. `fit` overrides the composition's
  * fit for this clip (absent = use the canvas's). `scale` multiplies the fitted
- * (contain) or covering (cover) size. `x`/`y` ALIGN the picture with the canvas,
+ * (contain, and blur's sharp picture) or covering (cover) size. `x`/`y` ALIGN the picture with the canvas,
  * as CSS `object-position` does: 0 puts the left/top edges together, 0.5
  * centers, 1 puts the right/bottom edges together — for a picture larger than
  * the canvas that picks the part that shows, for a smaller one where it sits.

@@ -169,6 +169,14 @@ describe('compileTimeline colors', () => {
     expect(report.exportable).toBe(false);
     expect(report.blockers[0]).toMatch(/^Color clip "c1" color "red,null" is not a color\./);
   });
+
+  it('reports an invalid stored background even when blurred fill covers it', () => {
+    const comp = { ...docWith(media(), 'notacolor'), fit: 'blur' as const };
+    expect(checkExportable(comp, ctx().media, '/ws')).toMatchObject({
+      exportable: false,
+      blockers: [expect.stringContaining('Canvas background "notacolor" is not a color.')],
+    });
+  });
 });
 
 describe('clip timeline color flags', () => {

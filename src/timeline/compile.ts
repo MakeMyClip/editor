@@ -775,17 +775,20 @@ function buildSegmentStep(
 function clipFramingFilters(comp: Composition, clip: Clip, stillAtSourceSec?: number): string[] {
   const { width, height, fps, background } = comp;
   const { motion, ...still } = clipFraming(comp, clip);
-  if (!motion || clip.kind !== 'media') return framingFilters(still, width, height, background);
+  if (!motion || clip.kind !== 'media') {
+    return framingFilters(still, width, height, background, fps);
+  }
   assertMotionFills(clip.id, still, motion);
   if (stillAtSourceSec !== undefined) {
     const scale = zoomAt(still.scale, motion, stillAtSourceSec);
-    return framingFilters({ ...still, scale }, width, height, background);
+    return framingFilters({ ...still, scale }, width, height, background, fps);
   }
   return motionFramingFilters(still, motion, clip.sourceInSec, width, height, fps);
 }
 
 /** A moving zoom is drawn by picking a window out of a picture that covers the
- *  frame, so it can't show bars: refuse one that would, with the fix. */
+ *  frame, so it can't show bars or a blurred fill: refuse one that would, with
+ *  the fix. */
 export function assertMotionFills(
   clipId: string,
   framing: Pick<Framing, 'fit' | 'scale'>,
@@ -793,7 +796,7 @@ export function assertMotionFills(
 ): void {
   if (framing.fit !== 'cover') {
     throw new CompileError(
-      `Clip "${clipId}" zooms over time but shows the whole picture (fit contain), and a moving zoom needs the picture to fill the frame. ` +
+      `Clip "${clipId}" zooms over time but shows the whole picture (fit ${framing.fit}), and a moving zoom needs the picture to fill the frame. ` +
         `Set it to cover (clip timeline framing ${clipId} --fit cover) or remove the move (--reset).`,
     );
   }
@@ -923,15 +926,18 @@ function buildSplitSegmentStep(
  * framing keeps the plain fit-and-center chain. Otherwise: scale to fit
  * (contain) or cover the canvas times the zoom, crop whatever overflows at the
  * alignment, then pad whatever falls short at the same alignment — so one chain
- * handles crop and bars on either axis.
+ * handles crop and bars on either axis. Blurred fill lays the contained picture
+ * over a blurred copy instead of padding (`blurredFillFilters`).
  */
 function framingFilters(
   framing: Framing,
   width: number,
   height: number,
   background: string,
+  fps: number,
 ): string[] {
   const pad = `color=${quoteColor(background, CANVAS_BACKGROUND)}`;
+  if (framing.fit === 'blur') return blurredFillFilters(framing, width, height, fps);
   if (isDefaultFraming(framing)) {
     return [
       `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
@@ -945,6 +951,77 @@ function framingFilters(
     `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
       `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
     `pad=${width}:${height}:x=${quoteFilterArg(`(ow-iw)*${x}`)}:y=${quoteFilterArg(`(oh-ih)*${y}`)}:${pad}`,
+  ];
+}
+
+/** Blurred fill's background is blurred at this fraction of the canvas size,
+ *  then scaled back up: the same look as blurring at full size, far cheaper. */
+const BLUR_DOWNSCALE = 4;
+/** The background's blur sigma, as a share of the downscaled short side
+ *  (10 at 270 px, so about 3.7% of the frame). */
+const BLUR_SIGMA_SHARE = 1 / 27;
+/** The background is dimmed to this much of its brightness, so the sharp
+ *  picture stands out. */
+const BLUR_DIM = 0.75;
+
+/**
+ * Blurred fill: the picture framed as `contain` frames it (zoom, then crop
+ * what overflows at the alignment), laid at the alignment over a copy of
+ * itself that covers the canvas, centered, blurred and dimmed. One labelled
+ * subgraph that ends in the overlay, so the rest of the clip's chain carries on
+ * after it with a comma. Both overlay inputs use limited range so they share
+ * a black point. The dimming assumes 8-bit luma black at 16 and chroma gray at 128.
+ * How `overlay` ends differs between FFmpeg versions: 6 ends its output at
+ * its last frame's timestamp, so the canvas-rate `fps` after it drops that
+ * frame, and 7 doesn't. Ending with its shorter input (`shortest`) it leaves
+ * out that input's last frame in both, so each branch is put on the canvas
+ * rate (after its scaling and blur, so a sparse source isn't blurred once per
+ * repeated frame), the sharp branch gets one cloned frame and the background
+ * two, and the overlay ends on the sharp clone: every frame of the source, no
+ * more. An odd canvas side is rounded down to even, as `pad` rounds it for
+ * the other fits. The sharp picture is fitted to even sides, so `overlay`,
+ * which places it on even pixels, can lay it against the frame's edge, and to
+ * at least 2 px, where `force_divisible_by` would round a thinner side to 0.
+ */
+function blurredFillFilters(
+  framing: Framing,
+  canvasWidth: number,
+  canvasHeight: number,
+  fps: number,
+): string[] {
+  const { x, y } = framing;
+  const width = Math.max(2, canvasWidth - (canvasWidth % 2));
+  const height = Math.max(2, canvasHeight - (canvasHeight % 2));
+  const smallW = even(width / BLUR_DOWNSCALE);
+  const smallH = even(height / BLUR_DOWNSCALE);
+  const sigma = decimal(Math.min(smallW, smallH) * BLUR_SIGMA_SHARE);
+  const dim = (neutral: number): string => `${neutral}+(val-${neutral})*${BLUR_DIM}`;
+  const boxW = even(width * framing.scale);
+  const boxH = even(height * framing.scale);
+  const fitted = (box: number, across: number, along: string, other: string): string =>
+    quoteFilterArg(`max(2,round(min(${box},${across}*${along}/${other})/2)*2)`);
+  const background = [
+    `scale=${smallW}:${smallH}:force_original_aspect_ratio=increase:out_range=tv`,
+    `crop=${smallW}:${smallH}`,
+    'format=yuv420p',
+    `gblur=sigma=${sigma}`,
+    `lutyuv=y=${quoteFilterArg(dim(16))}:u=${quoteFilterArg(dim(128))}:v=${quoteFilterArg(dim(128))}`,
+    `scale=${width}:${height}`,
+    `fps=${fps}`,
+    'tpad=stop_mode=clone:stop=2',
+  ];
+  const picture = [
+    `scale=w=${fitted(boxW, boxH, 'iw', 'ih')}:h=${fitted(boxH, boxW, 'ih', 'iw')}:out_range=tv`,
+    `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
+      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
+    `fps=${fps}`,
+    'tpad=stop_mode=clone:stop=1',
+  ];
+  return [
+    'split=2[blurbg][blurfg];' +
+      `[blurbg]${background.join(',')}[blurred];` +
+      `[blurfg]${picture.join(',')}[sharp];` +
+      `[blurred][sharp]overlay=x=${quoteFilterArg(`(W-w)*${x}`)}:y=${quoteFilterArg(`(H-h)*${y}`)}:shortest=1`,
   ];
 }
 

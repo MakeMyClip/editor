@@ -336,6 +336,17 @@ function assertFramingCarried(comp: Composition, clip: Clip): void {
         `Export an mp4, or remove the move (clip timeline framing ${clip.id} --reset) and zoom in the editor.`,
     );
   }
+  if (f.fit === 'blur') {
+    const fix = !isDefaultFraming({ ...f, fit: 'contain' })
+      ? `reset the framing and set the clip to contain (clip timeline framing ${clip.id} --reset --fit contain)`
+      : clip.transform?.fit === 'blur'
+        ? `set the clip to contain (clip timeline framing ${clip.id} --fit contain)`
+        : 'set the timeline to contain (clip timeline reframe <shape> --fit contain)';
+    throw new InterchangeError(
+      `Clip "${clip.id}" shows its picture over a blurred copy of itself (fit blur), which interchange export doesn't carry yet: ` +
+        `editors place each clip whole over the background. Export an mp4, or ${fix} and build the blurred fill in the editor.`,
+    );
+  }
   throw new InterchangeError(
     `Clip "${clip.id}" is reframed (${f.fit}, zoom ${f.scale}, position ${f.x}/${f.y}), which interchange export doesn't carry yet: ` +
       'editors place each clip whole and centered. Export an mp4, or set the timeline to contain ' +

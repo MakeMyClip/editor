@@ -383,7 +383,7 @@ export async function planPreset(
   }
   if (moves && needsCover) {
     warnings.push(
-      'A moving zoom fills the frame, so the range is set to cover (fit cover), with a cut at each end. On a source the shape of the frame that changes nothing; on another shape it crops instead of showing bars.',
+      'A moving zoom fills the frame, so the range is set to cover (fit cover), with a cut at each end. On a source the shape of the frame that changes nothing; on another shape it crops instead of showing the whole picture.',
     );
   }
   for (const piece of pieces) {

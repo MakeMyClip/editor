@@ -19,7 +19,8 @@ import {
   interchangeFormatFor,
 } from '../src/timeline/interchange.js';
 import { parseColor, timecodeFrames } from '../src/timeline/interchange-layout.js';
-import { colorClip, mediaClip, textClip } from '../src/timeline/ops.js';
+import { applyOps, colorClip, mediaClip, textClip } from '../src/timeline/ops.js';
+import { planFraming } from '../src/timeline/reframe.js';
 import type { MediaId } from '../src/timeline/schema.js';
 
 const A = 'm_aaaaaaaaaaaa' as MediaId;
@@ -809,6 +810,53 @@ describe('interchange — refusals', () => {
       );
     refuse(one({ width: 1080, height: 1920, fit: 'cover' }), /Clip "a" is reframed \(cover/);
     refuse(one({ width: 1080, height: 1920 }, { x: 0 }), /reframed/);
+  });
+
+  it('refuses blurred fill on the timeline or a clip, naming the fix for each, in both formats', () => {
+    const one = (canvas: Partial<Composition>, transform?: Record<string, unknown>): Composition =>
+      doc(
+        [
+          {
+            id: 'v0',
+            clips: [mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: 3, transform })],
+          },
+        ],
+        canvas,
+      );
+    const timelineFix =
+      /fit blur.*Export an mp4, or set the timeline to contain \(clip timeline reframe <shape> --fit contain\)/;
+    const clipFix =
+      /fit blur.*Export an mp4, or set the clip to contain \(clip timeline framing a --fit contain\)/;
+    for (const format of ['fcpxml', 'xmeml'] as const) {
+      const canvasBlur = one({ width: 1080, height: 1920, fit: 'blur' });
+      expect(() => exportAs(format, canvasBlur)).toThrow(timelineFix);
+      const clipBlur = one({ width: 1080, height: 1920 }, { fit: 'blur' });
+      expect(() => exportAs(format, clipBlur)).toThrow(clipFix);
+      // Either fix carries the clip whole and centered.
+      expect(() =>
+        exportAs(format, one({ width: 1080, height: 1920, fit: 'blur' }, { fit: 'contain' })),
+      ).not.toThrow();
+      expect(() => exportAs(format, one({ width: 1080, height: 1920 }))).not.toThrow();
+    }
+  });
+
+  it('gives a working clip repair when blurred fill is zoomed or off-center', () => {
+    for (const transform of [{ scale: 1.3 }, { x: 0 }, { fit: 'blur', y: 1 }] as const) {
+      const clip = mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: 3, transform });
+      const comp = doc([{ id: 'v0', clips: [clip] }], {
+        fit: 'fit' in transform ? 'cover' : 'blur',
+      });
+      const repaired = applyOps(
+        comp,
+        planFraming(comp, { clipId: 'a', reset: true, fit: 'contain' }),
+      );
+      for (const format of ['fcpxml', 'xmeml'] as const) {
+        expect(() => exportAs(format, comp)).toThrow(
+          /clip timeline framing a --reset --fit contain/,
+        );
+        expect(() => exportAs(format, repaired)).not.toThrow();
+      }
+    }
   });
 
   it('carries a clip whole and centered, and refuses cover even on the same shape', () => {
