@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type MediaInfo, pictureClips, speedFactor } from './compile.js';
+import { isPictureShorterThanFrame, type MediaInfo, pictureClips, speedFactor } from './compile.js';
 import {
   type Clip,
   type Composition,
@@ -172,6 +172,8 @@ export async function planSplitEdit(
   const ops: CompositionOp[] = [];
   let soundCutAt = soundCut;
   if (ripple > EPSILON) {
+    const sourceOutSec = outgoing.sourceOutSec - ripple;
+    if (!isL) refuseShortTransitionSound(track, outgoing, sourceOutSec, offset, comp.fps);
     const isChecked = await refuseDroppedWords(comp, lender, isL, ripple, offset, handle, sources);
     if (isL) {
       ops.push({ op: 'setTrim', clipId: incoming.id, sourceInSec: incoming.sourceInSec + ripple });
@@ -179,7 +181,7 @@ export async function planSplitEdit(
       ops.push({
         op: 'setTrim',
         clipId: outgoing.id,
-        sourceOutSec: outgoing.sourceOutSec - ripple,
+        sourceOutSec,
       });
       soundCutAt = soundCut - ripple;
     }
@@ -381,6 +383,34 @@ function ownPictureSec(track: Track, clipId: string, incomingId: string): number
   return picture ? clipDuration(picture) : 0;
 }
 
+/** Export also needs enough sound for the transition, even when the J-cut
+ *  holds the clip's original picture. Check before applying the trim. */
+function refuseShortTransitionSound(
+  track: Track,
+  outgoing: MediaClip,
+  sourceOutSec: number,
+  offset: number,
+  fps: number,
+): void {
+  const before = track.clips.find(
+    (c) => c.id !== outgoing.id && Math.abs(clipEndSec(c) - outgoing.startSec) <= EPSILON,
+  );
+  const into = track.transitions.find((t) => t.afterClipId === before?.id);
+  const sound = sourceOutSec - outgoing.sourceInSec;
+  if (!into || sound > into.durationSec) return;
+  // Offsets snap to frames, and the sound must be strictly longer than the transition.
+  const limit = offset + sound - into.durationSec;
+  const maxFrames = Math.ceil(limit * fps - 1e-9) - 1;
+  const fix =
+    maxFrames >= 1
+      ? `Pass a shorter offsetSec (at most ${sec(maxFrames / fps)}), or shorten the transition.`
+      : 'Shorten the transition before making the split edit.';
+  throw new SplitEditError(
+    `The J-cut would leave "${outgoing.id}" ${sec(Math.max(0, sound))} of its own sound, no longer than the ` +
+      `${sec(into.durationSec)} transition into it. ${fix}`,
+  );
+}
+
 /** Refuse a split edit that leaves either clip at the cut less than a frame of
  *  its own picture, or too little for a transition into it. */
 function refuseEmptyPicture(
@@ -396,8 +426,9 @@ function refuseEmptyPicture(
   const pictures = pictureClips(sorted);
   for (const id of clipIds) {
     const i = sorted.findIndex((c) => c.id === id);
-    const length = clipDuration(pictures[i] as Clip);
-    if (length < 1 / comp.fps - EPSILON) {
+    const picture = pictures[i] as Clip;
+    const length = clipDuration(picture);
+    if (isPictureShorterThanFrame(picture, comp.fps)) {
       throw new SplitEditError(
         `The ${kind}-cut would leave "${id}" less than a frame of its own picture. ` +
           `Pass an offsetSec under ${sec(offset + length)}.`,

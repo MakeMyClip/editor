@@ -456,17 +456,31 @@ function popGrowth(style: Pick<TextStyle, 'pop'>): number {
 }
 
 /**
- * A clip's words to caption. A word said across a plain split (the clip just
- * before on the track plays the source right up to this one) is captioned on
- * both clips when the one before lists it, so its caption doesn't stop
- * mid-word; a split adds no word the clip before didn't show.
+ * A plain split carries a word through as long as every piece still plays it
+ * and one earlier piece would caption it on its own.
  */
 function captionedWords(comp: Composition, transcript: Transcript, clip: MediaClip): ClipWord[] {
   const before = plainSplitBefore(comp, clip);
   const listed = clipWords(transcript, clip);
   if (!before) return listed;
-  const carried = new Set([...listed, ...clipWords(transcript, before)].map((w) => w.index));
-  return clipWords(transcript, clip, { anyOverlap: true }).filter((w) => carried.has(w.index));
+  const included = new Set(listed.map((w) => w.index));
+  const overlapping = clipWords(transcript, clip, { anyOverlap: true });
+  let pending = overlapping.filter((w) => !included.has(w.index));
+  let prior: MediaClip | undefined = before;
+  while (prior && pending.length > 0) {
+    const earlier = new Set(clipWords(transcript, prior).map((w) => w.index));
+    const { sourceInSec, sourceOutSec } = prior;
+    pending = pending.filter(({ index }) => {
+      if (earlier.has(index)) {
+        included.add(index);
+        return false;
+      }
+      const word = transcript.words[index];
+      return word !== undefined && word.startSec < sourceOutSec && word.endSec > sourceInSec;
+    });
+    prior = pending.length > 0 ? plainSplitBefore(comp, prior) : undefined;
+  }
+  return overlapping.filter((w) => included.has(w.index));
 }
 
 /** The clip just before on a clip's track when it plays the source right up
@@ -476,7 +490,7 @@ function plainSplitBefore(comp: Composition, clip: MediaClip): MediaClip | undef
   return (track?.clips ?? []).find(
     (c): c is MediaClip =>
       c.kind === 'media' &&
-      c.id !== clip.id &&
+      c.startSec < clip.startSec &&
       c.mediaId === clip.mediaId &&
       Math.abs(clipEndSec(c) - clip.startSec) < 1e-4 &&
       Math.abs(c.sourceOutSec - clip.sourceInSec) < 1e-4,
