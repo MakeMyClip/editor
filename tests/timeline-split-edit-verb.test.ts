@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { MediaInfo } from '../src/timeline/compile.js';
+import { checkExportable, type MediaInfo } from '../src/timeline/compile.js';
 import { type Composition, emptyComposition, findClip } from '../src/timeline/composition.js';
 import {
   applyOps,
@@ -253,6 +253,39 @@ describe('planSplitEdit — J-cut', () => {
     expect(move).toMatchObject({ op: 'moveClip', clipId: 'c' });
     expect(move.startSec).toBeCloseTo(20.8, 9);
     expect(split).toEqual({ op: 'setSplitEdit', clipId: 'c', pictureOffsetSec: 1.7 });
+  });
+
+  it('refuses to borrow sound that a transition into the outgoing clip needs', async () => {
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      ...[
+        { id: 'a', sourceInSec: 2, sourceOutSec: 5, startSec: 0 },
+        { id: 'b', sourceInSec: 6.5, sourceOutSec: 8, startSec: 3 },
+        { id: 'c', sourceInSec: 0, sourceOutSec: 3, startSec: 4.5 },
+      ].map(
+        (clip): CompositionOp => ({
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ ...clip, mediaId: A }),
+        }),
+      ),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 1 },
+      },
+    ]);
+    const src = sources({ durations: { [A]: 8 } });
+    for (const offsetSec of [2, 1, 0.5, 0.49]) {
+      await expect(plan({ clipId: 'c', kind: 'J', offsetSec }, comp, src)).rejects.toThrow(
+        /would leave "b" .* of its own sound.*transition into it.*offsetSec \(at most 0\.467s\), or shorten the transition/,
+      );
+    }
+    const shorter = await plan({ clipId: 'c', kind: 'J', offsetSec: 0.467 }, comp, src);
+    const media = await src.media?.(comp);
+    expect(checkExportable(applyOps(comp, shorter.ops), media ?? new Map(), '.').exportable).toBe(
+      true,
+    );
   });
 });
 

@@ -1,0 +1,3 @@
+# Multi-line code spans in the fixed-on-next scan
+
+`scripts/fixed-on-next.ts` strips inline code spans line by line before it looks for closing keywords, then joins a paragraph to catch spans that wrap a line. A span opened and closed by a double backtick (` `` `) across lines loses its delimiters in the per-line pass, each read as an empty span, so the paragraph pass sees `Fixes #12` inside it as plain text and labels issue 12 `fixed on next`. Match whole backtick runs across a paragraph's lines before the keyword search, with a test for a double-backtick span that wraps. Found by Codex reviewing `next` against `main` for v0.7.0; it only mislabels an issue, which the release PR's `Closes` list would then close by mistake.
