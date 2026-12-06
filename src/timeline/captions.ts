@@ -30,7 +30,7 @@ import {
   TextStyleSchema,
   type TextWord,
 } from './composition.js';
-import { applyOps, type CompositionOp, textClip, videoTrack } from './ops.js';
+import { type CompositionOp, textClip, videoTrack } from './ops.js';
 import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './transcript.js';
 
 /**
@@ -333,20 +333,28 @@ export async function planCaptions(
       .filter((c) => !kept.includes(c))
       .map((c): CompositionOp => ({ op: 'removeClip', clipId: c.id }));
   }
-  const ops = added.length > 0 || removed > 0 || lift ? [...trackOps, ...added] : [];
   // Pictures under the new captions that export draws them whole over, judged
   // the way export judges them: on every caption track, where each picture plays.
   const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
-  const overBudget = picturesPastHighlightBudget(applyOps(comp, ops))
-    .filter(({ clip }) =>
-      addedClips.some((c) => c.startSec < clipEndSec(clip) && clipEndSec(c) > clip.startSec),
-    )
-    .map(({ clip, words }) => ({ clipId: clip.id, words }));
+  const planned: Composition = {
+    ...comp,
+    tracks: [
+      ...comp.tracks.filter((t) => t.id !== trackId),
+      { ...(track ?? videoTrack({ id: trackId })), clips: [...kept, ...addedClips] },
+    ],
+  };
+  const overBudget = style.highlight
+    ? picturesPastHighlightBudget(planned)
+        .filter(({ clip }) =>
+          addedClips.some((c) => c.startSec < clipEndSec(clip) && clipEndSec(c) > clip.startSec),
+        )
+        .map(({ clip, words }) => ({ clipId: clip.id, words }))
+    : [];
   const lines = added.flatMap((op) =>
     op.op === 'addClip' && op.clip.kind === 'text' ? [drawn(op.clip.text)] : [],
   );
   return {
-    ops,
+    ops: added.length > 0 || removed > 0 || lift ? [...trackOps, ...added] : [],
     captions: added.length,
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
