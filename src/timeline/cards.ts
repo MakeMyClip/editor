@@ -103,6 +103,8 @@ export function aCard(card: CardName | HookName, isStart = false): string {
 
 const MIN_CARD_SEC = 0.5;
 const ABUT_EPSILON = 1e-3;
+// Hooks must agree with the export compiler on which cuts count as abutting.
+const HOOK_ABUT_EPSILON = 1e-4;
 // Decimal clip boundaries can differ by a floating-point rounding error.
 const TIME_ROUNDOFF = 1e-9;
 const CARD_BOX = 'black@0.65';
@@ -126,6 +128,8 @@ const SPOKEN: Record<CardName | HookName, string> = {
 const PORTRAIT_TOP_SHARE = 0.125;
 const HOOK_MAX_LINES = 3;
 const HOOK_MAX_TEXT_LENGTH = 200;
+// Keep nonbreaking spaces inside a word, including figure and narrow no-break spaces.
+const HOOK_WRAP_WORD = /[^ \u1680\u2000-\u2006\u2008-\u200a\u205f\u3000]+/gu;
 // Line widths summed from letter widths can differ by a rounding error.
 const WIDTH_ROUNDOFF = 1e-9;
 /** About how far a line's letters reach above and below its baseline, in em,
@@ -207,13 +211,22 @@ export function planCard(
   const toSec = card === 'end-card' ? startSec + requestedDuration : Math.min(request.toSec, end);
   const durationSec = toSec - startSec;
   if (isOverPicture) {
-    const tolerance = isHook(card) ? TIME_ROUNDOFF : ABUT_EPSILON;
-    let covered = startSec;
+    const isHookRange = isHook(card);
+    let covered: number | undefined;
     for (const clip of [...picture.clips].sort((a, b) => a.startSec - b.startSec)) {
-      if (clip.startSec > covered + tolerance) break;
-      covered = Math.max(covered, clipEndSec(clip));
+      // A hook can start inside a cut's rounding gap only if the entire cut abuts.
+      const hasGap = isHookRange
+        ? clip.startSec > startSec &&
+          clip.startSec - (covered ?? startSec) >
+            (covered === undefined ? TIME_ROUNDOFF : HOOK_ABUT_EPSILON)
+        : clip.startSec > Math.max(covered ?? startSec, startSec) + ABUT_EPSILON;
+      if (hasGap) break;
+      covered = Math.max(covered ?? 0, clipEndSec(clip));
     }
-    if (covered < toSec - TIME_ROUNDOFF || durationSec < MIN_CARD_SEC - TIME_ROUNDOFF) {
+    if (
+      (covered ?? startSec) < toSec - TIME_ROUNDOFF ||
+      durationSec < MIN_CARD_SEC - TIME_ROUNDOFF
+    ) {
       throw new CardError(
         `There is no picture for the full ${SPOKEN[card]} range. Choose at least 0.5 s of continuous picture.`,
       );
@@ -558,11 +571,10 @@ function placeHook(
     new CardError(
       `The ${card}'s text cannot fit in the safe area even at 1 px. Shorten it or use a wider canvas.`,
     );
-  // Breaks can remove at most two spaces. Avoid searching layouts that cannot
-  // fit even at one pixel, using the same lower bound as the font measurements.
+  // Avoid searching layouts that cannot fit even if breaks remove all breakable spaces.
   if (
     givenTexts.length === 1 &&
-    textWidthEm(whole.toUpperCase()) - (HOOK_MAX_LINES - 1) * textWidthEm(' ') >
+    textWidthEm((whole.match(HOOK_WRAP_WORD)?.join('') ?? '').toUpperCase()) >
       HOOK_MAX_LINES * room + WIDTH_ROUNDOFF
   ) {
     throw tooWide();
@@ -584,6 +596,12 @@ function placeHook(
     );
   }
 
+  const lookStep = isTitle
+    ? Math.round(size * 1.12)
+    : Math.round(size * 1.22 + 2 * (padding ?? 0) - px(8));
+  // Shrinking the letters doesn't shrink their decorations. Leave enough
+  // room between rows for the outline, shadow or box around the capitals.
+  const minStep = Math.max(lookStep, Math.round(0.7 * size + reach + below));
   const pickFont = fontPicker({ family, weight, always: true });
   const extents = texts.map((text) => {
     const shown = drawnText(text, { uppercase: true });
@@ -591,23 +609,14 @@ function placeHook(
     return {
       above: Math.ceil(bounds.ascent * size) + reach,
       below: Math.ceil(bounds.descent * size) + below,
-      hasStandardCaps: /^[A-Z ]+$/u.test(shown) && bounds.ascent <= 0.8 && bounds.descent <= 0.2,
     };
   });
-  const lookStep = isTitle
-    ? Math.round(size * 1.12)
-    : Math.round(size * 1.22 + 2 * (padding ?? 0) - px(8));
-  const minStep = Math.max(lookStep, Math.round(0.7 * size + reach + below));
   const offsets = [0];
   for (let i = 1; i < extents.length; i++) {
     const previous = extents[i - 1];
     const next = extents[i];
-    // The preset fixes the step for ordinary capitals. Other rows need room for
-    // ink that extends past those proportions and one pixel between painted edges.
-    const step =
-      previous?.hasStandardCaps && next?.hasStandardCaps
-        ? minStep
-        : Math.max(minStep, (previous?.below ?? 0) + (next?.above ?? 0) + 1);
+    // Descenders can extend past the preset spacing, even in all-capital text.
+    const step = Math.max(minStep, (previous?.below ?? 0) + (next?.above ?? 0) + 1);
     offsets.push((offsets[i - 1] ?? 0) + step);
   }
   const span = offsets.at(-1) ?? 0;
@@ -722,7 +731,7 @@ interface WrapUnit {
 
 function wrapUnits(text: string): WrapUnit[] {
   const units: WrapUnit[] = [];
-  for (const { 0: word, index } of text.matchAll(/[^ ]+/gu)) {
+  for (const { 0: word, index } of text.matchAll(HOOK_WRAP_WORD)) {
     let start = index;
     if (UNSPACED_SCRIPT.test(word)) {
       let previous: Intl.SegmentData | undefined;
@@ -771,8 +780,9 @@ function wrapWords(text: string, fontFor: CaptionFont, room: number): string[] |
     wholeFont && wordFonts.every((font) => font === wholeFont) ? wholeFont : undefined;
   const estimates = [0];
   const visibleWords = [0];
-  const space = textWidthEm(' ', sharedFont);
-  const spaces = units.map(({ end }, i) => ((units[i + 1]?.start ?? end) > end ? space : 0));
+  const spaces = units.map(({ end }, i) =>
+    textWidthEm(text.slice(end, units[i + 1]?.start ?? end), sharedFont),
+  );
   for (const [i, word] of words.entries()) {
     estimates.push(
       (estimates.at(-1) ?? 0) + textWidthEm(word.toUpperCase(), sharedFont) + (spaces[i] ?? 0),

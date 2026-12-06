@@ -200,6 +200,42 @@ describe('hook-title', () => {
     ]);
   });
 
+  it('clears the outlined tail and shadow of an ASCII capital Q', async () => {
+    vi.mocked(fonts.glyphVerticalBoundsOf).mockReturnValue((cp) => ({
+      ascent: 0.72,
+      descent: cp === 0x51 ? 0.17 : 0,
+    }));
+    const comp = shot();
+    const plan = await hook(comp, { ...TITLE, text: 'QUICK FAQ\nON EDITING' });
+    expect(drawtexts(applyOps(comp, plan.ops)).map((f) => [f.drawn, f.y, f.fontsize])).toEqual([
+      ['QUICK FAQ', '360-ascent', '84'],
+      ['ON EDITING', '457-ascent', '84'],
+    ]);
+  });
+
+  it('keeps the outline and shadow when outlined capitals shrink, spacing rows by them', async () => {
+    const rows = styles(
+      await hook(shot(), { ...TITLE, text: 'Stop editing your videos\nlike this' }),
+    );
+    expect(
+      rows.map(({ outline, shadow, baselineY }) => [outline?.width, shadow?.y, baselineY]),
+    ).toEqual([
+      [7, 6, 322],
+      [7, 6, 377],
+    ]);
+  });
+
+  it('keeps the canvas-scaled outline when both rows fit at the preset size', async () => {
+    const comp = shot({ width: 240, height: 426 });
+    const rows = styles(await hook(comp, { ...TITLE, text: 'WATCH\nTHIS' }));
+    expect(
+      rows.map(({ fontSize, outline, baselineY }) => [fontSize, outline?.width, baselineY]),
+    ).toEqual([
+      [19, 2, 80],
+      [19, 2, 101],
+    ]);
+  });
+
   it('reserves space for stacked combining marks when the font has no outline bounds', async () => {
     vi.mocked(fonts.glyphVerticalBoundsOf).mockReturnValue(null);
     const rows = styles(await hook(shot(), { ...TITLE, text: 'A\nA\u0302\u0303' }));
@@ -216,7 +252,7 @@ describe('hook-title', () => {
     ).toEqual([
       // Too wide as given, so both lines shrink together.
       ['Stop editing your videos', 46, 322],
-      ['like this', 46, 374],
+      ['like this', 46, 377],
     ]);
     expect(lines(await hook(shot(), { ...TITLE, text: '  Stop  \r\n  like   this ' }))).toEqual([
       ['Stop', 84, 360],
@@ -305,6 +341,14 @@ describe('hook-title', () => {
     expect(styles(plan).map((s) => s.text)).toEqual([word, `\u200B ${word}`]);
   });
 
+  it('wraps at ideographic spaces and retains any spaces inside a row', async () => {
+    const plan = await hook(shot(), { ...TITLE, text: 'Watch\u3000this\u3000now' });
+    expect(lines(plan)).toEqual([
+      ['Watch', 84, 360],
+      ['this\u3000now', 84, 454],
+    ]);
+  });
+
   it.each([
     ['動画編集はここから始めよう', ['動画編集はここ', 'から始めよう']],
     ['影片剪輯，從這裡開始', ['影片剪輯，', '從這裡開始']],
@@ -359,8 +403,8 @@ describe('hook-title', () => {
     const plan = await hook(shot(), { ...TITLE, text: Array(3).fill('W'.repeat(25)).join('\n') });
     expect(lines(plan).map(([, size, baseline]) => [size, baseline])).toEqual([
       [1, 277],
-      [1, 298],
-      [1, 319],
+      [1, 299],
+      [1, 321],
     ]);
   });
 
@@ -569,6 +613,38 @@ describe('hooks with the other cards', () => {
   });
 });
 
+describe('hook coverage across cuts', () => {
+  it.each([TITLE, CARD])(
+    'plans $preset across a cut that export treats as abutting',
+    async (request) => {
+      const comp = applyOps(emptyComposition(PORTRAIT), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'a', mediaId: A, sourceOutSec: 1.9999996, startSec: 0 }),
+        },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'b', mediaId: A, sourceOutSec: 2, startSec: 2 }),
+        },
+      ]);
+      expect(() => compileTimeline(comp, fontCtx())).not.toThrow();
+      const plan = await hook(comp, request);
+      expect(plan).toMatchObject({ fromSec: 0, toSec: 3, track: HOOK_TRACK });
+      expect(plan.ops.filter((op) => op.op === 'addClip')).toEqual(
+        plan.clipIds.map((id) =>
+          expect.objectContaining({
+            trackId: HOOK_TRACK,
+            clip: expect.objectContaining({ id, startSec: 0, durationSec: 3, kind: 'text' }),
+          }),
+        ),
+      );
+    },
+  );
+});
+
 describe('hook refusals', () => {
   const refuses = async (
     request: Parameters<typeof hook>[1],
@@ -645,6 +721,22 @@ describe('hook refusals', () => {
       { ...TITLE, fromSec: 9, toSec: 11 },
       /no picture for the full hook title range/i,
       gap,
+    );
+  });
+
+  it('measures the whole gap when the hook starts just before its far edge', async () => {
+    const comp = shot(PORTRAIT, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: A, sourceOutSec: 2, startSec: 10.0005 }),
+      },
+    ]);
+    expect(() => compileTimeline(comp, fontCtx())).toThrow(/Timeline gap/);
+    await refuses(
+      { ...TITLE, fromSec: 10.00045, toSec: 11 },
+      /no picture for the full hook title range/i,
+      comp,
     );
   });
 
