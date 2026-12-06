@@ -1,9 +1,9 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseFfmpegMajor } from '../src/ffmpeg/run.js';
-import { INLINE_GRAPH_MAX, spillLongGraph } from '../src/timeline/run-plan.js';
+import { INLINE_GRAPH_MAX, spillLongGraph, writeSideFile } from '../src/timeline/run-plan.js';
 
 describe('parseFfmpegMajor', () => {
   it('reads release, tagged and unnamed builds', () => {
@@ -11,6 +11,25 @@ describe('parseFfmpegMajor', () => {
     expect(parseFfmpegMajor('ffmpeg version n7.0.2-static https://johnvansickle.com')).toBe(7);
     expect(parseFfmpegMajor('ffmpeg version 7.1.1 Copyright (c) 2000-2025')).toBe(7);
     expect(parseFfmpegMajor('ffmpeg version N-118000-g1234abcd Copyright')).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('writeSideFile', () => {
+  it('replaces a link at its name instead of writing through it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mmc-side-'));
+    try {
+      const target = join(dir, 'elsewhere.txt');
+      await writeFile(target, 'keep');
+      const side = join(dir, 'tl-text.txt');
+      await symlink(target, side);
+      await writeSideFile(side, 'line');
+      expect(await readFile(target, 'utf-8')).toBe('keep');
+      expect((await lstat(side)).isSymbolicLink()).toBe(false);
+      expect(await readFile(side, 'utf-8')).toBe('line');
+      expect((await readdir(dir)).sort()).toEqual(['elsewhere.txt', 'tl-text.txt']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

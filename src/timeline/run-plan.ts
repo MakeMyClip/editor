@@ -64,6 +64,21 @@ export function spillLongGraph(
 }
 
 /**
+ * Write a side file under a fresh name, then move it over `path`, so a link
+ * already at `path` is replaced rather than followed.
+ */
+export async function writeSideFile(path: string, content: string): Promise<void> {
+  const fresh = `${path}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(fresh, content, { encoding: 'utf-8', flag: 'wx' });
+  try {
+    await rename(fresh, path);
+  } catch (err) {
+    await unlink(fresh).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
  * Execute a compiled plan: write each step's text side-files, run the FFmpeg
  * steps in order, then clean up every intermediate segment and text file —
  * keeping only the final output. Cleanup runs even on failure so a botched
@@ -77,7 +92,7 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   try {
     for (const step of plan.steps) {
       for (const textFile of step.textFiles) {
-        await writeFile(textFile.path, textFile.content, 'utf-8');
+        await writeSideFile(textFile.path, textFile.content);
         cleanup.push(textFile.path);
       }
       // Register the intermediate BEFORE running so a step that fails after the
@@ -92,7 +107,7 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
         );
         const spilled = spillLongGraph(step.args, graphPath, await filterGraphFileOption());
         if (spilled.graph !== null) {
-          await writeFile(graphPath, spilled.graph, 'utf-8');
+          await writeSideFile(graphPath, spilled.graph);
           cleanup.push(graphPath);
           args = spilled.args;
         }
