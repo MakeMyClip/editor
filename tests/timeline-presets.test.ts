@@ -60,14 +60,28 @@ function clipsOf(comp: Composition): MediaClip[] {
 }
 
 describe('preset catalog', () => {
-  it('lists every ready preset with its know-how and a default zoom', () => {
+  it('lists every ready preset with its know-how, and a default zoom for the zoom moves', () => {
     const ready = PRESET_CATALOG.filter((p) => p.status === 'ready');
     expect(ready.map((p) => p.name)).toEqual(PresetNameSchema.options);
     for (const entry of ready) {
       expect(entry.when.length).toBeGreaterThan(20);
       expect(entry.rule.length).toBeGreaterThan(20);
-      expect(entry.defaults.scale).toBeGreaterThan(1);
+      if (['punch-in', 'push-in', 'pull-back'].includes(entry.name)) {
+        expect(entry.defaults.scale).toBeGreaterThan(1);
+      }
     }
+  });
+
+  it('plans a zoom or a card by the preset asked for', async () => {
+    const zoom = await planPreset(oneShot(), { preset: 'punch-in', fromSec: 1, toSec: 4 });
+    const card = await planPreset(oneShot(), {
+      preset: 'end-card',
+      fromSec: 10,
+      toSec: 13,
+      name: 'Alex',
+    });
+    expect(zoom.ops.some((op) => op.op === 'setTransform')).toBe(true);
+    expect(card.ops.some((op) => op.op === 'addClip' && op.clip.kind === 'color')).toBe(true);
   });
 
   it('points split edits at their own command, which the preset verbs do not accept', () => {

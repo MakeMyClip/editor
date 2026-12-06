@@ -144,6 +144,38 @@ describe('lowerVerb', () => {
     ).toBe(false);
   });
 
+  it('edit_text with an anchor drops the baseline a card line is placed by', async () => {
+    const card = applyOps(empty, [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({
+          id: 't1',
+          text: 'Alex Rivera',
+          startSec: 0,
+          durationSec: 2,
+          style: { anchor: 'top-left', baselineY: 1180 },
+        }),
+      },
+    ]);
+    const ops = await lowerVerb(
+      card,
+      { verb: 'edit_text', clipId: 't1', anchor: 'bottom-left' },
+      ctx(),
+    );
+    expect(ops).toEqual([
+      { op: 'setText', clipId: 't1', style: { anchor: 'bottom-left', baselineY: null } },
+    ]);
+    const edited = applyOps(card, ops).tracks[0]?.clips[0];
+    expect(edited?.kind === 'text' && edited.style).toMatchObject({ anchor: 'bottom-left' });
+    expect(edited?.kind === 'text' && 'baselineY' in edited.style).toBe(false);
+    // Any other edit keeps it.
+    expect(await lowerVerb(card, { verb: 'edit_text', clipId: 't1', color: 'red' }, ctx())).toEqual(
+      [{ op: 'setText', clipId: 't1', style: { color: 'red' } }],
+    );
+  });
+
   it('warns when new text drops the word timings a highlight follows', async () => {
     const warnings: string[] = [];
     const warned: VerbContext = { ...ctx(), warn: (w) => warnings.push(w) };

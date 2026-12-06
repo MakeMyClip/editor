@@ -104,6 +104,7 @@ export {
   findSystemBinary,
   type SystemLookup,
 } from './system-binary.js';
+export { CARD_TRACK, CardError, type CardPlan } from './timeline/cards.js';
 export {
   buildFrameAtPlan,
   type CompileContext,

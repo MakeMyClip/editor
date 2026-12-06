@@ -373,7 +373,7 @@ const EDITABLE_VERB_SCHEMAS = [
       )
         .map(
           (p) =>
-            `- ${p.name}: ${p.summary} When: ${p.when} Rule: ${p.rule} Default scale ${p.defaults.scale}.`,
+            `- ${p.name}: ${p.summary} When: ${p.when} Rule: ${p.rule}${p.defaults.scale === undefined ? '' : ` Default scale ${p.defaults.scale}.`}`,
         )
         .join('\n')}`,
     ),
@@ -381,13 +381,13 @@ const EDITABLE_VERB_SCHEMAS = [
       .number()
       .nonnegative()
       .describe(
-        'Timeline second the preset starts at, e.g. a sentence start from timeline_transcript. A cut there moves into the nearest pause.',
+        'Timeline second the preset starts at, e.g. a sentence start from timeline_transcript. A cut there moves into the nearest pause. An end-card starts where the picture ends (timeline_show durationSec).',
       ),
     toSec: z
       .number()
       .positive()
       .describe(
-        'Timeline second it ends at. The range must lie on one source: one clip, or the pieces a silence or word cut left of it.',
+        'Timeline second it ends at. For a zoom preset the range must lie on one source: one clip, or the pieces a silence or word cut left of it; a name-tag lies over the picture.',
       ),
     scale: z
       .number()
@@ -397,6 +397,31 @@ const EDITABLE_VERB_SCHEMAS = [
       .describe(
         "How tight: punch-in's zoom, push-in's end zoom, pull-back's start zoom (defaults 1.3, 1.15, 1.4).",
       ),
+    name: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "name-tag and end-card: the name to show, such as the speaker's. Required for them.",
+      ),
+    role: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("name-tag: the second line, such as the speaker's title and company."),
+    handle: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('end-card: the second line, such as an @handle or a site.'),
+    cta: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('end-card: the third line, a short call to action such as "Follow for part 2".'),
+    fontFamily: FontFamilyField.optional().describe(
+      `name-tag and end-card: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
+    ),
   }),
   z.object({
     verb: z.literal('set_loudness'),
@@ -647,6 +672,14 @@ export async function lowerVerb(
       const hasStyle = Object.keys(style).length > 0;
       if (text === undefined && !hasStyle) return [];
       const edited = findClip(comp, clipId)?.clip;
+      // An anchor asked for places the text up and down again, not its baseline.
+      if (
+        fields.anchor !== undefined &&
+        edited?.kind === 'text' &&
+        edited.style.baselineY !== undefined
+      ) {
+        style.baselineY = null;
+      }
       const isFontTouched = [text, fields.fontFamily, fields.fontWeight, fields.uppercase].some(
         (v) => v !== undefined,
       );
