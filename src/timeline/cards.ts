@@ -1,5 +1,5 @@
-import { fontFamilyNotes, type GlyphWidths } from '../ffmpeg/font.js';
-import { captionFonts, safeArea, textWidthEm } from './captions.js';
+import { fontFamilyNotes, type GlyphWidths, isInvisible } from '../ffmpeg/font.js';
+import { type CaptionFont, captionFonts, safeArea, textWidthEm } from './captions.js';
 import { BOX_PADDING_PX, POP_SCALE, TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
@@ -140,6 +140,11 @@ interface Line {
 }
 
 /** Plan an author card or a hook over a timeline range: one undoable batch. */
+export function planCard<Name extends CardName | HookName>(
+  comp: Composition,
+  request: CardRequest & { card: Name },
+  mintId?: () => string,
+): Name extends HookName ? HookPlan : CardPlan;
 export function planCard(
   comp: Composition,
   request: CardRequest,
@@ -163,6 +168,9 @@ export function planCard(
     throw new CardError(
       `Track "${trackId}" holds more than text; ${isHook(card) ? 'hooks' : 'cards'} need it for their text. Rename or empty that track.`,
     );
+  }
+  if (isHook(card) && track?.transitions.length) {
+    throw new CardError(`Track "${trackId}" has transitions. Remove them before adding a hook.`);
   }
   const { picture } = videoLayers(comp);
   if (!picture && comp.tracks.some((t) => t.kind === 'video' && t.clips.length > 0)) {
@@ -191,9 +199,10 @@ export function planCard(
   const toSec = card === 'end-card' ? startSec + requestedDuration : Math.min(request.toSec, end);
   const durationSec = toSec - startSec;
   if (isOverPicture) {
+    const tolerance = isHook(card) ? TIME_ROUNDOFF : ABUT_EPSILON;
     let covered = startSec;
     for (const clip of [...picture.clips].sort((a, b) => a.startSec - b.startSec)) {
-      if (clip.startSec > covered + ABUT_EPSILON) break;
+      if (clip.startSec > covered + tolerance) break;
       covered = Math.max(covered, clipEndSec(clip));
     }
     if (covered < toSec - TIME_ROUNDOFF || durationSec < MIN_CARD_SEC - TIME_ROUNDOFF) {
@@ -221,20 +230,26 @@ export function planCard(
         })
       : undefined;
   const family = request.fontFamily ?? FAMILY;
+  if (isHook(card) && !isValidXmlText(family)) {
+    throw new CardError('The hook font family contains an invalid Unicode character. Remove it.');
+  }
   const warnings = new Set<string>();
   const placed = isHook(card)
     ? placeHook(comp, card, lines, family, warnings)
     : placeLines(comp, card, lines);
   const texts = placed.map((line) => {
     const shown = drawnText(line.text, line);
-    const widths = captionFonts({ family, weight: line.weight })(shown);
-    if (widths === null) {
-      throw new CardError(
-        `No font tried has every character in the ${card}'s ${line.label} "${line.text}". ` +
-          'Pass --font-family (fontFamily) with an installed font that covers the whole line.',
-      );
+    let size = line.size;
+    if (!isHook(card)) {
+      const widths = captionFonts({ family, weight: line.weight })(shown);
+      if (widths === null) {
+        throw new CardError(
+          `No font tried has every character in the ${card}'s ${line.label} "${line.text}". ` +
+            'Pass --font-family (fontFamily) with an installed font that covers the whole line.',
+        );
+      }
+      size = fitSize(line, widths);
     }
-    const size = fitSize(line, widths);
     const padding = line.padding ?? 0;
     if (
       line.baselineY - size * ASCENT_EM - padding < 0 ||
@@ -336,6 +351,17 @@ const TAKES: Record<CardName | HookName, string> = {
 };
 const HOOK_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
 
+function isValidXmlText(text: string): boolean {
+  return text.isWellFormed() && !/[\uFFFE\uFFFF]/u.test(text);
+}
+
+function hasVisibleText(text: string): boolean {
+  for (const ch of text) {
+    if (!isInvisible(ch.codePointAt(0) ?? 0)) return true;
+  }
+  return false;
+}
+
 /** A card's lines from the request, refused when one is blank, spans lines,
  *  or belongs to another card. A hook's text may span up to three lines,
  *  each a line here. */
@@ -355,21 +381,28 @@ function cardLines(request: CardRequest): { label: string; text: string }[] {
     if (text === undefined && index > 0) continue;
     if (!text?.trim()) throw new CardError(`${aCard(card, true)}'s ${label} can't be blank.`);
     if (isHook(card)) {
-      const parts = text.trim().split(HOOK_BREAK);
+      const parts = text.split(HOOK_BREAK);
       if (parts.length > HOOK_MAX_LINES) {
         throw new CardError(
           `${aCard(card, true)} shows up to ${HOOK_MAX_LINES} lines, and its text has ${parts.length}. Take out a line break, or shorten it.`,
         );
       }
       for (const part of parts) {
-        if (!part.trim()) {
-          throw new CardError(
-            `${aCard(card, true)}'s text has a blank line. Take out the extra line break.`,
-          );
-        }
         if (/\p{Cc}/u.test(part)) {
           throw new CardError(
             `${aCard(card, true)}'s text contains a control character. Use plain text, with line breaks only between lines.`,
+          );
+        }
+        if (!isValidXmlText(part)) {
+          throw new CardError(
+            `${aCard(card, true)}'s text contains an invalid Unicode character. Remove it before adding the hook.`,
+          );
+        }
+        if (!hasVisibleText(part)) {
+          throw new CardError(
+            parts.length === 1
+              ? `${aCard(card, true)}'s text can't be blank.`
+              : `${aCard(card, true)}'s text has a blank line. Take out the extra line break.`,
           );
         }
         lines.push({ label, text: part.trim().split(/ +/u).join(' ') });
@@ -410,16 +443,17 @@ function placeLines(
   if (card === 'name-tag') {
     // Left-aligned at the safe side, the role just above the caption line.
     const x = side + px(12);
-    const roleBaseline = comp.height - bottom - px(178);
+    const tag = nameTagLayout(comp, px);
+    const roleBaseline = tag.roleBaseline;
     const name = text('name') ?? '';
     looks.push({
       label: 'name',
       text: name,
-      size: px(62),
+      size: tag.nameSize,
       weight: 800,
       color: 'white',
-      baselineY: roleBaseline - px(82),
-      padding: px(16, PADDING_MAX),
+      baselineY: tag.nameBaseline,
+      padding: tag.namePadding,
     });
     const role = text('role');
     if (role !== undefined) {
@@ -456,6 +490,21 @@ function placeLines(
   }));
 }
 
+/** Where a name tag's lines sit on this canvas: the role just above the
+ *  caption line, the name above it. */
+function nameTagLayout(
+  comp: Composition,
+  px: (size: number, max?: number) => number,
+): { roleBaseline: number; nameBaseline: number; nameSize: number; namePadding: number } {
+  const roleBaseline = comp.height - safeArea(comp).bottom - px(178);
+  return {
+    roleBaseline,
+    nameBaseline: roleBaseline - px(82),
+    nameSize: px(62),
+    namePadding: px(16, PADDING_MAX),
+  };
+}
+
 /** Where a hook's lines go and how they look: the text's own lines, or its
  *  words wrapped into the fewest lines (up to three) that fit, balanced. All
  *  lines share the look's size, or the size that fits the widest of them. */
@@ -486,26 +535,32 @@ function placeHook(
   const below = reach + Math.max(0, shadow?.y ?? 0);
   const room = comp.width - 2 * side - 2 * reach;
 
-  const whole = given.map((l) => l.text).join(' ');
-  const widths = captionFonts({ family, weight })(drawnText(whole, { uppercase: true }));
-  if (widths === null) {
-    throw new CardError(
-      `No font tried has every character in the ${card}'s text "${whole}". ` +
-        'Pass --font-family (fontFamily) with an installed font that covers the whole line.',
-    );
-  }
-  const em = (text: string): number => textWidthEm(drawnText(text, { uppercase: true }), widths);
-  const texts =
-    given.length > 1
-      ? given.map((l) => l.text)
-      : wrapWords((given[0]?.text ?? '').split(' '), em, room / look.size);
-  const widest = Math.max(...texts.map(em));
-  const size = widest * look.size <= room ? look.size : Math.floor(room / widest);
-  if (size < 1) {
-    throw new CardError(
+  const fontFor = captionFonts({ family, weight });
+  const givenTexts = given.map((line) => line.text);
+  const whole = givenTexts.join(' ');
+  const tooWide = (): CardError =>
+    new CardError(
       `The ${card}'s text cannot fit in the safe area even at 1 px. Shorten it or use a wider canvas.`,
     );
+  // Breaks can remove at most two spaces. Avoid searching layouts that cannot
+  // fit even at one pixel, using the same lower bound as the font measurements.
+  if (
+    givenTexts.length === 1 &&
+    textWidthEm(whole.toUpperCase()) - (HOOK_MAX_LINES - 1) * textWidthEm(' ') >
+      HOOK_MAX_LINES * room + WIDTH_ROUNDOFF
+  ) {
+    throw tooWide();
   }
+  const texts = givenTexts.length > 1 ? givenTexts : wrapWords(whole, fontFor, room / look.size);
+  const widest = Math.max(...texts.map((text) => hookWidth(text, fontFor)));
+  if (!Number.isFinite(widest)) {
+    throw new CardError(
+      `No font tried has every character in the ${card}'s text "${whole}". ` +
+        'Pass --font-family (fontFamily) with an installed font that covers each line.',
+    );
+  }
+  const size = Math.min(look.size, Math.floor(room / (widest - WIDTH_ROUNDOFF)));
+  if (size < 1) throw tooWide();
   if (size < look.size) {
     const count = `${texts.length} line${texts.length === 1 ? '' : 's'}`;
     warnings.add(
@@ -513,20 +568,28 @@ function placeHook(
     );
   }
 
+  // Shrinking the letters doesn't shrink their decorations. Leave enough
+  // room between rows for the outline, shadow or box around the capitals.
+  const minStep = Math.round(0.7 * size + reach + below);
   let baselines: number[];
   if (isTitle) {
     // The first line hangs just below the top bar, the rest follow it down.
-    const step = Math.round(size * 1.12);
+    const step = Math.max(minStep, Math.round(size * 1.12));
     const first = top + px(36) + size;
     baselines = texts.map((_, i) => first + i * step);
   } else {
     // Boxes nearly touching, the block centered on the capitals' middle
-    // (about 0.35 em above the baseline) a little above the frame's middle,
-    // clear of the name tag.
-    const step = Math.round(size * 1.22 + 2 * (padding ?? 0) - px(8));
+    // (about 0.35 em above the baseline) a little above the frame's middle.
+    const step = Math.max(minStep, Math.round(size * 1.22 + 2 * (padding ?? 0) - px(8)));
     const middle = Math.round(comp.height / 2) - px(140);
     const first = Math.round(middle - ((texts.length - 1) * step) / 2 + 0.35 * size);
-    baselines = texts.map((_, i) => first + i * step);
+    // On a shorter frame (4:5) the block would reach the name tag's box:
+    // raise it to end a gap above where the tag goes.
+    const tag = nameTagLayout(comp, px);
+    const tagTop = Math.floor(tag.nameBaseline - ASCENT_EM * tag.nameSize - tag.namePadding);
+    const end = first + (texts.length - 1) * step + DESCENT_EM * size + below;
+    const raise = Math.max(0, Math.ceil(end - (tagTop - px(24))));
+    baselines = texts.map((_, i) => first - raise + i * step);
   }
   const blockTop = (baselines[0] ?? 0) - ASCENT_EM * size - reach;
   const blockBottom = (baselines.at(-1) ?? 0) + DESCENT_EM * size + below;
@@ -552,46 +615,86 @@ function placeHook(
   }));
 }
 
-/** Words in the fewest lines, up to three, whose widest fits `room` em, or in
- *  three when none do. Of the ways to break them into that many lines, the
- *  one whose widest line is narrowest, then whose lines are the most even. */
-function wrapWords(words: string[], em: (text: string) => number, room: number): string[] {
-  const space = em(' ');
-  const ends = [0];
-  for (const word of words) ends.push((ends.at(-1) ?? 0) + em(word));
+function hookWidth(text: string, fontFor: CaptionFont): number {
+  const shown = drawnText(text, { uppercase: true });
+  const widths = fontFor(shown);
+  return widths === null ? Number.POSITIVE_INFINITY : textWidthEm(shown, widths);
+}
+
+function wrapWords(text: string, fontFor: CaptionFont, room: number): string[] {
+  const shown = text.toUpperCase();
+  const wholeFont = fontFor(shown);
+  let best = {
+    cuts: [] as number[],
+    widest: wholeFont === null ? Number.POSITIVE_INFINITY : textWidthEm(shown, wholeFont),
+    spread: 0,
+  };
+  if (best.widest <= room + WIDTH_ROUNDOFF) return [text];
+
+  const words = text.split(' ');
   const count = words.length;
-  const width = (from: number, to: number): number =>
-    (ends[to] ?? 0) - (ends[from] ?? 0) + (to - from - 1) * space;
-  let best = { cuts: [] as number[], widest: width(0, count), spread: 0 };
-  const consider = (cuts: number[]): void => {
-    const bounds = [0, ...cuts, count];
-    let widest = 0;
-    let narrowest = Number.POSITIVE_INFINITY;
-    for (let k = 1; k < bounds.length; k++) {
-      const w = width(bounds[k - 1] ?? 0, bounds[k] ?? 0);
-      widest = Math.max(widest, w);
-      narrowest = Math.min(narrowest, w);
-    }
-    const spread = widest - narrowest;
+  const wordsWithText = new Set(words.filter(hasVisibleText));
+  // If every word chooses the same font, any line of those words will also
+  // choose it. Reuse advances without resolving the font for each candidate.
+  const sharedFont =
+    wholeFont && [...wordsWithText].every((word) => fontFor(word.toUpperCase()) === wholeFont)
+      ? wholeFont
+      : undefined;
+  const offsets = [0];
+  const estimates = [0];
+  const visibleWords = [0];
+  const space = textWidthEm(' ', sharedFont);
+  for (const word of words) {
+    offsets.push((offsets.at(-1) ?? 0) + word.length + 1);
+    estimates.push((estimates.at(-1) ?? 0) + textWidthEm(word.toUpperCase(), sharedFont) + space);
+    visibleWords.push((visibleWords.at(-1) ?? 0) + Number(wordsWithText.has(word)));
+  }
+  const line = (from: number, to: number): string =>
+    text.slice(offsets[from], (offsets[to] ?? 0) - 1);
+  const estimate = (from: number, to: number): number =>
+    (estimates[to] ?? 0) - (estimates[from] ?? 0) - space;
+  const width = (from: number, to: number): number => {
+    if (visibleWords[from] === visibleWords[to]) return Number.POSITIVE_INFINITY;
+    return sharedFont ? estimate(from, to) : hookWidth(line(from, to), fontFor);
+  };
+  const prefix = [0];
+  const suffix = [best.widest];
+  const consider = (cuts: number[], widths: number[]): void => {
+    const widest = Math.max(...widths);
+    if (!Number.isFinite(widest)) return;
+    const spread = widest - Math.min(...widths);
     if (
       widest < best.widest - WIDTH_ROUNDOFF ||
-      (widest <= best.widest + WIDTH_ROUNDOFF && spread < best.spread - WIDTH_ROUNDOFF)
+      (cuts.length === best.cuts.length &&
+        widest <= best.widest + WIDTH_ROUNDOFF &&
+        spread < best.spread - WIDTH_ROUNDOFF)
     ) {
       best = { cuts, widest, spread };
     }
   };
-  // A line more is taken only when it narrows the widest line: at the same
-  // widest, its narrowest line is never wider, so it never evens them more.
-  if (best.widest > room && count >= 2) {
-    for (let i = 1; i < count; i++) consider([i]);
+  for (let i = 1; i < count; i++) {
+    const first = width(0, i);
+    const last = width(i, count);
+    prefix.push(first);
+    suffix.push(last);
+    consider([i], [first, last]);
   }
-  if (best.widest > room && count >= HOOK_MAX_LINES) {
+  if (best.widest > room + WIDTH_ROUNDOFF) {
     for (let i = 1; i < count - 1; i++) {
-      for (let j = i + 1; j < count; j++) consider([i, j]);
+      const first = prefix[i] ?? Number.POSITIVE_INFINITY;
+      if (!Number.isFinite(first) || first > best.widest + WIDTH_ROUNDOFF) continue;
+      for (let j = i + 1; j < count; j++) {
+        const last = suffix[j] ?? Number.POSITIVE_INFINITY;
+        // The glyph estimates are a lower bound even if this line uses a
+        // different font, so only resolve its font when it can win.
+        if (estimate(i, j) > best.widest + WIDTH_ROUNDOFF) break;
+        if (!Number.isFinite(last) || last > best.widest + WIDTH_ROUNDOFF) continue;
+        consider([i, j], [first, width(i, j), last]);
+      }
     }
   }
   const bounds = [0, ...best.cuts, count];
-  return bounds.slice(1).map((to, k) => words.slice(bounds[k], to).join(' '));
+  return bounds.slice(1).map((to, k) => line(bounds[k] ?? 0, to));
 }
 
 /** A line's font size: its look's, or smaller when the line is too wide for

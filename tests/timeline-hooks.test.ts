@@ -1,10 +1,17 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { runTimeline } from '../src/cli-timeline.js';
+import * as editor from '../src/index.js';
 import * as captions from '../src/timeline/captions.js';
-import { CARD_TRACK, HOOK_TRACK, type HookPlan } from '../src/timeline/cards.js';
+import {
+  CARD_TRACK,
+  type CardPlan,
+  HOOK_TRACK,
+  type HookPlan,
+  planCard,
+} from '../src/timeline/cards.js';
 import { type CompileContext, compileTimeline } from '../src/timeline/compile.js';
 import {
   type Composition,
@@ -216,6 +223,82 @@ describe('hook-title', () => {
     expect(own(plan)).toHaveLength(1);
   });
 
+  it('keeps the mock size when a line fits the width exactly', async () => {
+    const comp = shot({ width: 1174, height: 1080 });
+    const text = 'I'.repeat(15);
+    // Fifteen glyphs at 6/7 em take exactly 1080 px at 84 px.
+    vi.mocked(captions.captionFonts).mockReturnValue(() => () => 1080 / 84 / 15);
+    expect(lines(await hook(comp, { ...TITLE, text }))).toEqual([[text, 84, 160]]);
+  });
+
+  it.each(['Watch this\nここです', 'Watch this ここです'])(
+    'uses the fonts of separate lines when no one font can draw %j',
+    async (text) => {
+      const japanese = /[\u3040-\u30ff]/u;
+      vi.mocked(captions.captionFonts).mockReturnValue((line) =>
+        japanese.test(line) && /[A-Z]/.test(line) ? null : undefined,
+      );
+      const comp = shot();
+      const plan = await hook(comp, { ...TITLE, text });
+      const ctx = {
+        ...fontCtx(),
+        fontFor: (line: string) => (japanese.test(line) ? '/japanese.ttf' : '/latin.ttf'),
+      };
+      expect(lines(plan)).toEqual([
+        ['Watch this', 84, 360],
+        ['ここです', 84, 454],
+      ]);
+      expect(compileTimeline(applyOps(comp, plan.ops), ctx).steps[0]?.textFiles).toEqual([
+        expect.objectContaining({ content: 'WATCH THIS' }),
+        expect.objectContaining({ content: 'ここです' }),
+      ]);
+    },
+  );
+
+  it('sizes and positions the whole block using the widest line in its own font', async () => {
+    const latin = (): number => 1.4;
+    const fallback = (): number => 0.5;
+    vi.mocked(captions.captionFonts).mockReturnValue((line) =>
+      line.includes('右') ? fallback : latin,
+    );
+    const plan = await hook(shot(), { ...TITLE, text: 'XXXXXXXX\n右' });
+    expect(lines(plan)).toEqual([
+      ['XXXXXXXX', 68, 344],
+      ['右', 68, 420],
+    ]);
+    expect(own(plan)).toEqual([expect.stringMatching(/too wide.*in 2 lines.*68 px/)]);
+  });
+
+  it('keeps invisible characters within visible lines when wrapping', async () => {
+    const word = 'A'.repeat(12);
+    const plan = await hook(shot(), { ...TITLE, text: `${word} \u200B ${word}` });
+    expect(styles(plan).map((s) => s.text)).toEqual([word, `\u200B ${word}`]);
+  });
+
+  it('reuses a shared font when balancing thousands of repeated words', async () => {
+    const glyphWidth = (cp: number): number => (cp === 32 ? 0.32 : 0.4);
+    const fontFor = vi.fn(() => glyphWidth);
+    vi.mocked(captions.captionFonts).mockReturnValue(fontFor);
+    const word = 'I';
+    const text = Array(3000).fill(word).join(' ');
+    const plan = await hook(shot(), { ...TITLE, text });
+    expect(styles(plan).map((line) => [line.text.split(' ').length, line.fontSize])).toEqual([
+      [1000, 1],
+      [1000, 1],
+      [1000, 1],
+    ]);
+    expect(fontFor.mock.calls.length).toBeLessThan(10);
+  });
+
+  it('keeps outlines and shadows apart when three long lines shrink to 1 px', async () => {
+    const plan = await hook(shot(), { ...TITLE, text: Array(3).fill('W'.repeat(400)).join('\n') });
+    expect(lines(plan).map(([, size, baseline]) => [size, baseline])).toEqual([
+      [1, 277],
+      [1, 298],
+      [1, 319],
+    ]);
+  });
+
   it('scales with the short side and keeps 40 px from the top off portrait', async () => {
     const wide = await hook(shot({ width: 1920, height: 1080 }), TITLE);
     expect(lines(wide)).toEqual([
@@ -315,6 +398,25 @@ describe('hooks with the other cards', () => {
     expect(own(await hook(tagged, TITLE))).toEqual([]);
   });
 
+  it('raises a hook card above the name tag on a 4:5 canvas', async () => {
+    const comp = shot({ width: 1080, height: 1350 });
+    const tag = await planPreset(comp, {
+      preset: 'name-tag',
+      fromSec: 0,
+      toSec: 3,
+      name: 'Alex Rivera',
+    });
+    const plan = await hook(applyOps(comp, tag.ops), CARD);
+    // Centered, the block would end at 745 px, past the tag's box top at
+    // 686; raised, it ends 24 px above it.
+    expect(lines(plan)).toEqual([
+      ['Stop editing', 80, 342],
+      ['your videos', 80, 480],
+      ['like this', 80, 618],
+    ]);
+    expect(own(plan)).toEqual([]);
+  });
+
   it('refuses a hook over another hook, and a hooks track that holds video', async () => {
     const hooked = applyOps(shot(), (await hook(shot(), TITLE)).ops);
     await expect(hook(hooked, { ...CARD, fromSec: 2, toSec: 4 })).rejects.toThrow(
@@ -332,6 +434,22 @@ describe('hooks with the other cards', () => {
     await expect(hook(misused, TITLE)).rejects.toThrow(
       /Track "hooks" holds more than text; hooks need it for their text/,
     );
+  });
+
+  it('places a hook again after a reframe once the old one is removed', async () => {
+    const comp = shot();
+    const request = { ...TITLE, text: 'Watch this' };
+    const plan = await hook(comp, request);
+    const reframed = applyOps(applyOps(comp, plan.ops), [
+      { op: 'setCanvas', width: 720, height: 1280 },
+    ]);
+    expect(reframed.tracks.at(-1)?.clips[0]).toMatchObject({ style: { baselineY: 360 } });
+    await expect(hook(reframed, request)).rejects.toThrow(/remove that hook first/);
+    const cleared = applyOps(
+      reframed,
+      plan.clipIds.map((clipId) => ({ op: 'removeClip', clipId })),
+    );
+    expect(lines(await hook(cleared, request))).toEqual([['Watch this', 56, 240]]);
   });
 });
 
@@ -352,6 +470,34 @@ describe('hook refusals', () => {
     await refuses({ ...TITLE, text: 'Stop\tediting' }, /control character/);
   });
 
+  it.each(['\tWatch this', 'Watch this\t', '\uFEFF\tWatch this'])(
+    'refuses a control character at the edge of %j',
+    async (text) => {
+      await refuses({ ...TITLE, text }, /control character/);
+    },
+  );
+
+  it.each(['\nWatch this', 'Watch this\r\n'])(
+    'refuses a blank line at the edge of %j',
+    async (text) => {
+      await refuses({ ...TITLE, text }, /has a blank line/);
+    },
+  );
+
+  it.each(['\u200B\u200D', 'Watch\n\u200B'])(
+    'refuses an invisible hook line in %j',
+    async (text) => {
+      await refuses({ ...TITLE, text }, /can't be blank|has a blank line/);
+    },
+  );
+
+  it.each(['Watch\uFFFE', 'Watch\uFFFF', 'Watch\uD800'])(
+    'refuses characters that cannot be written to a valid FCPXML title in %j',
+    async (text) => {
+      await refuses({ ...TITLE, text }, /invalid Unicode character/);
+    },
+  );
+
   it("refuses other cards' lines on a hook, a hook's text elsewhere, and a scale", async () => {
     await refuses({ ...TITLE, name: 'Alex' }, /A hook-title takes the hook's text, not a name/);
     await refuses({ ...CARD, cta: 'Follow' }, /A hook-card takes the hook's text, not a cta/);
@@ -369,6 +515,43 @@ describe('hook refusals', () => {
     const gap = shot(PORTRAIT, [{ op: 'moveClip', clipId: 'a', startSec: 2 }]);
     await refuses(TITLE, /no picture for the full hook title range/i, gap);
   });
+
+  it('refuses a gap smaller than a millisecond that MP4 export rejects', async () => {
+    const gap = shot(PORTRAIT, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: A, sourceOutSec: 2, startSec: 10.0005 }),
+      },
+    ]);
+    expect(() => compileTimeline(gap, fontCtx())).toThrow(/Timeline gap/);
+    await refuses(
+      { ...TITLE, fromSec: 9, toSec: 11 },
+      /no picture for the full hook title range/i,
+      gap,
+    );
+  });
+
+  it('refuses when adding the first hook would activate a transition on an empty hooks track', async () => {
+    const comp = shot(PORTRAIT, [
+      {
+        op: 'addTrack',
+        track: {
+          ...videoTrack({ id: HOOK_TRACK }),
+          transitions: [{ afterClipId: 'former-hook', durationSec: 1, kind: 'fade' }],
+        },
+      },
+    ]);
+    expect(() => compileTimeline(comp, fontCtx())).not.toThrow();
+    await refuses(TITLE, /Track "hooks" has transitions.*Remove/i, comp);
+  });
+
+  it.each(['Font\uFFFF', 'Font\uDFFF'])(
+    'refuses a font family that would break an FCPXML attribute in %j',
+    async (fontFamily) => {
+      await refuses({ ...TITLE, fontFamily }, /font family.*invalid Unicode character/i);
+    },
+  );
 
   it('refuses a hook no font covers, and one that cannot fit even at one pixel', async () => {
     vi.mocked(captions.captionFonts).mockReturnValue(() => null);
@@ -394,6 +577,13 @@ describe('hooks in the catalog, the verb and the CLI', () => {
       ['hook-title', 'ready'],
       ['hook-card', 'ready'],
     ]);
+  });
+
+  it('exposes the hook track and plan type and keeps the author-card return type', () => {
+    expect(editor).toHaveProperty('HOOK_TRACK', 'hooks');
+    expectTypeOf<editor.HookPlan>().toEqualTypeOf<HookPlan>();
+    expectTypeOf(planCard<'hook-title'>).returns.toEqualTypeOf<HookPlan>();
+    expectTypeOf(planCard<'end-card'>).returns.toEqualTypeOf<CardPlan>();
   });
 
   it('takes the text over MCP and lowers to the hook ops', async () => {
@@ -469,6 +659,60 @@ describe('hooks in the catalog, the verb and the CLI', () => {
       await expect(
         runTimeline(['preset', 'hook-title', '0', '3', '--text', '--dry-run']),
       ).rejects.toThrow(/--text needs a value/);
+      expect(await readComposition()).toEqual(before);
+    });
+
+    it('refuses a misspelled option in any --text slot before writing', async () => {
+      const before = await readComposition();
+      await expect(
+        runTimeline([
+          'preset',
+          'hook-title',
+          '0',
+          '3',
+          '--text',
+          '--dry-rnu',
+          '--text',
+          'Watch this',
+        ]),
+      ).rejects.toThrow(/--text needs a value/);
+      expect(await readComposition()).toEqual(before);
+    });
+
+    it.each([
+      ['preset', 'hook-title', '0', '3', '--text=--dry-run'],
+      ['--text=--dry-run', 'preset', 'hook-title', '0', '3'],
+    ])('takes option-like hook text literally in the equals form (%s …)', async (...args) => {
+      await runTimeline(args);
+      expect((await readComposition()).tracks.at(-1)).toMatchObject({
+        id: HOOK_TRACK,
+        clips: [{ text: '--dry-run' }],
+      });
+    });
+
+    it('preserves --text as a literal value for an author-card field', async () => {
+      await runTimeline(['preset', 'name-tag', '0', '3', '--name', '--text']);
+      expect((await readComposition()).tracks.at(-1)).toMatchObject({
+        id: CARD_TRACK,
+        clips: [{ text: '--text' }],
+      });
+    });
+
+    it('refuses when an earlier hook option would swallow --text', async () => {
+      const before = await readComposition();
+      await expect(
+        runTimeline([
+          'preset',
+          'hook-title',
+          '0',
+          '3',
+          '--text',
+          'Watch',
+          '--font-family',
+          '--text',
+          'Now',
+        ]),
+      ).rejects.toThrow(/--font-family needs a value/);
       expect(await readComposition()).toEqual(before);
     });
   });

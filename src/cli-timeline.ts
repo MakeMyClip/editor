@@ -7,7 +7,7 @@ import {
   DEFAULT_CAPTION_WORDS,
   planCaptions,
 } from './timeline/captions.js';
-import { isTextCard } from './timeline/cards.js';
+import { isHook, isTextCard } from './timeline/cards.js';
 import { invalidColorMessage, isColor } from './timeline/color.js';
 import {
   buildFrameAtPlan,
@@ -141,6 +141,7 @@ Every command works on the main timeline unless --timeline <id> names another
 interface Parsed {
   positional: string[];
   flags: Record<string, string>;
+  hasInvalidTextValue: boolean;
 }
 
 /** Flags that take no value, so they don't swallow the next argument. */
@@ -157,18 +158,25 @@ const BOOLEAN_FLAGS = new Set([
 function parseArgs(args: string[]): Parsed {
   const positional: string[] = [];
   const flags: Record<string, string> = {};
+  let hasInvalidTextValue = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? '';
     if (a.startsWith('--') && BOOLEAN_FLAGS.has(a.slice(2))) {
       flags[a.slice(2)] = 'true';
+    } else if (a.startsWith('--text=')) {
+      const value = a.slice('--text='.length);
+      hasInvalidTextValue ||= !value.trim();
+      flags.text = value;
     } else if (a.startsWith('--')) {
-      flags[a.slice(2)] = args[i + 1] ?? '';
+      const value = args[i + 1] ?? '';
+      if (a === '--text') hasInvalidTextValue ||= !value.trim() || /^--\S*$/u.test(value);
+      flags[a.slice(2)] = value;
       i++;
     } else {
       positional.push(a);
     }
   }
-  return { positional, flags };
+  return { positional, flags, hasInvalidTextValue };
 }
 
 function out(value: unknown): void {
@@ -646,15 +654,26 @@ export async function runTimeline(args: string[]): Promise<void> {
     }
 
     case 'preset': {
-      const cardFlags = ['--name', '--role', '--handle', '--cta', '--text', '--font-family'];
+      if (parsed.hasInvalidTextValue) {
+        throw new Error(
+          '--text needs a value. Use --text=VALUE for text that looks like an option.',
+        );
+      }
+      const [name, fromArg, toArg] = positional;
+      const isHookPreset = isHook(name ?? '');
+      const cardFlags = ['--name', '--role', '--handle', '--cta', '--font-family'];
       const presetFlags = [...cardFlags, '--timeline', '--scale', '--dry-run'];
       for (const [index, flag] of args.entries()) {
         const value = args[index + 1];
-        if (cardFlags.includes(flag) && (!value?.trim() || presetFlags.includes(value))) {
+        if (
+          cardFlags.includes(flag) &&
+          (!value?.trim() ||
+            presetFlags.includes(value) ||
+            (isHookPreset && (value === '--text' || value.startsWith('--text='))))
+        ) {
           throw new Error(`${flag} needs a value.`);
         }
       }
-      const [name, fromArg, toArg] = positional;
       const usage =
         'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run], or name-tag <fromSec> <toSec> --name N [--role R], or end-card <fromSec> <toSec> --name N [--handle H] [--cta C], or <hook-title|hook-card> <fromSec> <toSec> --text T (cards and hooks also take --font-family F)';
       const own = presetEntry(name ?? '');

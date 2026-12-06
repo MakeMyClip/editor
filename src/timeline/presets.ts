@@ -126,7 +126,7 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     summary:
       "The opening line in big white capitals with a black outline, at the top of the frame just below the feeds' top bar.",
     when: 'Over the first 2–3 s of a short, to say what it is about before viewers swipe away.',
-    rule: "The user's own words, short and concrete (about 8 words at most), while the opening line is said. It wraps into up to three balanced lines and shrinks only when it still doesn't fit; a line break in the text sets where a line ends. It stays clear of the captions and the name tag, so all three can show at once.",
+    rule: "Use the user's own words, short and concrete (about 8 words at most), while the opening line is said. It wraps into up to three balanced lines and shrinks if needed. Line breaks set the lines explicitly. The plan warns about possible overlap with existing text.",
     defaults: { fontSize: 84, maxLines: 3 },
     lowersTo:
       'Adds a text clip per line over fromSec–toSec, on the text track "hooks" above the picture, each placed by its baseline (baselineY), below the top 12.5% of a portrait frame. Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
@@ -137,7 +137,7 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     summary:
       'The opening line in big yellow capitals on dark boxes, centered a little above the middle of the frame.',
     when: 'To open on a bold claim or question that takes over the screen for a moment.',
-    rule: "The user's own words, shorter than a hook-title (about 6 words), for 1.5–3 s, since it covers the middle of the picture. It wraps like hook-title. Not over one-word captions, which sit just below it.",
+    rule: "Use the user's own words, shorter than a hook-title (about 6 words), for 1.5–3 s, since it covers the middle of the picture. It wraps like hook-title and sits above where a name tag goes. The plan warns about possible overlap with existing text, such as one-word captions, which sit just below it.",
     defaults: { fontSize: 80, maxLines: 3 },
     lowersTo:
       'Adds a text clip per line over fromSec–toSec, on the text track "hooks" above the picture, each placed by its baseline (baselineY). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',
