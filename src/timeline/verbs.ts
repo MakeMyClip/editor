@@ -42,10 +42,11 @@ import {
   planFraming,
   planReframe,
 } from './reframe.js';
-import { MAIN_TIMELINE, type MediaId, TimelineIdSchema } from './schema.js';
+import { MAIN_TIMELINE, type MediaId, type MediaRef, TimelineIdSchema } from './schema.js';
 import { checkShortTimelines, planShort, type SpeechLevelsLookup } from './shorts.js';
 import { SensitivitySchema, type SilenceCut } from './silence.js';
 import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
+import { planTarget, TARGET_CATALOG, TargetNameSchema } from './targets.js';
 import {
   clipWords,
   findRetakes,
@@ -503,6 +504,22 @@ const EDITABLE_VERB_SCHEMAS = [
     ),
   }),
   z.object({
+    verb: z.literal('set_target'),
+    target: TargetNameSchema.describe(
+      `Platform to make the timeline ready for, in one edit (canvas, fill, frame rate, loudness); warnings name what it breaks, such as length. Run it again after later edits to re-check.\n${TARGET_CATALOG.map(
+        (t) => `- ${t.name}: ${t.summary}`,
+      ).join('\n')}`,
+    ),
+    x: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe(
+        'Horizontal position for every media clip now on the timeline: 0 shows the left edge of the source, 0.5 the center, 1 the right edge. Put the speaker in frame on a vertical target.',
+      ),
+  }),
+  z.object({
     verb: z.literal('make_short'),
     ranges: z
       .array(
@@ -652,6 +669,8 @@ export interface VerbContext {
   readTimeline: (timeline: string) => Promise<Composition>;
   /** The registered media, for source lengths (split_edit). */
   media?: (comp: Composition) => Promise<Map<MediaId, MediaInfo>>;
+  /** The registered media's probed streams, for recorded frame rates (set_target). */
+  mediaRefs?: () => Promise<Map<MediaId, MediaRef>>;
   /** A media clip's source audio levels around a time (runs FFmpeg), for
    *  placing cut and short edges in pauses; null when the source has no sound. */
   speechLevels: SpeechLevelsLookup;
@@ -923,6 +942,12 @@ export async function lowerVerb(
       return (comp.loudness?.targetLufs ?? null) === verb.targetLufs
         ? []
         : [{ op: 'setLoudness', targetLufs: verb.targetLufs }];
+    case 'set_target': {
+      const refs = (await ctx.mediaRefs?.()) ?? new Map<MediaId, MediaRef>();
+      const plan = planTarget(comp, verb, (mediaId) => refs.get(mediaId)?.video?.fps);
+      for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
     case 'make_short': {
       const sourceId = verb.source ?? MAIN_TIMELINE;
       checkShortTimelines(ctx.timeline ?? MAIN_TIMELINE, sourceId);

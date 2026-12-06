@@ -1,0 +1,394 @@
+import { z } from 'zod';
+import { type Composition, compositionDuration, type Fit } from './composition.js';
+import { sourceRate } from './interchange-layout.js';
+import { applyOps, type CompositionOp } from './ops.js';
+import { planReframe } from './reframe.js';
+import type { MediaId } from './schema.js';
+
+/**
+ * Platform targets: one edit that sets what TikTok, Instagram Reels, YouTube
+ * Shorts or YouTube expects (canvas, fill, frame rate, loudness) and warns
+ * where the timeline breaks that platform's limits. Each value comes from the
+ * platform's own help or spec pages, cited in `sources`; where a platform
+ * publishes nothing, the target keeps the editor's own choice and says so.
+ * The target isn't stored in the document, so running it again re-checks the
+ * limits after later edits.
+ */
+
+export const TargetNameSchema = z.enum(['tiktok', 'reels', 'shorts', 'youtube']);
+export type TargetName = z.infer<typeof TargetNameSchema>;
+
+/** When the sources below were read. */
+const CHECKED = '2026-12-06';
+
+/** Integrated loudness every target normalizes to. No platform publishes a
+ *  target, so it is the level the editor already uses for these platforms. */
+export const TARGET_LUFS = -14;
+
+/** Reels asks for at least this frame rate. */
+const REELS_MIN_FPS = 30;
+
+export interface TargetSource {
+  /** What the page says, in short. */
+  fact: string;
+  url: string;
+  checked: string;
+}
+
+/** A platform target as `clip timeline targets` shows it. */
+export interface TargetEntry {
+  name: TargetName;
+  platform: string;
+  summary: string;
+  canvas: { width: number; height: number };
+  /** How media fill the canvas. */
+  fill: string;
+  frameRate: string;
+  loudness: string;
+  captions: string;
+  /** What the target warns about. */
+  limits: string[];
+  sources: TargetSource[];
+}
+
+type FrameRateRule = 'keep' | 'recorded' | 'at-least-30';
+
+interface LengthLimit {
+  /** Longer than this, in seconds, gets the warning. */
+  overSec: number;
+  /** Completes "The timeline runs M:SS; …". */
+  warning: string;
+}
+
+interface TargetDefinition extends TargetEntry {
+  frameRateRule: FrameRateRule;
+  /** Most severe first: only the first one broken is reported. */
+  lengths: LengthLimit[];
+}
+
+const PORTRAIT = { width: 1080, height: 1920 };
+const LANDSCAPE = { width: 1920, height: 1080 };
+
+const PORTRAIT_FILL =
+  'cover: a picture of another shape is cropped to fill the frame; x picks the part that shows. Clips with a fit of their own keep it.';
+const PORTRAIT_CAPTIONS =
+  'Captions made after it keep clear of the bottom quarter and of 14% of the width at each side. The platform publishes safe zones for ads only, so vertical targets share this one box.';
+const NO_LOUDNESS = `${TARGET_LUFS} LUFS: the platform publishes no loudness target, so this is the level the editor uses for it.`;
+const RECORDED_RATE =
+  "The source's recorded frame rate, when every source on the timeline shares one; otherwise kept as it is, with a warning.";
+
+const TIKTOK_STUDIO = 'https://www.tiktok.com/tiktokstudio/upload';
+const YOUTUBE_ENCODING = 'https://support.google.com/youtube/answer/1722171';
+const GOOGLE_ADS_SPECS = 'https://support.google.com/google-ads/answer/13547298';
+const NO_YOUTUBE_LOUDNESS: TargetSource = {
+  fact: 'The upload encoding settings give the audio codec, channels and sample rate, and no loudness target.',
+  url: YOUTUBE_ENCODING,
+  checked: CHECKED,
+};
+
+const TARGETS: readonly TargetDefinition[] = [
+  {
+    name: 'tiktok',
+    platform: 'TikTok',
+    summary: 'Vertical 1080x1920 at -14 LUFS; warns past 60 minutes.',
+    canvas: PORTRAIT,
+    fill: PORTRAIT_FILL,
+    frameRate: 'Kept as it is: TikTok publishes no frame rate.',
+    frameRateRule: 'keep',
+    loudness: NO_LOUDNESS,
+    captions: PORTRAIT_CAPTIONS,
+    limits: ['Longer than 60 minutes, the longest upload.'],
+    lengths: [{ overSec: 60 * 60, warning: 'TikTok takes uploads up to 60 minutes.' }],
+    sources: [
+      {
+        fact: '9:16 recommended for vertical video; 1080p, 1440p or 4K recommended; uploads up to 60 minutes and 30 GB.',
+        url: TIKTOK_STUDIO,
+        checked: CHECKED,
+      },
+      {
+        fact: 'The app evens out playback volume across the feed ("auto volume adjustment") and publishes no level.',
+        url: 'https://www.tiktok.com/support/faq_detail?category=web_posts&id=7640672608295623186',
+        checked: CHECKED,
+      },
+      {
+        fact: 'Safe zones are published for in-feed ads only, as downloadable templates.',
+        url: 'https://ads.tiktok.com/resources/help/article/tiktok-auction-in-feed-ads?lang=en',
+        checked: CHECKED,
+      },
+    ],
+  },
+  {
+    name: 'reels',
+    platform: 'Instagram Reels',
+    summary: 'Vertical 1080x1920, at least 30 fps, at -14 LUFS; warns past 3 and 20 minutes.',
+    canvas: PORTRAIT,
+    fill: PORTRAIT_FILL,
+    frameRate: `At least ${REELS_MIN_FPS} fps: a slower canvas is raised to ${REELS_MIN_FPS}.`,
+    frameRateRule: 'at-least-30',
+    loudness: NO_LOUDNESS,
+    captions: PORTRAIT_CAPTIONS,
+    limits: [
+      'Longer than 20 minutes, the longest reel.',
+      'Longer than 3 minutes, which Instagram does not recommend to new audiences.',
+    ],
+    lengths: [
+      { overSec: 20 * 60, warning: 'a reel can be up to 20 minutes.' },
+      {
+        overSec: 3 * 60,
+        warning: 'Instagram does not recommend reels over 3 minutes to new audiences.',
+      },
+    ],
+    sources: [
+      {
+        fact: 'Aspect ratio between 1.91:1 and 9:16; at least 30 fps and 720 pixels.',
+        url: 'https://help.instagram.com/1038071743007909',
+        checked: CHECKED,
+      },
+      {
+        fact: 'Reels up to 20 minutes; reels over 3 minutes are not recommended to new audiences.',
+        url: 'https://help.instagram.com/2720958398006062',
+        checked: CHECKED,
+      },
+      {
+        fact: 'Reels ads: 9:16, 1440x2560 recommended; keep 14% at the top, 35% at the bottom and 6% at each side free of text. Published for ads only.',
+        url: 'https://www.facebook.com/business/ads-guide/update/video/instagram-reels',
+        checked: CHECKED,
+      },
+      {
+        fact: "The reel's technical details give the audio channels and sample rate, and no loudness target.",
+        url: 'https://help.instagram.com/1038071743007909',
+        checked: CHECKED,
+      },
+    ],
+  },
+  {
+    name: 'shorts',
+    platform: 'YouTube Shorts',
+    summary:
+      'Vertical 1080x1920 at the recorded frame rate and -14 LUFS; warns past 3 minutes, when YouTube no longer counts it as a Short.',
+    canvas: PORTRAIT,
+    fill: PORTRAIT_FILL,
+    frameRate: RECORDED_RATE,
+    frameRateRule: 'recorded',
+    loudness: NO_LOUDNESS,
+    captions: PORTRAIT_CAPTIONS,
+    limits: ['Longer than 3 minutes, which YouTube files as a regular video, not a Short.'],
+    lengths: [
+      {
+        overSec: 3 * 60,
+        warning: 'YouTube counts square and vertical videos up to 3 minutes as Shorts.',
+      },
+    ],
+    sources: [
+      {
+        fact: 'Square or vertical videos up to 3 minutes are categorized as Shorts.',
+        url: 'https://support.google.com/youtube/answer/15424877',
+        checked: CHECKED,
+      },
+      {
+        fact: '1080x1920 recommended for vertical video; ad safe zone at 1080x1920: 288 px top, 672 px bottom, 48 px left, 192 px right. Published for ads only.',
+        url: GOOGLE_ADS_SPECS,
+        checked: CHECKED,
+      },
+      {
+        fact: 'Encode and upload at the frame rate it was recorded at.',
+        url: YOUTUBE_ENCODING,
+        checked: CHECKED,
+      },
+      NO_YOUTUBE_LOUDNESS,
+    ],
+  },
+  {
+    name: 'youtube',
+    platform: 'YouTube',
+    summary:
+      'Landscape 1920x1080 at the recorded frame rate and -14 LUFS; warns past 15 minutes and 12 hours.',
+    canvas: LANDSCAPE,
+    fill: 'contain: a picture of another shape is shown whole, without cropping. Clips with a fit of their own keep it.',
+    frameRate: RECORDED_RATE,
+    frameRateRule: 'recorded',
+    loudness: NO_LOUDNESS,
+    captions:
+      'Captions keep 40 px from the edges: the player draws nothing over a video, and YouTube publishes safe zones for ads only.',
+    limits: [
+      'Longer than 12 hours, the longest upload.',
+      'Longer than 15 minutes, which needs a verified account.',
+    ],
+    lengths: [
+      { overSec: 12 * 60 * 60, warning: 'YouTube takes uploads up to 12 hours.' },
+      {
+        overSec: 15 * 60,
+        warning: 'YouTube takes videos over 15 minutes from verified accounts only.',
+      },
+    ],
+    sources: [
+      {
+        fact: '16:9 is the standard aspect ratio; 1920x1080 for 1080p. Avoid adding padding or black bars to the video.',
+        url: 'https://support.google.com/youtube/answer/6375112',
+        checked: CHECKED,
+      },
+      {
+        fact: 'Encode and upload at the frame rate it was recorded at.',
+        url: YOUTUBE_ENCODING,
+        checked: CHECKED,
+      },
+      {
+        fact: 'Uploads up to 15 minutes by default, longer from verified accounts; at most 12 hours or 256 GB.',
+        url: 'https://support.google.com/youtube/answer/71673',
+        checked: CHECKED,
+      },
+      NO_YOUTUBE_LOUDNESS,
+    ],
+  },
+];
+
+/** Every target, for `clip timeline targets`. */
+export const TARGET_CATALOG: readonly TargetEntry[] = TARGETS.map(
+  ({ frameRateRule: _rule, lengths: _lengths, ...entry }) => entry,
+);
+
+export function targetEntry(name: string): TargetEntry | undefined {
+  return TARGET_CATALOG.find((t) => t.name === name);
+}
+
+/**
+ * How media fill a target's canvas. A vertical feed crops to fill, the way
+ * `reframe` and `make_short` do. YouTube shows the whole picture, since it
+ * asks for no cropping and no bars, and a vertical phone recording cropped to
+ * 16:9 keeps a third of its height.
+ */
+export function targetFit(target: TargetName): Fit {
+  const { width, height } = definition(target).canvas;
+  return width > height ? 'contain' : 'cover';
+}
+
+export interface TargetRequest {
+  target: TargetName;
+  /** Horizontal position for every media clip now on the timeline (0 left, 1 right). */
+  x?: number;
+}
+
+export interface TargetPlan {
+  target: TargetName;
+  ops: CompositionOp[];
+  canvas: { width: number; height: number; fps: number; fit: Fit };
+  loudness: { targetLufs: number };
+  /** Media clips whose position the plan changes. */
+  clipIds: string[];
+  warnings: string[];
+}
+
+/** A media source's recorded frame rate, or undefined when unknown or not video. */
+export type FrameRateLookup = (mediaId: MediaId) => number | undefined;
+
+/**
+ * Ops that set a timeline to a platform target, and the warnings for what the
+ * target can't fix (length). Only what changes is emitted; an empty list means
+ * the timeline already matches.
+ */
+export function planTarget(
+  comp: Composition,
+  request: TargetRequest,
+  frameRates: FrameRateLookup,
+): TargetPlan {
+  const target = definition(request.target);
+  const fit = targetFit(target.name);
+  const warnings: string[] = [];
+
+  const framed = planReframe(comp, { ...target.canvas, fit, x: request.x });
+  const ops = [...framed.ops];
+
+  const fps = targetFps(comp, target, frameRates, warnings);
+  if (fps !== comp.fps) {
+    const canvas = ops.find(
+      (op): op is Extract<CompositionOp, { op: 'setCanvas' }> => op.op === 'setCanvas',
+    );
+    if (canvas) canvas.fps = fps;
+    else ops.unshift({ op: 'setCanvas', fps });
+  }
+  if (comp.loudness?.targetLufs !== TARGET_LUFS) {
+    ops.push({ op: 'setLoudness', targetLufs: TARGET_LUFS });
+  }
+
+  const resized = comp.width !== target.canvas.width || comp.height !== target.canvas.height;
+  const texts = comp.tracks.reduce(
+    (n, track) => n + track.clips.filter((clip) => clip.kind === 'text').length,
+    0,
+  );
+  if (resized && texts > 0) {
+    warnings.push(
+      `${texts} text clip${texts === 1 ? ' was' : 's were'} made for the ${comp.width}x${comp.height} canvas and keep that size and placement on ${target.canvas.width}x${target.canvas.height}. Make the captions again, and place titles and cards again.`,
+    );
+  }
+
+  const durationSec = compositionDuration(applyOps(comp, ops));
+  const broken = target.lengths.find((limit) => durationSec > limit.overSec);
+  if (broken) {
+    warnings.push(`The timeline runs ${clock(durationSec)}; ${broken.warning}`);
+  }
+
+  return {
+    target: target.name,
+    ops,
+    canvas: { ...target.canvas, fps, fit },
+    loudness: { targetLufs: TARGET_LUFS },
+    clipIds: framed.clipIds,
+    warnings,
+  };
+}
+
+function targetFps(
+  comp: Composition,
+  target: TargetDefinition,
+  frameRates: FrameRateLookup,
+  warnings: string[],
+): number {
+  switch (target.frameRateRule) {
+    case 'keep':
+      return comp.fps;
+    case 'at-least-30':
+      // 29.97 is what phones and cameras call 30.
+      return comp.fps >= (REELS_MIN_FPS * 1000) / 1001 - 0.005 ? comp.fps : REELS_MIN_FPS;
+    case 'recorded': {
+      const rates = recordedRates(comp, frameRates);
+      const [only] = rates;
+      if (rates.length === 1 && only !== undefined) return only;
+      if (rates.length > 1) {
+        warnings.push(
+          `The sources were recorded at ${rates.join(', ')} fps; ${target.platform} asks for the recorded frame rate, so the canvas stays at ${comp.fps} fps.`,
+        );
+      }
+      return comp.fps;
+    }
+  }
+}
+
+/** The distinct recorded frame rates of the media on the timeline, each as a
+ *  standard rate (29.97, 30, 59.94, …) or, for a phone's variable rate, its
+ *  whole-number rounding. */
+function recordedRates(comp: Composition, frameRates: FrameRateLookup): number[] {
+  const rates = new Set<number>();
+  for (const track of comp.tracks) {
+    for (const clip of track.clips) {
+      if (clip.kind !== 'media') continue;
+      const rate = sourceRate(frameRates(clip.mediaId) ?? 0);
+      if (rate) rates.add(Math.round((rate.den / rate.num) * 1000) / 1000);
+    }
+  }
+  return [...rates].sort((a, b) => a - b);
+}
+
+function definition(name: TargetName): TargetDefinition {
+  const found = TARGETS.find((t) => t.name === name);
+  if (!found) throw new Error(`No platform target "${name}".`);
+  return found;
+}
+
+/** Seconds as H:MM:SS or M:SS. */
+function clock(sec: number): string {
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}

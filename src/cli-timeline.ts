@@ -83,6 +83,7 @@ import { MAIN_TIMELINE, TimelineIdSchema } from './timeline/schema.js';
 import { checkShortTimelines, planShort, type ShortRange } from './timeline/shorts.js';
 import { analyzeSilence, DEFAULT_SENSITIVITY, SensitivitySchema } from './timeline/silence.js';
 import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/split-edit.js';
+import { planTarget, TARGET_CATALOG, TargetNameSchema, targetEntry } from './timeline/targets.js';
 import {
   clipWords,
   findRetakes,
@@ -125,6 +126,8 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline preset <hook-title|hook-card> <fromSec> <toSec> --text T [--font-family F] [--dry-run]
   clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]
   clip timeline loudness <-14|-16|LUFS|off>
+  clip timeline targets [<name>]
+  clip timeline target <tiktok|reels|shorts|youtube> [--x 0..1] [--dry-run]
   clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
   clip timeline list
   clip timeline delete <id>
@@ -798,6 +801,53 @@ export async function runTimeline(args: string[]): Promise<void> {
         timeline,
       });
       out({ loudness: doc.loudness, applied: true, rev: doc.rev });
+      return;
+    }
+
+    case 'targets': {
+      const [name] = positional;
+      if (name === undefined) {
+        out({
+          targets: TARGET_CATALOG.map(({ name, platform, summary }) => ({
+            name,
+            platform,
+            summary,
+          })),
+          more: 'clip timeline targets <name> shows what one sets, what it warns about and its sources.',
+        });
+        return;
+      }
+      const entry = targetEntry(name);
+      if (!entry) {
+        throw new Error(
+          `No target "${name}". Targets: ${TARGET_CATALOG.map((t) => t.name).join(', ')}.`,
+        );
+      }
+      out(entry);
+      return;
+    }
+
+    case 'target': {
+      const target = TargetNameSchema.safeParse(positional[0]);
+      if (!target.success) {
+        throw new Error(
+          `Usage: clip timeline target <${TargetNameSchema.options.join('|')}> [--x 0..1] [--dry-run]`,
+        );
+      }
+      const comp = await readComposition(timeline);
+      const refs = await buildMediaRefs();
+      const plan = planTarget(
+        comp,
+        { target: target.data, x: optionalNum('x', flags.x) },
+        (mediaId) => refs.get(mediaId)?.video?.fps,
+      );
+      const { ops, ...report } = plan;
+      if (flags['dry-run'] || ops.length === 0) {
+        out({ ...report, applied: false, ...(flags['dry-run'] ? { dryRun: true } : {}) });
+        return;
+      }
+      const doc = await mutateComposition(ops, { expectedBaseRev: comp.rev, timeline });
+      out({ ...report, applied: true, rev: doc.rev });
       return;
     }
 
