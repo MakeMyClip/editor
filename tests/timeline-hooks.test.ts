@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { runTimeline } from '../src/cli-timeline.js';
+import * as fonts from '../src/ffmpeg/font.js';
 import * as editor from '../src/index.js';
 import * as captions from '../src/timeline/captions.js';
 import {
   CARD_TRACK,
+  CardError,
   type CardPlan,
   HOOK_TRACK,
   type HookPlan,
@@ -41,6 +43,8 @@ const HOOK = 'Stop editing your videos like this';
 // machine has, so the tests read the same everywhere.
 beforeEach(() => {
   vi.spyOn(captions, 'captionFonts').mockReturnValue(() => undefined);
+  vi.spyOn(fonts, 'fontPicker').mockReturnValue(() => '/test.ttf');
+  vi.spyOn(fonts, 'glyphVerticalBoundsOf').mockReturnValue(() => ({ ascent: 0.72, descent: 0 }));
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -78,6 +82,14 @@ async function hook(
 
 const TITLE = { preset: 'hook-title', text: HOOK } as const;
 const CARD = { preset: 'hook-card', text: HOOK } as const;
+
+function mockAccentedBounds(): void {
+  vi.mocked(fonts.glyphVerticalBoundsOf).mockReturnValue((cp) => {
+    if (cp === 'Ç'.codePointAt(0)) return { ascent: 0.72, descent: 0.24 };
+    if (cp === 'Ǻ'.codePointAt(0)) return { ascent: 1.11, descent: 0 };
+    return { ascent: 0.72, descent: 0 };
+  });
+}
 
 /** The style of each text clip a plan adds, in order. */
 function styles(plan: { ops: CompositionOp[] }): Array<Partial<TextStyle> & { text: string }> {
@@ -175,6 +187,24 @@ describe('hook-title', () => {
       ['LIKE THIS', '(w-text_w)/2', '548-ascent', '84', 'white', '7', 'black', '6', undefined],
     ]);
     expect(new Set(filters.map((f) => f.enable))).toEqual(new Set(['gte(t,0)*lt(t,3)']));
+  });
+
+  it('adds space for the ink above and below adjacent outlined rows', async () => {
+    mockAccentedBounds();
+    const comp = shot();
+    const plan = await hook(comp, { ...TITLE, text: 'ç\nǻ\nOK' });
+    expect(drawtexts(applyOps(comp, plan.ops)).map((f) => [f.drawn, f.y, f.fontsize])).toEqual([
+      ['Ç', '360-ascent', '84'],
+      ['Ǻ', '496-ascent', '84'],
+      ['OK', '590-ascent', '84'],
+    ]);
+  });
+
+  it('reserves space for stacked combining marks when the font has no outline bounds', async () => {
+    vi.mocked(fonts.glyphVerticalBoundsOf).mockReturnValue(null);
+    const rows = styles(await hook(shot(), { ...TITLE, text: 'A\nA\u0302\u0303' }));
+    expect(rows.map((row) => row.fontSize)).toEqual([84, 84]);
+    expect(rows[1]?.baselineY).toBeGreaterThan(454);
   });
 
   it('keeps a short hook on one line, and the lines the text breaks itself', async () => {
@@ -275,23 +305,58 @@ describe('hook-title', () => {
     expect(styles(plan).map((s) => s.text)).toEqual([word, `\u200B ${word}`]);
   });
 
-  it('reuses a shared font when balancing thousands of repeated words', async () => {
+  it.each([
+    ['動画編集はここから始めよう', ['動画編集はここ', 'から始めよう']],
+    ['影片剪輯，從這裡開始', ['影片剪輯，', '從這裡開始']],
+    ['動画編集は「ここから」始めよう', ['動画編集は「ここ', 'から」始めよう']],
+  ])('wraps %s at word boundaries without inserting spaces', async (text, expected) => {
+    const plan = await hook(shot(), { ...TITLE, text });
+    expect(styles(plan).map((line) => [line.text, line.fontSize])).toEqual(
+      expected.map((line) => [line, 84]),
+    );
+  });
+
+  it.each([
+    ['WATCHING 。 開始', ['WATCHING 。', '開始']],
+    ['剪輯 「 WATCHING', ['剪輯', '「 WATCHING']],
+  ])('keeps spaced CJK punctuation with its word in %s', async (text, expected) => {
+    const plan = await hook(shot(), { ...TITLE, text });
+    expect(styles(plan).map((line) => line.text)).toEqual(expected);
+  });
+
+  it('leaves explicit CJK line breaks in place', async () => {
+    const first = '動画編集はここから始めよう';
+    const plan = await hook(shot(), { ...TITLE, text: `${first}\n今すぐ` });
+    expect(styles(plan).map((line) => line.text)).toEqual([first, '今すぐ']);
+    expect(styles(plan)[0]?.fontSize).toBeLessThan(84);
+  });
+
+  it.each(['one-two-three-four', 'редактирование', '영상편집은여기에서시작하세요'])(
+    'keeps %s unbroken',
+    async (text) => {
+      const plan = await hook(shot(), { ...TITLE, text });
+      expect(styles(plan).map((line) => line.text)).toEqual([text]);
+    },
+  );
+
+  it('reuses a shared font when balancing repeated words', async () => {
     const glyphWidth = (cp: number): number => (cp === 32 ? 0.32 : 0.4);
     const fontFor = vi.fn(() => glyphWidth);
     vi.mocked(captions.captionFonts).mockReturnValue(fontFor);
     const word = 'I';
-    const text = Array(3000).fill(word).join(' ');
+    const text = Array(99).fill(word).join(' ');
     const plan = await hook(shot(), { ...TITLE, text });
     expect(styles(plan).map((line) => [line.text.split(' ').length, line.fontSize])).toEqual([
-      [1000, 1],
-      [1000, 1],
-      [1000, 1],
+      [33, 32],
+      [33, 32],
+      [33, 32],
     ]);
     expect(fontFor.mock.calls.length).toBeLessThan(10);
   });
 
   it('keeps outlines and shadows apart when three long lines shrink to 1 px', async () => {
-    const plan = await hook(shot(), { ...TITLE, text: Array(3).fill('W'.repeat(400)).join('\n') });
+    vi.mocked(captions.captionFonts).mockReturnValue(() => () => 20);
+    const plan = await hook(shot(), { ...TITLE, text: Array(3).fill('W'.repeat(25)).join('\n') });
     expect(lines(plan).map(([, size, baseline]) => [size, baseline])).toEqual([
       [1, 277],
       [1, 298],
@@ -348,6 +413,16 @@ describe('hook-card', () => {
     expect(lines(await hook(shot(), { ...CARD, text: 'Watch\nthis' }))).toEqual([
       ['Watch', 80, 779],
       ['this', 80, 917],
+    ]);
+  });
+
+  it('keeps boxes apart when adjacent rows have deep and tall accented capitals', async () => {
+    mockAccentedBounds();
+    const plan = await hook(shot(), { ...CARD, text: 'Ç\nǺ\nOK' });
+    expect(lines(plan)).toEqual([
+      ['Ç', 80, 700],
+      ['Ǻ', 80, 858],
+      ['OK', 80, 996],
     ]);
   });
 
@@ -415,6 +490,47 @@ describe('hooks with the other cards', () => {
       ['like this', 80, 618],
     ]);
     expect(own(plan)).toEqual([]);
+  });
+
+  it('limits the raise on a 1080 by 1200 canvas and keeps the full font size', async () => {
+    const plan = await hook(shot({ width: 1080, height: 1200 }), CARD);
+    expect(lines(plan)).toEqual([
+      ['Stop editing', 80, 238],
+      ['your videos', 80, 376],
+      ['like this', 80, 514],
+    ]);
+  });
+
+  it('fits a short canvas when the boxes fit and the usual inset cushion does not', async () => {
+    const plan = await hook(shot({ width: 1920, height: 128 }), {
+      ...CARD,
+      text: 'ONE\nTWO\nTHREE',
+    });
+    expect(lines(plan)).toEqual([
+      ['ONE', 9, 50],
+      ['TWO', 9, 66],
+      ['THREE', 9, 82],
+    ]);
+  });
+
+  it('warns about a name tag when the last hook box reaches it on a short canvas', async () => {
+    vi.mocked(fonts.glyphVerticalBoundsOf).mockReturnValue((cp) =>
+      cp === 'Ậ'.codePointAt(0) ? { ascent: 0.9, descent: 0.48 } : { ascent: 0.72, descent: 0 },
+    );
+    const comp = shot({ width: 1080, height: 1200 });
+    const tag = await planPreset(comp, {
+      preset: 'name-tag',
+      fromSec: 0,
+      toSec: 3,
+      name: 'Alex Rivera',
+    });
+    const plan = await hook(applyOps(comp, tag.ops), { ...CARD, text: 'ONE\nTWO\nẬ' });
+    expect(lines(plan).map(([, size, baseline]) => [size, baseline])).toEqual([
+      [80, 238],
+      [80, 376],
+      [80, 514],
+    ]);
+    expect(own(plan)).toEqual([expect.stringMatching(/hook card.*track "cards".*may overlap/)]);
   });
 
   it('refuses a hook over another hook, and a hooks track that holds video', async () => {
@@ -557,14 +673,33 @@ describe('hook refusals', () => {
     vi.mocked(captions.captionFonts).mockReturnValue(() => null);
     await refuses(CARD, /No font tried has every character in the hook-card's text/);
     vi.mocked(captions.captionFonts).mockReturnValue(() => undefined);
-    await refuses({ ...TITLE, text: 'W'.repeat(1000) }, /cannot fit in the safe area even at 1 px/);
+    await refuses(
+      { ...TITLE, text: 'W'.repeat(200) },
+      /cannot fit in the safe area even at 1 px/,
+      shot({ width: 192, height: 1080 }),
+    );
+  });
+
+  it('refuses an unrenderable word before searching candidate lines', async () => {
+    const missing = '\u{10FFFF}';
+    const fontFor = vi.fn((text: string) => (text.includes(missing) ? null : undefined));
+    vi.mocked(captions.captionFonts).mockReturnValue(fontFor);
+    await refuses({ ...TITLE, text: `A B C D E ${missing} F G H I` }, /No font tried/);
+    expect(fontFor.mock.calls.slice(1).every(([text]) => !text.includes(' '))).toBe(true);
+  });
+
+  it('refuses a paste longer than 200 characters in the card planner', () => {
+    expect(() =>
+      planCard(shot(), { card: 'hook-card', fromSec: 0, toSec: 3, text: 'A'.repeat(201) }),
+    ).toThrow(new CardError("A hook-card's text is limited to 200 characters."));
+    expect(captions.captionFonts).not.toHaveBeenCalled();
   });
 
   it('refuses a canvas too short for the lines inside the safe area', async () => {
     await refuses(
       { ...CARD, text: 'One\nTwo\nThree' },
       /canvas is too short for the hook-card's 3 lines inside the safe area/,
-      shot({ width: 1920, height: 200 }),
+      shot({ width: 1920, height: 120 }),
     );
   });
 });
@@ -625,6 +760,15 @@ describe('hooks in the catalog, the verb and the CLI', () => {
         text: '',
       }).success,
     ).toBe(false);
+  });
+
+  it('accepts 200 characters over MCP and rejects 201 at the text field', () => {
+    const verb = { verb: 'apply_preset', preset: 'hook-title', fromSec: 0, toSec: 3 };
+    expect(EditableVerbSchema.safeParse({ ...verb, text: 'A'.repeat(200) }).success).toBe(true);
+    const result = EditableVerbSchema.safeParse({ ...verb, text: 'A'.repeat(201) });
+    expect(result.error?.issues).toEqual([
+      expect.objectContaining({ code: 'too_big', maximum: 200, path: ['text'] }),
+    ]);
   });
 
   describe('clip timeline preset', () => {

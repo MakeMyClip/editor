@@ -1,4 +1,11 @@
-import { fontFamilyNotes, type GlyphWidths, isInvisible } from '../ffmpeg/font.js';
+import {
+  fontFamilyNotes,
+  fontPicker,
+  type GlyphVerticalBounds,
+  type GlyphWidths,
+  glyphVerticalBoundsOf,
+  isInvisible,
+} from '../ffmpeg/font.js';
 import { type CaptionFont, captionFonts, safeArea, textWidthEm } from './captions.js';
 import { BOX_PADDING_PX, POP_SCALE, TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
@@ -118,6 +125,7 @@ const SPOKEN: Record<CardName | HookName, string> = {
  *  feeds' top bar (tabs, search, camera). Other shapes keep the usual 40 px. */
 const PORTRAIT_TOP_SHARE = 0.125;
 const HOOK_MAX_LINES = 3;
+const HOOK_MAX_TEXT_LENGTH = 200;
 // Line widths summed from letter widths can differ by a rounding error.
 const WIDTH_ROUNDOFF = 1e-9;
 /** About how far a line's letters reach above and below its baseline, in em,
@@ -252,8 +260,9 @@ export function planCard(
     }
     const padding = line.padding ?? 0;
     if (
-      line.baselineY - size * ASCENT_EM - padding < 0 ||
-      line.baselineY + size * DESCENT_EM + padding > comp.height
+      !isHook(card) &&
+      (line.baselineY - size * ASCENT_EM - padding < 0 ||
+        line.baselineY + size * DESCENT_EM + padding > comp.height)
     ) {
       throw new CardError(
         `The canvas is too short for the ${card}'s ${line.label}. Use a taller canvas.`,
@@ -290,7 +299,8 @@ export function planCard(
     });
   });
   if (isOverPicture) {
-    for (const warning of overlapWarnings(comp, card, trackId, texts, startSec, toSec)) {
+    const bands = texts.map((clip, i) => placed[i]?.band ?? textBand(comp, clip));
+    for (const warning of overlapWarnings(comp, card, trackId, bands, startSec, toSec)) {
       warnings.add(warning);
     }
   }
@@ -379,6 +389,11 @@ function cardLines(request: CardRequest): { label: string; text: string }[] {
   for (const [index, [field, label]] of fields.entries()) {
     const text = request[field];
     if (text === undefined && index > 0) continue;
+    if (isHook(card) && text !== undefined && text.length > HOOK_MAX_TEXT_LENGTH) {
+      throw new CardError(
+        `${aCard(card, true)}'s text is limited to ${HOOK_MAX_TEXT_LENGTH} characters.`,
+      );
+    }
     if (!text?.trim()) throw new CardError(`${aCard(card, true)}'s ${label} can't be blank.`);
     if (isHook(card)) {
       const parts = text.split(HOOK_BREAK);
@@ -426,6 +441,7 @@ interface PlacedLine extends Line {
   margin: { x: number; y: number };
   /** Pixels the line may take across. */
   room: number;
+  band?: [top: number, bottom: number];
 }
 
 /** Where each line goes and how it looks, on this canvas. */
@@ -552,8 +568,8 @@ function placeHook(
     throw tooWide();
   }
   const texts = givenTexts.length > 1 ? givenTexts : wrapWords(whole, fontFor, room / look.size);
-  const widest = Math.max(...texts.map((text) => hookWidth(text, fontFor)));
-  if (!Number.isFinite(widest)) {
+  const widest = texts ? Math.max(...texts.map((text) => hookWidth(text, fontFor))) : Infinity;
+  if (!texts || !Number.isFinite(widest)) {
     throw new CardError(
       `No font tried has every character in the ${card}'s text "${whole}". ` +
         'Pass --font-family (fontFamily) with an installed font that covers each line.',
@@ -568,51 +584,123 @@ function placeHook(
     );
   }
 
-  // Shrinking the letters doesn't shrink their decorations. Leave enough
-  // room between rows for the outline, shadow or box around the capitals.
-  const minStep = Math.round(0.7 * size + reach + below);
-  let baselines: number[];
-  if (isTitle) {
-    // The first line hangs just below the top bar, the rest follow it down.
-    const step = Math.max(minStep, Math.round(size * 1.12));
-    const first = top + px(36) + size;
-    baselines = texts.map((_, i) => first + i * step);
-  } else {
-    // Boxes nearly touching, the block centered on the capitals' middle
-    // (about 0.35 em above the baseline) a little above the frame's middle.
-    const step = Math.max(minStep, Math.round(size * 1.22 + 2 * (padding ?? 0) - px(8)));
-    const middle = Math.round(comp.height / 2) - px(140);
-    const first = Math.round(middle - ((texts.length - 1) * step) / 2 + 0.35 * size);
-    // On a shorter frame (4:5) the block would reach the name tag's box:
-    // raise it to end a gap above where the tag goes.
-    const tag = nameTagLayout(comp, px);
-    const tagTop = Math.floor(tag.nameBaseline - ASCENT_EM * tag.nameSize - tag.namePadding);
-    const end = first + (texts.length - 1) * step + DESCENT_EM * size + below;
-    const raise = Math.max(0, Math.ceil(end - (tagTop - px(24))));
-    baselines = texts.map((_, i) => first - raise + i * step);
+  const pickFont = fontPicker({ family, weight, always: true });
+  const extents = texts.map((text) => {
+    const shown = drawnText(text, { uppercase: true });
+    const bounds = hookVerticalBounds(shown, pickFont(shown));
+    return {
+      above: Math.ceil(bounds.ascent * size) + reach,
+      below: Math.ceil(bounds.descent * size) + below,
+      hasStandardCaps: /^[A-Z ]+$/u.test(shown) && bounds.ascent <= 0.8 && bounds.descent <= 0.2,
+    };
+  });
+  const lookStep = isTitle
+    ? Math.round(size * 1.12)
+    : Math.round(size * 1.22 + 2 * (padding ?? 0) - px(8));
+  const minStep = Math.max(lookStep, Math.round(0.7 * size + reach + below));
+  const offsets = [0];
+  for (let i = 1; i < extents.length; i++) {
+    const previous = extents[i - 1];
+    const next = extents[i];
+    // The preset fixes the step for ordinary capitals. Other rows need room for
+    // ink that extends past those proportions and one pixel between painted edges.
+    const step =
+      previous?.hasStandardCaps && next?.hasStandardCaps
+        ? minStep
+        : Math.max(minStep, (previous?.below ?? 0) + (next?.above ?? 0) + 1);
+    offsets.push((offsets[i - 1] ?? 0) + step);
   }
-  const blockTop = (baselines[0] ?? 0) - ASCENT_EM * size - reach;
-  const blockBottom = (baselines.at(-1) ?? 0) + DESCENT_EM * size + below;
-  if (blockTop < top || blockBottom > comp.height - bottom) {
+  const span = offsets.at(-1) ?? 0;
+  const blockAbove = Math.max(...extents.map((row, i) => row.above - (offsets[i] ?? 0)));
+  const blockBelow = Math.max(...extents.map((row, i) => row.below + (offsets[i] ?? 0) - span));
+  let minFirst = top + blockAbove;
+  let maxFirst = comp.height - bottom - span - blockBelow;
+  if (minFirst > maxFirst) {
     throw new CardError(
       `The canvas is too short for the ${card}'s ${texts.length} line${texts.length === 1 ? '' : 's'} inside the safe area. Use a taller canvas, or a shorter hook.`,
     );
   }
-  return texts.map((text, i) => ({
-    label: 'text',
-    text,
-    size,
-    weight,
-    color: look.color,
-    baselineY: baselines[i] ?? 0,
-    ...(padding !== undefined && { padding }),
-    uppercase: true,
-    ...(outline && { outline }),
-    ...(shadow && { shadow }),
-    anchor: 'top-center',
-    margin: { x: side, y: top },
-    room,
-  }));
+  // Keep the preset's usual inset from both edges when there is room for it.
+  const usualAbove = Math.ceil(ASCENT_EM * size) + reach;
+  const usualBelow = Math.ceil(DESCENT_EM * size) + below;
+  const insetMin = Math.max(minFirst, top + usualAbove);
+  const insetMax = Math.min(maxFirst, comp.height - bottom - span - usualBelow);
+  if (insetMin <= insetMax) {
+    minFirst = insetMin;
+    maxFirst = insetMax;
+  }
+
+  let first = top + px(36) + size;
+  if (!isTitle) {
+    // Center around the capitals' middle, leaving space for an optional name tag.
+    const middle = Math.round(comp.height / 2) - px(140);
+    first = Math.round(middle - span / 2 + 0.35 * size);
+    const tag = nameTagLayout(comp, px);
+    const tagTop = Math.floor(tag.nameBaseline - ASCENT_EM * tag.nameSize - tag.namePadding);
+    first = Math.min(first, tagTop - px(24) - span - Math.max(blockBelow, usualBelow));
+  }
+  first = Math.max(minFirst, Math.min(first, maxFirst));
+  return texts.map((text, i) => {
+    const baselineY = first + (offsets[i] ?? 0);
+    return {
+      label: 'text',
+      text,
+      size,
+      weight,
+      color: look.color,
+      baselineY,
+      ...(padding !== undefined && { padding }),
+      uppercase: true,
+      ...(outline && { outline }),
+      ...(shadow && { shadow }),
+      anchor: 'top-center',
+      margin: { x: side, y: top },
+      room,
+      band: [
+        baselineY - Math.max(usualAbove, extents[i]?.above ?? 0),
+        baselineY + Math.max(usualBelow, extents[i]?.below ?? 0),
+      ],
+    };
+  });
+}
+
+const HOOK_MARK = /\p{M}/u;
+const HOOK_GRAPHEMES = new Intl.Segmenter('en', { granularity: 'grapheme' });
+
+function hookVerticalBounds(text: string, path: string | undefined | null): GlyphVerticalBounds {
+  const lookup = path ? glyphVerticalBoundsOf(path) : null;
+  let ascent = 0;
+  let descent = 0;
+  const clusters = HOOK_MARK.test(text)
+    ? Array.from(HOOK_GRAPHEMES.segment(text), ({ segment }) => segment)
+    : text;
+  for (const cluster of clusters) {
+    let above = 0;
+    let below = 0;
+    let marks = 0;
+    for (const ch of cluster) {
+      const cp = ch.codePointAt(0) ?? 0;
+      if (isInvisible(cp)) continue;
+      const measured = lookup?.(cp);
+      if (HOOK_MARK.test(ch)) {
+        // Shaping can stack marks beyond the unpositioned glyph bounds.
+        marks += measured ? Math.max(0.35, measured.ascent + measured.descent) : 0.5;
+        continue;
+      }
+      const bounds =
+        measured ??
+        (/^[A-Z0-9]$/u.test(ch)
+          ? { ascent: 0.8, descent: /[JQ]/u.test(ch) ? 0.2 : 0 }
+          : cp < 0x7f
+            ? { ascent: 0.9, descent: 0.25 }
+            : { ascent: 1.2, descent: 0.45 });
+      above = Math.max(above, bounds.ascent);
+      below = Math.max(below, bounds.descent);
+    }
+    ascent = Math.max(ascent, above + marks);
+    descent = Math.max(descent, below + marks);
+  }
+  return { ascent, descent };
 }
 
 function hookWidth(text: string, fontFor: CaptionFont): number {
@@ -621,7 +709,47 @@ function hookWidth(text: string, fontFor: CaptionFont): number {
   return widths === null ? Number.POSITIVE_INFINITY : textWidthEm(shown, widths);
 }
 
-function wrapWords(text: string, fontFor: CaptionFont, room: number): string[] {
+const UNSPACED_SCRIPT =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const HOOK_WORDS = new Intl.Segmenter('en', { granularity: 'word' });
+const OPENING_SUFFIX = /[\p{Ps}\p{Pi}]+$/u;
+const CLOSING_PREFIX = /^[\p{Pe}\p{Pf}、。，．！？：；…・,.:;!?]/u;
+
+interface WrapUnit {
+  start: number;
+  end: number;
+}
+
+function wrapUnits(text: string): WrapUnit[] {
+  const units: WrapUnit[] = [];
+  for (const { 0: word, index } of text.matchAll(/[^ ]+/gu)) {
+    let start = index;
+    if (UNSPACED_SCRIPT.test(word)) {
+      let previous: Intl.SegmentData | undefined;
+      for (const next of HOOK_WORDS.segment(word)) {
+        if (!next.isWordLike) continue;
+        if (
+          previous &&
+          (UNSPACED_SCRIPT.test(previous.segment) || UNSPACED_SCRIPT.test(next.segment))
+        ) {
+          const gap = word.slice(previous.index + previous.segment.length, next.index);
+          // Keep closing punctuation with the preceding word and opening punctuation with the next.
+          const closing = gap.replace(OPENING_SUFFIX, '');
+          if ([...closing].every((ch) => CLOSING_PREFIX.test(ch))) {
+            const cut = index + next.index - (gap.length - closing.length);
+            units.push({ start, end: cut });
+            start = cut;
+          }
+        }
+        previous = next;
+      }
+    }
+    units.push({ start, end: index + word.length });
+  }
+  return units;
+}
+
+function wrapWords(text: string, fontFor: CaptionFont, room: number): string[] | null {
   const shown = text.toUpperCase();
   const wholeFont = fontFor(shown);
   let best = {
@@ -631,34 +759,37 @@ function wrapWords(text: string, fontFor: CaptionFont, room: number): string[] {
   };
   if (best.widest <= room + WIDTH_ROUNDOFF) return [text];
 
-  const words = text.split(' ');
+  const units = wrapUnits(text);
+  const words = units.map(({ start, end }) => text.slice(start, end));
   const count = words.length;
   const wordsWithText = new Set(words.filter(hasVisibleText));
-  // If every word chooses the same font, any line of those words will also
-  // choose it. Reuse advances without resolving the font for each candidate.
+  const wordFonts = [...wordsWithText].map((word) => fontFor(word.toUpperCase()));
+  // An unbreakable word without a font makes every layout unrenderable.
+  if (wordFonts.includes(null)) return null;
+  // If every word chooses the whole text's font, every line will choose it too.
   const sharedFont =
-    wholeFont && [...wordsWithText].every((word) => fontFor(word.toUpperCase()) === wholeFont)
-      ? wholeFont
-      : undefined;
-  const offsets = [0];
+    wholeFont && wordFonts.every((font) => font === wholeFont) ? wholeFont : undefined;
   const estimates = [0];
   const visibleWords = [0];
   const space = textWidthEm(' ', sharedFont);
-  for (const word of words) {
-    offsets.push((offsets.at(-1) ?? 0) + word.length + 1);
-    estimates.push((estimates.at(-1) ?? 0) + textWidthEm(word.toUpperCase(), sharedFont) + space);
+  const spaces = units.map(({ end }, i) => ((units[i + 1]?.start ?? end) > end ? space : 0));
+  for (const [i, word] of words.entries()) {
+    estimates.push(
+      (estimates.at(-1) ?? 0) + textWidthEm(word.toUpperCase(), sharedFont) + (spaces[i] ?? 0),
+    );
     visibleWords.push((visibleWords.at(-1) ?? 0) + Number(wordsWithText.has(word)));
   }
   const line = (from: number, to: number): string =>
-    text.slice(offsets[from], (offsets[to] ?? 0) - 1);
+    text.slice(units[from]?.start, units[to - 1]?.end);
   const estimate = (from: number, to: number): number =>
-    (estimates[to] ?? 0) - (estimates[from] ?? 0) - space;
+    (estimates[to] ?? 0) - (estimates[from] ?? 0) - (spaces[to - 1] ?? 0);
   const width = (from: number, to: number): number => {
     if (visibleWords[from] === visibleWords[to]) return Number.POSITIVE_INFINITY;
     return sharedFont ? estimate(from, to) : hookWidth(line(from, to), fontFor);
   };
   const prefix = [0];
   const suffix = [best.widest];
+  const usesUnspacedScript = UNSPACED_SCRIPT.test(text);
   const consider = (cuts: number[], widths: number[]): void => {
     const widest = Math.max(...widths);
     if (!Number.isFinite(widest)) return;
@@ -673,6 +804,14 @@ function wrapWords(text: string, fontFor: CaptionFont, room: number): string[] {
     }
   };
   for (let i = 1; i < count; i++) {
+    if (
+      usesUnspacedScript &&
+      (OPENING_SUFFIX.test(words[i - 1] ?? '') || CLOSING_PREFIX.test(words[i] ?? ''))
+    ) {
+      prefix.push(Infinity);
+      suffix.push(Infinity);
+      continue;
+    }
     const first = width(0, i);
     const last = width(i, count);
     prefix.push(first);
@@ -720,11 +859,10 @@ function overlapWarnings(
   comp: Composition,
   card: CardName | HookName,
   trackId: string,
-  tag: TextClip[],
+  bands: [number, number][],
   fromSec: number,
   toSec: number,
 ): string[] {
-  const bands = tag.map((c) => textBand(comp, c));
   const warnings: string[] = [];
   const advice =
     card === 'name-tag'

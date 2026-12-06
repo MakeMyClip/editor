@@ -794,6 +794,87 @@ function readGlyphWidths(path: string): GlyphWidths | null {
   });
 }
 
+export interface GlyphVerticalBounds {
+  ascent: number;
+  descent: number;
+}
+
+export type GlyphVerticalBoundsLookup = (codePoint: number) => GlyphVerticalBounds | undefined;
+
+interface CachedGlyphBounds {
+  size: number;
+  mtimeMs: number;
+  bounds: GlyphVerticalBoundsLookup | null;
+}
+
+const glyphBoundsCache = new Map<string, CachedGlyphBounds>();
+
+/** Vertical ink bounds in em from the first face's TrueType outlines. */
+export function glyphVerticalBoundsOf(path: string): GlyphVerticalBoundsLookup | null {
+  let size: number;
+  let mtimeMs: number;
+  try {
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
+  } catch {
+    return null;
+  }
+  const cached = glyphBoundsCache.get(path);
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs) return cached.bounds;
+
+  let bounds: GlyphVerticalBoundsLookup | null;
+  try {
+    bounds = readGlyphVerticalBounds(path);
+  } catch {
+    bounds = null;
+  }
+  glyphBoundsCache.set(path, { size, mtimeMs, bounds });
+  return bounds;
+}
+
+function readGlyphVerticalBounds(path: string): GlyphVerticalBoundsLookup | null {
+  return withFontFile(path, (font) => {
+    const cmap = font.table('cmap');
+    const head = font.table('head');
+    const glyf = font.table('glyf');
+    const loca = font.table('loca');
+    const maxp = font.table('maxp');
+    if (!cmap || !head || !glyf || !loca || !maxp) return null;
+    const unitsPerEm = font.read(head, 18, 2).readUInt16BE(0);
+    const locationFormat = font.read(head, 50, 2).readInt16BE(0);
+    if (unitsPerEm === 0 || (locationFormat !== 0 && locationFormat !== 1)) return null;
+    const glyphId = parseCmapGlyphIds(font.read(cmap, 0, cmap.length));
+    if (!glyphId) return null;
+
+    const count = font.read(maxp, 4, 2).readUInt16BE(0);
+    const locations = font.read(loca, 0, (count + 1) * (locationFormat === 0 ? 2 : 4));
+    const offsetOf = (gid: number): number =>
+      locationFormat === 0 ? 2 * locations.readUInt16BE(gid * 2) : locations.readUInt32BE(gid * 4);
+    const outlines = font.read(glyf, 0, offsetOf(count));
+    // Keep only the header bounds in the cache. They include composite accents.
+    const vertical = new Int16Array(count * 2);
+    for (let gid = 1; gid < count; gid++) {
+      const start = offsetOf(gid);
+      const end = offsetOf(gid + 1);
+      if (start === end) continue;
+      if (end - start < 10 || end > outlines.length) return null;
+      const yMin = outlines.readInt16BE(start + 4);
+      const yMax = outlines.readInt16BE(start + 8);
+      if (yMin > yMax) return null;
+      vertical[gid * 2] = yMin;
+      vertical[gid * 2 + 1] = yMax;
+    }
+    return (cp) => {
+      const gid = glyphId(cp);
+      if (gid <= 0 || gid >= count) return undefined;
+      const yMin = vertical[gid * 2] ?? 0;
+      const yMax = vertical[gid * 2 + 1] ?? 0;
+      return { ascent: Math.max(0, yMax) / unitsPerEm, descent: Math.max(0, -yMin) / unitsPerEm };
+    };
+  });
+}
+
 /** How far above and below the baseline a font's ascender and descender
  *  lines sit, in em, from its `hhea` table; null when the file can't be read. */
 export function fontLineMetricsOf(path: string): { ascent: number; descent: number } | null {

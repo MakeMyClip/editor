@@ -137,7 +137,7 @@ export const PRESET_CATALOG: readonly PresetEntry[] = [
     summary:
       'The opening line in big yellow capitals on dark boxes, centered a little above the middle of the frame.',
     when: 'To open on a bold claim or question that takes over the screen for a moment.',
-    rule: "Use the user's own words, shorter than a hook-title (about 6 words), for 1.5–3 s, since it covers the middle of the picture. It wraps like hook-title and sits above where a name tag goes. The plan warns about possible overlap with existing text, such as one-word captions, which sit just below it.",
+    rule: "Use the user's own words, shorter than a hook-title (about 6 words), for 1.5–3 s, since it covers the middle of the picture. It wraps like hook-title and sits above where a name tag goes when the frame has room for both. The plan warns about possible overlap with existing text, such as one-word captions, which sit just below it.",
     defaults: { fontSize: 80, maxLines: 3 },
     lowersTo:
       'Adds a text clip per line over fromSec–toSec, on the text track "hooks" above the picture, each placed by its baseline (baselineY). Sizes are for a canvas 1080 px on its short side and scale with it; Montserrat where it is installed, else the system bold.',

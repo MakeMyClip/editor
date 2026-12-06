@@ -444,6 +444,7 @@ const EDITABLE_VERB_SCHEMAS = [
     text: z
       .string()
       .min(1)
+      .max(200)
       .optional()
       .describe(
         "hook-title and hook-card: the hook's words, from the user; never make them up. It wraps into up to 3 balanced lines; a line break (\\n) sets where a line ends. Required for them.",

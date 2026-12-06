@@ -129,4 +129,18 @@ describe.skipIf(!HAS_DRAWTEXT)('hook titles drawn by real FFmpeg', () => {
     expect(Math.abs(name.y2 - 1179)).toBeLessThanOrEqual(1);
     expect(name.y1 - 16).toBeGreaterThan(hook.y2 + 24);
   }, 60_000);
+
+  it('keeps the boxes apart around accented capitals', async () => {
+    const { doc } = await dressed([{ preset: 'hook-card', text: 'ÇQQ\nǺỄA\nTOP' }]);
+    const rgb = await frameAt(doc, 1, 'accented-card');
+    const edges: number[] = [];
+    let wasInside = false;
+    for (let y = 0; y < H; y++) {
+      const i = (y * W + W / 2) * 3;
+      const isInside = rgb.subarray(i, i + 3).some((channel) => Math.abs(channel - 128) > 20);
+      if (isInside && !wasInside) edges.push(y);
+      wasInside = isInside;
+    }
+    expect(edges).toHaveLength(3);
+  }, 60_000);
 });
