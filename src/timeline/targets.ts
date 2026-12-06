@@ -214,7 +214,7 @@ const TARGETS: readonly TargetDefinition[] = [
     summary:
       'Landscape 1920x1080 at the recorded frame rate and -14 LUFS; warns past 15 minutes and 12 hours.',
     canvas: LANDSCAPE,
-    fill: 'contain: a picture of another shape is shown whole, without cropping. Clips with a fit of their own keep it.',
+    fill: 'blur: a picture of another shape is shown whole over a blurred, darkened copy of itself, without cropping or bars. Clips with a fit of their own keep it.',
     frameRate: RECORDED_RATE,
     frameRateRule: 'recorded',
     loudness: NO_LOUDNESS,
@@ -263,13 +263,13 @@ export function targetEntry(name: string): TargetEntry | undefined {
 
 /**
  * How media fill a target's canvas. A vertical feed crops to fill, the way
- * `reframe` and `make_short` do. YouTube shows the whole picture, since it
- * asks for no cropping and no bars, and a vertical phone recording cropped to
- * 16:9 keeps a third of its height.
+ * `reframe` and `make_short` do. YouTube uses blurred fill: it asks for no
+ * bars, a vertical phone recording cropped to 16:9 keeps a third of its
+ * height, and a picture that is already 16:9 fills the frame edge to edge.
  */
 export function targetFit(target: TargetName): Fit {
   const { width, height } = definition(target).canvas;
-  return width > height ? 'contain' : 'cover';
+  return width > height ? 'blur' : 'cover';
 }
 
 export interface TargetRequest {

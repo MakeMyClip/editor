@@ -468,7 +468,7 @@ Yes. Transcribe the recording, then `clip timeline short best-1 <clipId> <fromWo
 Run MakeMyClip Editor's `clip timeline target <tiktok|reels|shorts|youtube>` (or the `set_target` verb from chat) once the cutting is done. It sets what that platform asks for in one edit that `undo` reverses:
 
 - **TikTok, Reels and Shorts:** a 1080x1920 canvas, with a picture of another shape cropped to fill it; `--x` picks the part that shows.
-- **YouTube:** 1920x1080, showing the whole picture, with bars where its shape differs.
+- **YouTube:** 1920x1080 with blurred fill: a picture of another shape is shown whole over a blurred, darkened copy of itself instead of bars.
 - **Frame rate:** the recorded one for YouTube and Shorts; Reels raises anything slower than 30 fps to 30 (29.97 counts as 30); TikTok's is left as it is. The rate stays as it is, with a warning, when a source's rate is unknown, the sources disagree, or a clip would last about a frame or less at the lower rate.
 - **Loudness:** -14 LUFS for all four. No platform publishes a level, so this is the editor's own.
 

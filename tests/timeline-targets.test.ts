@@ -72,11 +72,11 @@ describe('planTarget', () => {
     expect(plan.warnings).toEqual([]);
   });
 
-  it('sets YouTube to 1920x1080 showing the whole picture, at the recorded frame rate', () => {
+  it('sets YouTube to 1920x1080 with blurred fill, at the recorded frame rate', () => {
     const portrait = doc({ width: 1080, height: 1920, fit: 'cover' });
     const plan = planTarget(portrait, { target: 'youtube' }, rates({ [A]: 59.94 }));
     expect(plan.ops).toEqual([
-      { op: 'setCanvas', width: 1920, height: 1080, fit: 'contain', fps: 59.94 },
+      { op: 'setCanvas', width: 1920, height: 1080, fit: 'blur', fps: 59.94 },
       { op: 'setLoudness', targetLufs: -14 },
     ]);
     expect(plan.canvas.fps).toBe(59.94);
@@ -510,11 +510,11 @@ describe('planTarget', () => {
 });
 
 describe('targetFit', () => {
-  it('crops vertical targets to fill and shows the whole picture on YouTube', () => {
+  it('crops vertical targets to fill and uses blurred fill on YouTube', () => {
     expect(targetFit('tiktok')).toBe('cover');
     expect(targetFit('reels')).toBe('cover');
     expect(targetFit('shorts')).toBe('cover');
-    expect(targetFit('youtube')).toBe('contain');
+    expect(targetFit('youtube')).toBe('blur');
   });
 });
 

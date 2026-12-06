@@ -210,7 +210,7 @@ describe('MCP server', () => {
         width: 1920,
         height: 1080,
         fps: 30,
-        fit: 'contain',
+        fit: 'blur',
       });
 
       const beforeInvalidTarget = await readComposition();
