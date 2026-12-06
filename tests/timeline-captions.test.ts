@@ -117,6 +117,15 @@ describe('groupCaptions', () => {
     ]);
   });
 
+  it.each(['“', '‘', '(', '¿', '¡', '“['])(
+    'keeps the opening marks %s with the following word',
+    (mark) => {
+      const cues = groupCaptions(spoken(`he ${mark} said hello`), 10, 3);
+      expect(cues).toHaveLength(2);
+      expect(cues.some((cue) => cue.text.includes(`${mark} said`))).toBe(true);
+    },
+  );
+
   it('keeps combining accents when checking for English leading words', () => {
     const words = [...spoken('bb a\u0308'), ...spoken('cc dd ee', 1.08)];
     expect(groupCaptions(words, 10, 3).map((c) => c.text)).toEqual(['bb a\u0308', 'cc dd ee']);
@@ -151,6 +160,50 @@ describe('groupCaptions', () => {
     expect(cues).toMatchObject([
       { text: 'one', startSec: 0, endSec: 0.4 },
       { text: 'two Ω, go', startSec: 0.4, endSec: 1 },
+    ]);
+  });
+
+  it('moves a break only when the preceding word gets a full frame', () => {
+    const frameMs = captionFrameMs(30);
+    const oneFrameLater = (400 + frameMs) / 1000;
+    const cuesAt = (startSec: number): ReturnType<typeof groupCaptions> =>
+      groupCaptions(
+        [
+          word(0, 'aa', 0, 0.35),
+          word(1, 'bb,', 0.4, 0.65),
+          word(2, 'cc', startSec, 0.75),
+          word(3, 'dd', 0.8, 1.15),
+        ],
+        2,
+        3,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        frameMs,
+      );
+    for (const startSec of [0.4, oneFrameLater - 0.0001]) {
+      expect(cuesAt(startSec)).toMatchObject([
+        { text: 'aa bb, cc', endSec: 0.8 },
+        { text: 'dd', startSec: 0.8 },
+      ]);
+    }
+    expect(cuesAt(oneFrameLater)).toMatchObject([
+      { text: 'aa bb,', endSec: oneFrameLater },
+      { text: 'cc dd', startSec: oneFrameLater },
+    ]);
+  });
+
+  it('leaves a full frame for the latest word when timestamps are out of order', () => {
+    const words = [
+      word(0, 'aa', 0, 0.35),
+      word(1, 'bb', 0.4, 0.45),
+      word(2, 'cc,', 0.31, 0.4),
+      word(3, 'dd', 0.41, 0.75),
+      word(4, 'wideword', 0.8, 1.15),
+    ];
+    const cues = groupCaptions(words, 2, 4, 8, undefined, captionFrameMs(30));
+    expect(cues).toMatchObject([
+      { text: 'aa bb cc, dd', endSec: 0.8 },
+      { text: 'wideword', startSec: 0.8 },
     ]);
   });
 
@@ -207,6 +260,19 @@ describe('groupCaptions', () => {
     expect(cues).toHaveLength(count);
   });
 
+  it('bounds the search in a long stretch with room for fewer lines in a fallback font', () => {
+    const fontFor = (text: string): GlyphWidths | undefined =>
+      text.includes('Ω') ? undefined : (cp) => (cp === 32 ? undefined : 1.1);
+    // Greedy uses three lines per repetition, though the fallback fits longer lines.
+    const repetitions = 6_000;
+    const words = spoken('one two Ω go now '.repeat(repetitions).trimEnd());
+    const start = performance.now();
+    const cues = groupCaptions(words, words.length * 0.4, 3, 6.5, fontFor);
+    expect(performance.now() - start).toBeLessThan(3_000);
+    expect(cues).toHaveLength(repetitions * 3);
+    expect(cues.flatMap((cue) => cue.words.map((w) => w.text))).toEqual(words.map((w) => w.text));
+  });
+
   it('starts a line with a word that leads into the next rather than ending on one', () => {
     // The picked mock's words, timings and breaks, on lines as wide as "that changed".
     const mock = [
@@ -255,6 +321,25 @@ describe('groupCaptions', () => {
       { text: 'aa bb', startSec: 4.8, endSec: 4.966 },
       { text: 'cc dd', startSec: 4.966, endSec: 5 },
     ]);
+  });
+
+  it('preserves the final cue end with out-of-order timestamps', () => {
+    const words = [
+      word(0, 'aa', 0, 0.35),
+      word(1, 'bb,', 0.4, 0.75),
+      word(2, 'cc', 0.8, 1.05),
+      word(3, 'dd', 1.1, 1.25),
+      word(4, 'ee', 0.95, 0.96),
+    ];
+    const cues = groupCaptions(
+      words,
+      2,
+      3,
+      Number.POSITIVE_INFINITY,
+      undefined,
+      captionFrameMs(30),
+    );
+    expect(cues.at(-1)?.endSec).toBe(1.4);
   });
 
   it('keeps every word, the limits and a frame a caption, however the speech is timed', () => {

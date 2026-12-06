@@ -803,16 +803,20 @@ const LEADING_WORDS = new Set(
     .split(' '),
 );
 const CLAUSE_END = /[,;:–—，、；：]["'\p{Pe}\p{Pf}]*$/u;
+const OPENING_MARKS = /^[\p{Ps}\p{Pi}¿¡]+$/u;
 // What a break costs, on the scale of evenness (each line's squared share off
 // the average width): a line ending on a leading word, or one word alone,
 // outweighs most unevenness; a clause end, or a pause as long as PAUSE_SEC,
-// earns as much back; a line starting with closing punctuation is a last resort.
+// earns as much back; stranding opening or closing punctuation is a last resort.
 const LEADING_END_COST = 1;
 const LEADING_START_GAIN = 0.5;
 const CLAUSE_END_GAIN = 1;
 const PAUSE_GAIN = 1;
 const LONE_WORD_COST = 1;
-const CLOSING_START_COST = 10;
+const STRANDED_PUNCTUATION_COST = 10;
+// A fallback font can let many line counts reach the same word. Cap the
+// number of words in each search so its time and memory stay bounded.
+const MAX_BALANCE_WORDS = 256;
 
 function balanceLines(groups: CaptionGroup[], rules: LineRules): CaptionGroup[] {
   const { endSec, widthsFor, drawn } = rules;
@@ -825,15 +829,27 @@ function balanceLines(groups: CaptionGroup[], rules: LineRules): CaptionGroup[] 
     );
   };
   const balanced: CaptionGroup[] = [];
-  let stretch: CaptionGroup[] = [];
+  let chunkStart = 0;
+  let wordCount = 0;
   groups.forEach((group, g) => {
-    stretch.push(group);
+    wordCount += group.words.length;
     const next = groups[g + 1];
-    if (next && !isFixed(group.words, next.words[0] as ClipWord)) return;
-    const lines =
-      stretch.length > 1 ? rebreak(stretch, next?.startSec ?? endSec, rules) : undefined;
-    for (const line of lines ?? stretch) balanced.push(line);
-    stretch = [];
+    if (
+      next &&
+      wordCount + next.words.length <= MAX_BALANCE_WORDS &&
+      !isFixed(group.words, next.words[0] as ClipWord)
+    ) {
+      return;
+    }
+    if (g === chunkStart) {
+      balanced.push(group);
+    } else {
+      const chunk = groups.slice(chunkStart, g + 1);
+      const lines = rebreak(chunk, next?.startSec ?? endSec, rules) ?? chunk;
+      for (const line of lines) balanced.push(line);
+    }
+    chunkStart = g + 1;
+    wordCount = 0;
   });
   return balanced;
 }
@@ -853,6 +869,13 @@ function rebreak(
   const latestStart = floorMs(endSec) - frameMs / 1000;
   const startOf = (i: number): number =>
     i === 0 ? firstStart : Math.min((words[i] as ClipWord).startSec, latestStart);
+  const endOf = (last: ClipWord, start: number, limit: number): number =>
+    Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit);
+  const limitAfterStretch = Math.min(nextStart, endSec);
+  const greedyLast = stretch[lineCount - 1] as CaptionGroup;
+  const greedyEnd = floorMs(
+    endOf(words[n - 1] as ClipWord, greedyLast.startSec, limitAfterStretch),
+  );
   const greedySingles = new Set<number>();
   const lineWidth = (i: number, j: number): number | undefined => {
     const text = drawn(joinWords(words.slice(i, j).map((w) => w.text)));
@@ -891,8 +914,9 @@ function rebreak(
       (!endsLeading && isLeading(word.text) ? LEADING_START_GAIN : 0) -
       (isClauseEnd ? CLAUSE_END_GAIN : 0) -
       pause * PAUSE_GAIN +
+      (OPENING_MARKS.test(prev.text) ? STRANDED_PUNCTUATION_COST : 0) +
       (CLOSING_PUNCTUATION.test(word.text) || CLOSING_MARKS.test(word.text)
-        ? CLOSING_START_COST
+        ? STRANDED_PUNCTUATION_COST
         : 0)
     );
   };
@@ -910,8 +934,10 @@ function rebreak(
     const start = startOf(i);
     const costAtStart = i > 0 ? breakCost(i) : 0;
     const following: LineChoice[] = [];
+    let latestWordStart = start;
     for (let j = i + 1; j <= Math.min(n, i + maxWords); j++) {
       const last = words[j - 1] as ClipWord;
+      latestWordStart = Math.max(latestWordStart, last.startSec);
       if (j > i + 1) {
         const prev = words[j - 2] as ClipWord;
         if (
@@ -923,13 +949,13 @@ function rebreak(
       }
       const minRemaining = minLines[j] as number;
       if (minRemaining >= lineCount) continue;
-      const limit = j === n ? Math.min(nextStart, endSec) : startOf(j);
-      // Moving a break into the last frame can end the previous line before
-      // its final word is spoken, since the next cue starts a frame early.
-      if (j < n && limit === latestStart && roundMs(last.startSec) >= floorMs(limit)) continue;
-      // The hold can end a cue before the next cue starts, even with ample room.
-      const end = Math.min(Math.max(last.endSec + HOLD_SEC, start + MIN_CAPTION_SEC), limit);
-      if (shownMs(start, end) < frameMs) continue;
+      const end = endOf(last, start, j === n ? limitAfterStretch : startOf(j));
+      // A moved break must leave a frame after every word's onset. Transcript
+      // timestamps can be out of order, even when the words are in text order.
+      if (shownMs(j === n ? start : latestWordStart, end) < frameMs) continue;
+      // At a fixed boundary, shifting the last cue's start can change its end
+      // when the minimum duration outlasts the hold on the last word.
+      if (j === n && floorMs(end) !== greedyEnd) continue;
       const width = lineWidth(i, j);
       if (width === undefined) continue;
       const evenness = average > 0 ? ((width - average) / average) ** 2 : 0;
