@@ -3,6 +3,7 @@ import { captionFonts, safeArea, textWidthEm } from './captions.js';
 import { BOX_PADDING_PX, POP_SCALE, TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
+  type Clip,
   type Composition,
   clipEndSec,
   makeClipId,
@@ -63,6 +64,8 @@ export class CardError extends Error {
 
 const MIN_CARD_SEC = 0.5;
 const ABUT_EPSILON = 1e-3;
+// Decimal clip boundaries can differ by a floating-point rounding error.
+const TIME_ROUNDOFF = 1e-9;
 const CARD_BOX = 'black@0.65';
 const END_CARD_COLOR = '#111318';
 const FAMILY = 'Montserrat';
@@ -90,11 +93,16 @@ export function planCard(
   request: CardRequest,
   mintId: () => string = makeClipId,
 ): CardPlan {
-  const { card, fromSec, toSec } = request;
+  const { card, fromSec } = request;
+  const requestedDuration = request.toSec - fromSec;
   const lines = cardLines(request);
-  if (!(fromSec >= 0 && toSec - fromSec >= MIN_CARD_SEC)) {
+  if (
+    fromSec < 0 ||
+    !Number.isFinite(requestedDuration) ||
+    requestedDuration < MIN_CARD_SEC - TIME_ROUNDOFF
+  ) {
     throw new CardError(
-      `A ${card} needs a range of at least ${MIN_CARD_SEC} s that starts at 0 or later, got ${fromSec}–${toSec} s.`,
+      `A ${card} needs a range of at least ${MIN_CARD_SEC} s that starts at 0 or later, got ${fromSec}–${request.toSec} s.`,
     );
   }
   const track = comp.tracks.find((t) => t.id === CARD_TRACK);
@@ -104,13 +112,18 @@ export function planCard(
     );
   }
   const { picture } = videoLayers(comp);
+  if (!picture && comp.tracks.some((t) => t.kind === 'video' && t.clips.length > 0)) {
+    throw new CardError(
+      `There is more than one picture track. Put the picture on a single track before adding a ${card}.`,
+    );
+  }
   if (!picture || picture.clips.every((c) => c.kind === 'text')) {
     throw new CardError(
       `The timeline has no picture track to put a ${card} on. Add the video first.`,
     );
   }
   const end = picture.clips.reduce((max, c) => Math.max(max, clipEndSec(c)), 0);
-  if (card === 'name-tag' && toSec > end + ABUT_EPSILON) {
+  if (card === 'name-tag' && request.toSec > end + ABUT_EPSILON) {
     throw new CardError(
       `The picture ends at ${end.toFixed(3)} s, before the range does, and a name tag shows over the picture. End the range there.`,
     );
@@ -121,8 +134,22 @@ export function planCard(
     );
   }
   const startSec = card === 'end-card' ? end : fromSec;
+  const toSec = card === 'end-card' ? startSec + requestedDuration : Math.min(request.toSec, end);
+  const durationSec = toSec - startSec;
+  if (card === 'name-tag') {
+    let covered = startSec;
+    for (const clip of [...picture.clips].sort((a, b) => a.startSec - b.startSec)) {
+      if (clip.startSec > covered + ABUT_EPSILON) break;
+      covered = Math.max(covered, clipEndSec(clip));
+    }
+    if (covered < toSec - TIME_ROUNDOFF || durationSec < MIN_CARD_SEC - TIME_ROUNDOFF) {
+      throw new CardError(
+        'There is no picture for the full name tag range. Choose at least 0.5 s of continuous picture.',
+      );
+    }
+  }
 
-  const taken = track?.clips.find((c) => c.startSec < toSec && clipEndSec(c) > startSec);
+  const taken = track?.clips.find((c) => overlapsRange(c, startSec, toSec));
   if (taken) {
     throw new CardError(
       `Track "${CARD_TRACK}" already shows clip "${taken.id}" from ${taken.startSec.toFixed(2)} to ${clipEndSec(taken).toFixed(2)} s. Pick a range clear of it, or remove that card first.`,
@@ -136,7 +163,7 @@ export function planCard(
           id: mintId(),
           color: END_CARD_COLOR,
           startSec,
-          durationSec: toSec - startSec,
+          durationSec,
         })
       : undefined;
   const family = request.fontFamily ?? FAMILY;
@@ -145,6 +172,15 @@ export function planCard(
   const texts = placed.map((line) => {
     const widths = captionFonts({ family, weight: line.weight })(line.text) ?? undefined;
     const size = fitSize(line, widths);
+    const padding = line.padding ?? 0;
+    if (
+      line.baselineY - size * ASCENT_EM - padding < 0 ||
+      line.baselineY + size * DESCENT_EM + padding > comp.height
+    ) {
+      throw new CardError(
+        `The canvas is too short for the ${card}'s ${line.label}. Use a taller canvas.`,
+      );
+    }
     if (size < line.size) {
       warnings.add(
         `The ${line.label} is too wide for the safe area at ${line.size} px, so it is drawn at ${size} px. Shorten it to keep the size.`,
@@ -168,7 +204,7 @@ export function planCard(
       id: mintId(),
       text: line.text,
       startSec,
-      durationSec: toSec - startSec,
+      durationSec,
       style,
     });
   });
@@ -183,7 +219,17 @@ export function planCard(
     // The picture would hide text under it: lift the track to the top.
     ops.push({ op: 'removeTrack', trackId: CARD_TRACK }, { op: 'addTrack', track });
   }
-  if (background) ops.push({ op: 'addClip', trackId: picture.id, clip: background });
+  if (background) {
+    // Appending a clip would activate a transition left on the last picture.
+    const last = picture.clips.find((c) => clipEndSec(c) === end);
+    if (last && picture.transitions.some((t) => t.afterClipId === last.id)) {
+      ops.push({ op: 'removeTransition', trackId: picture.id, afterClipId: last.id });
+      warnings.add(
+        `Removed the unused transition after "${last.id}" so the end card starts after the picture.`,
+      );
+    }
+    ops.push({ op: 'addClip', trackId: picture.id, clip: background });
+  }
   for (const clip of texts) ops.push({ op: 'addClip', trackId: CARD_TRACK, clip });
 
   return {
@@ -227,6 +273,10 @@ function cardLines(request: CardRequest): { label: string; text: string }[] {
     if (LINE_BREAK.test(text)) {
       throw new CardError(`A ${card}'s ${label} is one line; take out its line break.`);
     }
+    if (/\p{Cc}/u.test(text))
+      throw new CardError(
+        `A ${card}'s ${label} contains a control character. Use plain single-line text.`,
+      );
     lines.push({ label, text });
   }
   return lines;
@@ -304,8 +354,17 @@ function placeLines(
  *  its room (drawtext doesn't wrap). */
 function fitSize(line: PlacedLine, widths: GlyphWidths | undefined): number {
   const em = textWidthEm(line.text, widths);
+  if (em > line.room) {
+    throw new CardError(
+      `The ${line.label} cannot fit in the safe area even at 1 px. Shorten it or use a wider canvas.`,
+    );
+  }
   if (em * line.size <= line.room) return line.size;
-  return Math.max(1, Math.floor(line.room / em));
+  return Math.floor(line.room / em);
+}
+
+function overlapsRange(clip: Clip, fromSec: number, toSec: number): boolean {
+  return clip.startSec < toSec - TIME_ROUNDOFF && clipEndSec(clip) > fromSec + TIME_ROUNDOFF;
 }
 
 /** Warnings for text on other tracks shown during the name tag at about its
@@ -317,19 +376,17 @@ function overlapWarnings(
   toSec: number,
 ): string[] {
   const bands = tag.map((c) => textBand(comp, c));
-  const top = Math.min(...bands.map(([t]) => t));
-  const bottom = Math.max(...bands.map(([, b]) => b));
   const warnings: string[] = [];
   for (const track of comp.tracks) {
     if (track.id === CARD_TRACK || track.kind !== 'video') continue;
     const hit = track.clips.find((c): c is TextClip => {
-      if (c.kind !== 'text' || c.startSec >= toSec || clipEndSec(c) <= fromSec) return false;
+      if (c.kind !== 'text' || !overlapsRange(c, fromSec, toSec)) return false;
       const [t, b] = textBand(comp, c);
-      return t < bottom && b > top;
+      return bands.some(([top, bottom]) => t < bottom && b > top);
     });
     if (hit) {
       warnings.push(
-        `The name tag sits at the height of the text on track "${track.id}" (clip "${hit.id}", ${hit.startSec.toFixed(2)}–${clipEndSec(hit).toFixed(2)} s), as one-word captions do, so the two overlap. Put the tag where that text doesn't show, or use another caption style.`,
+        `The name tag sits at the height of the text on track "${track.id}" (clip "${hit.id}", ${hit.startSec.toFixed(2)}–${clipEndSec(hit).toFixed(2)} s), as one-word captions do, so the two may overlap. Put the tag where that text doesn't show, or use another caption style.`,
       );
     }
   }
@@ -341,13 +398,14 @@ function overlapWarnings(
 function textBand(comp: Composition, clip: TextClip): [number, number] {
   const { style } = clip;
   const size = style.fontSize * (style.pop ? 1 + POP_SCALE : 1);
-  const reach = style.background
-    ? (style.padding ?? BOX_PADDING_PX)
-    : Math.max(
-        style.outline?.width ?? 0,
-        style.highlight?.background ? (style.highlight.padding ?? BOX_PADDING_PX) : 0,
-      );
-  const height = (ASCENT_EM + DESCENT_EM) * size;
+  const box = Math.max(
+    style.background ? (style.padding ?? BOX_PADDING_PX) : 0,
+    style.highlight?.background ? (style.highlight.padding ?? BOX_PADDING_PX) : 0,
+  );
+  const outline = style.outline?.width ?? 0;
+  const shadowY = style.shadow?.y ?? 0;
+  const lineCount = clip.text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/u).length;
+  const height = lineCount * (ASCENT_EM + DESCENT_EM) * size;
   let top: number;
   if (style.baselineY !== undefined) top = style.baselineY - ASCENT_EM * size;
   else {
@@ -358,5 +416,8 @@ function textBand(comp: Composition, clip: TextClip): [number, number] {
         ? comp.height - margin - height
         : (comp.height - height) / 2;
   }
-  return [top - reach, top + height + reach];
+  return [
+    top - Math.max(box, outline - Math.min(0, shadowY)),
+    top + height + Math.max(box, outline + Math.max(0, shadowY)),
+  ];
 }

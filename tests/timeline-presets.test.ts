@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { CaptionStyleNameSchema, captionLook } from '../src/timeline/captions.js';
+import type { CardPlan } from '../src/timeline/cards.js';
 import {
   type Composition,
   emptyComposition,
@@ -13,6 +14,7 @@ import {
   PRESET_CATALOG,
   PresetError,
   PresetNameSchema,
+  type PresetPlan,
   planPreset,
 } from '../src/timeline/presets.js';
 import type { MediaId } from '../src/timeline/schema.js';
@@ -70,6 +72,20 @@ describe('preset catalog', () => {
         expect(entry.defaults.scale).toBeGreaterThan(1);
       }
     }
+  });
+
+  it('types the plan from the requested preset', async () => {
+    const zoom = await planPreset(oneShot(), { preset: 'punch-in', fromSec: 1, toSec: 4 });
+    expectTypeOf(zoom).toEqualTypeOf<PresetPlan>();
+    const card = await planPreset(oneShot(), {
+      preset: 'end-card',
+      fromSec: 10,
+      toSec: 13,
+      name: 'Alex',
+    });
+    expectTypeOf(card).toEqualTypeOf<CardPlan>();
+    expect(zoom.ops.some((op) => op.op === 'setTransform')).toBe(true);
+    expect(card.ops.some((op) => op.op === 'addClip' && op.clip.kind === 'color')).toBe(true);
   });
 
   it('points split edits at their own command, which the preset verbs do not accept', () => {

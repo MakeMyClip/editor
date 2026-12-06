@@ -615,6 +615,14 @@ export async function runTimeline(args: string[]): Promise<void> {
     }
 
     case 'preset': {
+      const cardFlags = ['--name', '--role', '--handle', '--cta', '--font-family'];
+      const presetFlags = [...cardFlags, '--timeline', '--scale', '--dry-run'];
+      for (const [index, flag] of args.entries()) {
+        const value = args[index + 1];
+        if (cardFlags.includes(flag) && (!value?.trim() || presetFlags.includes(value))) {
+          throw new Error(`${flag} needs a value.`);
+        }
+      }
       const [name, fromArg, toArg] = positional;
       const usage =
         'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run], or name-tag <fromSec> <toSec> --name N [--role R], or end-card <fromSec> <toSec> --name N [--handle H] [--cta C] (cards also take --font-family F)';
@@ -625,7 +633,8 @@ export async function runTimeline(args: string[]): Promise<void> {
         throw new Error(usage);
       }
       const comp = await readComposition(timeline);
-      const media = await buildMediaMap();
+      const isCard = preset.data === 'name-tag' || preset.data === 'end-card';
+      const media = isCard ? undefined : await buildMediaMap();
       const plan = await planPreset(
         comp,
         {
@@ -637,11 +646,11 @@ export async function runTimeline(args: string[]): Promise<void> {
           role: flags.role,
           handle: flags.handle,
           cta: flags.cta,
-          fontFamily: flags['font-family'] || undefined,
+          fontFamily: flags['font-family'],
         },
         async (doc, clipId, aroundSec) => {
           const clip = findClip(doc, clipId)?.clip;
-          const info = clip?.kind === 'media' ? media.get(clip.mediaId) : undefined;
+          const info = clip?.kind === 'media' ? media?.get(clip.mediaId) : undefined;
           return info?.hasAudio ? measureSpeechLevels(info.path, aroundSec) : null;
         },
       );

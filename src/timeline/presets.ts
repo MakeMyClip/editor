@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type CardPlan, planCard } from './cards.js';
+import { type CardName, type CardPlan, planCard } from './cards.js';
 import { clipFraming, speedFactor, videoLayers } from './compile.js';
 import {
   type Clip,
@@ -191,7 +191,7 @@ export interface PresetRequest {
 
 export interface PresetPlan {
   ops: CompositionOp[];
-  preset: PresetName;
+  preset: Exclude<PresetName, CardName>;
   /** The range after its cuts moved into pauses. */
   fromSec: number;
   toSec: number;
@@ -230,7 +230,14 @@ export function presetEntry(name: string): PresetEntry | undefined {
  * on one source: one media clip, or the back-to-back pieces a silence or word
  * cut left of it. Cuts move into the nearest pause the source's audio shows;
  * `levels` measures it (absent, or a silent source, cuts at the times given).
+ * An author card plans its clips with `planCard` instead.
  */
+export function planPreset<Name extends PresetName>(
+  comp: Composition,
+  request: PresetRequest & { preset: Name },
+  levels?: SpeechLevelsLookup,
+  mintId?: () => string,
+): Promise<Name extends CardName ? CardPlan : PresetPlan>;
 export async function planPreset(
   comp: Composition,
   request: PresetRequest,

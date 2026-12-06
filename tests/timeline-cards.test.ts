@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runTimeline } from '../src/cli-timeline.js';
 import { captionLook, defaultCaptionStyle } from '../src/timeline/captions.js';
 import { CARD_TRACK, type CardPlan } from '../src/timeline/cards.js';
 import { type CompileContext, compileTimeline } from '../src/timeline/compile.js';
@@ -8,8 +12,11 @@ import {
   type TextClip,
   type TextStyle,
 } from '../src/timeline/composition.js';
+import { readComposition, writeComposition } from '../src/timeline/document-store.js';
+import * as registry from '../src/timeline/media-registry.js';
 import {
   applyOps,
+  applyOpsTracked,
   type CompositionOp,
   mediaClip,
   textClip,
@@ -171,6 +178,56 @@ describe('name-tag', () => {
     ]);
   });
 
+  it('snaps a rounded tag end to the picture so export can draw it', async () => {
+    const comp = shot();
+    const plan = await card(comp, { ...TAG, toSec: 10.0005 });
+    expect(plan.ops.at(-1)).toMatchObject({ clip: { startSec: 1, durationSec: 9 } });
+    expect(plan.toSec).toBe(10);
+    expect(drawtexts(applyOps(comp, plan.ops))).toHaveLength(2);
+  });
+
+  it('requires picture throughout the name tag range', async () => {
+    const comp = shot(PORTRAIT, [
+      { op: 'moveClip', clipId: 'a', startSec: 2 },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: A, startSec: 13, sourceOutSec: 2 }),
+      },
+    ]);
+    for (const [fromSec, toSec] of [
+      [0, 1],
+      [11, 14],
+    ] as const) {
+      await expect(card(comp, { ...TAG, fromSec, toSec })).rejects.toThrow(/no picture/i);
+    }
+  });
+
+  it('accepts decimal ranges of exactly half a second and adjacent cards', async () => {
+    const first = await card(shot(), { ...TAG, fromSec: 0.07, toSec: 0.57 });
+    expect(first.ops.at(-1)).toMatchObject({ clip: { startSec: 0.07 } });
+    const comp = shot(PORTRAIT, [
+      { op: 'addTrack', track: videoTrack({ id: CARD_TRACK }) },
+      {
+        op: 'addClip',
+        trackId: CARD_TRACK,
+        clip: textClip({ id: 'old', text: 'Before', startSec: 0.2, durationSec: 0.1 }),
+      },
+    ]);
+    const next = await card(comp, { ...TAG, fromSec: 0.3 });
+    expect(next.ops.at(-1)).toMatchObject({ clip: { startSec: 0.3 } });
+  });
+
+  it('refuses a line that cannot fit even at one pixel', async () => {
+    await expect(card(shot(), { ...TAG, name: 'W'.repeat(1000) })).rejects.toThrow(
+      /cannot fit|can't fit/,
+    );
+  });
+
+  it('refuses a canvas too short for the tag boxes', async () => {
+    await expect(card(shot({ width: 256, height: 48 }), TAG)).rejects.toThrow(/canvas.*too short/i);
+  });
+
   it('takes another font family for every line', async () => {
     const plan = await card(shot(), { ...TAG, fontFamily: 'Inter' });
     expect(styles(plan).map((s) => s.fontFamily)).toEqual(['Inter', 'Inter']);
@@ -208,6 +265,50 @@ describe('name-tag', () => {
       ),
     ]);
     expect(own(await card(captioned('word-highlight'), TAG))).toEqual([]);
+  });
+
+  it('checks each tag line against multiline titles and their shadows', async () => {
+    const title = (text: string, y: number, fontSize: number, shadowY = 0) =>
+      shot(PORTRAIT, [
+        { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+        {
+          op: 'addClip',
+          trackId: 'titles',
+          clip: textClip({
+            text,
+            id: 'title',
+            startSec: 1,
+            durationSec: 2,
+            style: {
+              anchor: 'top-left',
+              margin: { x: 163, y },
+              fontSize,
+              shadow: { x: 0, y: shadowY, color: 'black' },
+            },
+          }),
+        },
+      ]);
+    expect(own(await card(title('One\nTwo', 1040, 50), TAG))).toHaveLength(1);
+    expect(own(await card(title('Above', 1000, 50, 100), TAG))).toHaveLength(1);
+    expect(own(await card(title('.', 1214, 2), TAG))).toEqual([]);
+  });
+
+  it('keeps a title ending at the tag start out of the overlap warnings', async () => {
+    const comp = shot(PORTRAIT, [
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'captions',
+        clip: textClip({
+          id: 'old',
+          text: 'Earlier',
+          startSec: 0.2,
+          durationSec: 0.1,
+          style: { baselineY: 1180 },
+        }),
+      },
+    ]);
+    expect(own(await card(comp, { ...TAG, fromSec: 0.3 }))).toEqual([]);
   });
 
   it('lifts a cards track left under the picture above it', async () => {
@@ -282,6 +383,33 @@ describe('end-card', () => {
     ]);
   });
 
+  it('preserves the requested end-card duration when its start snaps to the picture', async () => {
+    const plan = await card(shot(), { ...END, fromSec: 9.9995, toSec: 10.4995 });
+    expect(plan.toSec).toBe(10.5);
+    expect(
+      plan.ops
+        .slice(1)
+        .every(
+          (op) => op.op === 'addClip' && op.clip.kind !== 'media' && op.clip.durationSec === 0.5,
+        ),
+    ).toBe(true);
+  });
+
+  it('keeps a dormant final transition from blending the picture into the end card', async () => {
+    const comp = shot(PORTRAIT, [
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 1 },
+      },
+    ]);
+    const plan = await card(comp, END);
+    expect(plan.ops).toContainEqual({ op: 'removeTransition', trackId: 'v0', afterClipId: 'a' });
+    const { doc, inverse } = applyOpsTracked(comp, plan.ops);
+    expect(compileTimeline(doc, fontCtx()).durationSec).toBe(13);
+    expect(applyOps(doc, inverse)).toEqual(comp);
+  });
+
   it('centers the lines around the middle of a landscape frame', async () => {
     const plan = await card(shot({ width: 1920, height: 1080 }), END);
     expect(styles(plan).map((s) => s.baselineY)).toEqual([480, 590, 690]);
@@ -312,6 +440,10 @@ describe('author card refusals', () => {
     await refuses({ preset: 'name-tag', name: 'Alex\nRivera' }, /name is one line/);
   });
 
+  it('rejects embedded control characters that truncate text or invalidate title XML', async () => {
+    await refuses({ ...TAG, name: 'Alex\0Rivera' }, /control character/);
+  });
+
   it("refuses the other card's lines, a scale, and text on a zoom preset", async () => {
     await refuses({ ...TAG, handle: '@a' }, /A name-tag takes a name and a role, not a handle/);
     await refuses(
@@ -334,6 +466,18 @@ describe('author card refusals', () => {
       /no picture track/,
       applyOps(emptyComposition(PORTRAIT), [{ op: 'addTrack', track: videoTrack({ id: 'v0' }) }]),
     );
+  });
+
+  it('identifies multiple picture tracks when the card has no unique destination', async () => {
+    const comp = shot(PORTRAIT, [
+      { op: 'addTrack', track: videoTrack({ id: 'v1' }) },
+      {
+        op: 'addClip',
+        trackId: 'v1',
+        clip: mediaClip({ id: 'other', mediaId: A, startSec: 0, sourceOutSec: 10 }),
+      },
+    ]);
+    await refuses(END, /more than one picture track/i, comp);
   });
 
   it('refuses a range over another card, and a cards track that holds video', async () => {
@@ -405,5 +549,46 @@ describe('apply_preset verb with a card', () => {
         name: '',
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('author card CLI options', () => {
+  let workspace: string;
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'mmc-card-cli-'));
+    vi.stubEnv('MAKEMYCLIP_WORKSPACE', workspace);
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await writeComposition(shot());
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  it('plans a card from the timeline without reading the media registry', async () => {
+    const lookup = vi
+      .spyOn(registry, 'buildMediaMap')
+      .mockRejectedValue(new Error('unexpected media lookup'));
+    await runTimeline(['preset', 'end-card', '10', '13', '--name', 'Alex']);
+    expect(lookup).not.toHaveBeenCalled();
+    expect((await readComposition()).tracks.at(-1)?.clips).toMatchObject([
+      { text: 'Alex', startSec: 10 },
+    ]);
+  });
+
+  it('preserves --dry-run around missing card values and accepts literal dashes in text', async () => {
+    const before = await readComposition();
+    await expect(
+      runTimeline(['preset', 'name-tag', '1', '4', '--name', '--dry-run']),
+    ).rejects.toThrow(/--name needs a value/);
+    await expect(
+      runTimeline(['--role', '--dry-run', 'preset', 'name-tag', '1', '4', '--name', 'Alex']),
+    ).rejects.toThrow(/--role needs a value/);
+    expect(await readComposition()).toEqual(before);
+    await runTimeline(['preset', 'name-tag', '1', '4', '--name', '--Alex']);
+    expect((await readComposition()).tracks.at(-1)?.clips).toMatchObject([{ text: '--Alex' }]);
   });
 });
