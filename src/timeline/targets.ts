@@ -322,10 +322,11 @@ export function planTarget(
 
   let fps = targetFps(comp, target, frameRates, warnings);
   if (fps < comp.fps) {
-    const short = shortenedSplitPicture(clips, comp.fps, fps);
+    const short = pictureLosingFrame(clips, comp.fps, fps);
     if (short) {
+      const fix = short.isSplit ? 'Shorten the split edits next to it' : 'Lengthen or remove it';
       warnings.push(
-        `At ${fps} fps, split edits would leave clip "${short.id}" with less than one frame of picture, so the canvas stays at ${comp.fps} fps. Shorten the split edits and set the target again.`,
+        `At ${fps} fps, clip "${short.id}" would have less than one frame of picture, so the canvas stays at ${comp.fps} fps. ${fix} and set the target again.`,
       );
       fps = comp.fps;
     }
@@ -355,10 +356,11 @@ export function planTarget(
   const durationSec = picture
     ? playbackDuration(clips, picture.transitions)
     : compositionDuration(comp);
-  // Export counts whole frames from the start, so the file runs to the
-  // nearest frame; at 29.97 fps exactly three minutes is 5,395 frames, a hair
-  // over. The tolerance absorbs floating-point error in the division.
-  const renderedSec = Math.round(durationSec * fps) / fps;
+  // Export counts whole frames from the start, so the picture runs to the
+  // nearest frame (at 29.97 fps exactly three minutes is 5,395 frames, a hair
+  // over), while the sound runs to the sample; the file is the longer of the
+  // two. The tolerance absorbs floating-point error in the division.
+  const renderedSec = Math.max(Math.round(durationSec * fps) / fps, durationSec);
   const broken = target.lengths.find((limit) => renderedSec - limit.overSec > 1e-6);
   if (broken) {
     const duration = Math.round(renderedSec) === broken.overSec ? 'just over ' : '';
@@ -389,16 +391,22 @@ function playbackDuration(clips: Clip[], transitions: Transition[]): number {
   return durationSec;
 }
 
-function shortenedSplitPicture(clips: Clip[], beforeFps: number, fps: number): Clip | undefined {
+/** The first clip whose picture has a frame at `beforeFps` and none at `fps`:
+ *  export refuses that next to a split edit, and can hang on it elsewhere. */
+function pictureLosingFrame(
+  clips: Clip[],
+  beforeFps: number,
+  fps: number,
+): { id: string; isSplit: boolean } | undefined {
   const hasSplit = (clip: Clip | undefined): boolean =>
     clip?.kind === 'media' && Boolean(clip.pictureOffsetSec);
-  if (!clips.some(hasSplit)) return undefined;
-  return pictureClips(clips).find(
-    (picture, i) =>
-      (hasSplit(clips[i]) || hasSplit(clips[i + 1])) &&
-      isPictureShorterThanFrame(picture, fps) &&
-      !isPictureShorterThanFrame(picture, beforeFps),
+  const index = pictureClips(clips).findIndex(
+    (picture) =>
+      isPictureShorterThanFrame(picture, fps) && !isPictureShorterThanFrame(picture, beforeFps),
   );
+  const clip = clips[index];
+  if (!clip) return undefined;
+  return { id: clip.id, isSplit: hasSplit(clip) || hasSplit(clips[index + 1]) };
 }
 
 function targetFps(

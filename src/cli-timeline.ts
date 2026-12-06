@@ -834,8 +834,22 @@ export async function runTimeline(args: string[]): Promise<void> {
     }
 
     case 'target': {
-      const target = TargetNameSchema.safeParse(positional[0]);
-      if (!target.success) {
+      // The shared parser can swallow a mistyped dry-run option and allow a write.
+      for (let index = 0; index < args.length; index++) {
+        const flag = args[index] ?? '';
+        if (!flag.startsWith('--') || flag === '--dry-run') continue;
+        if (flag !== '--x' && flag !== '--timeline') {
+          throw new Error(`Unknown target option "${flag}".`);
+        }
+        const value = args[index + 1];
+        if (!value?.trim() || /^-(?:-|[a-z])\S*$/i.test(value)) {
+          throw new Error(`${flag} needs a value.`);
+        }
+        index++;
+      }
+      const [name, ...extra] = positional;
+      const target = TargetNameSchema.safeParse(name);
+      if (!target.success || extra.length > 0) {
         throw new Error(
           `Usage: clip timeline target <${TargetNameSchema.options.join('|')}> [--x 0..1] [--dry-run]`,
         );

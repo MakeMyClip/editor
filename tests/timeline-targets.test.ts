@@ -14,6 +14,7 @@ import {
 import {
   applyOps,
   type CompositionOp,
+  colorClip,
   mediaClip,
   textClip,
   videoTrack,
@@ -269,6 +270,11 @@ describe('planTarget', () => {
     expect(plan.warnings).toEqual([expect.stringContaining('runs just over 3:00')]);
   });
 
+  it('warns when the sound runs past the limit though the picture rounds down to it', () => {
+    const plan = planTarget(doc({}, [A], 180.015), { target: 'shorts' }, rates({ [A]: 30 }));
+    expect(plan.warnings).toEqual([expect.stringContaining('runs just over 3:00')]);
+  });
+
   it('does not warn when fractional source trims sum to exactly three minutes', () => {
     const atLimit = doc({}, [A], 0.4, [
       {
@@ -303,7 +309,22 @@ describe('planTarget', () => {
     expect(plan.ops.some((op) => op.op === 'setCanvas' && op.fps !== undefined)).toBe(false);
     expect(checkExportable(applyOps(split, plan.ops), media, '/').exportable).toBe(true);
     expect(plan.warnings).toEqual([
-      'At 24 fps, split edits would leave clip "c1" with less than one frame of picture, so the canvas stays at 60 fps. Shorten the split edits and set the target again.',
+      'At 24 fps, clip "c1" would have less than one frame of picture, so the canvas stays at 60 fps. Shorten the split edits next to it and set the target again.',
+    ]);
+  });
+
+  it('keeps the frame rate when the target rate would leave a short card without a frame', () => {
+    const card = doc({ fps: 60 }, [A], 10, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: colorClip({ id: 'flash', durationSec: 0.02, startSec: 10 }),
+      },
+    ]);
+    const plan = planTarget(card, { target: 'shorts' }, rates({ [A]: 24 }));
+    expect(plan.canvas.fps).toBe(60);
+    expect(plan.warnings).toEqual([
+      'At 24 fps, clip "flash" would have less than one frame of picture, so the canvas stays at 60 fps. Lengthen or remove it and set the target again.',
     ]);
   });
 
@@ -411,6 +432,18 @@ describe('clip timeline target and targets', () => {
     await writeFile(join(workspace, 'session.json'), '{');
     await runTimeline(['target', 'shorts']);
     expect(await readComposition()).toMatchObject({ width: 1080, height: 1920, fps: 25 });
+  });
+
+  it.each([
+    { extra: ['--y', '0.2'], error: 'Unknown target option "--y".' },
+    { extra: ['--dry-rnu'], error: 'Unknown target option "--dry-rnu".' },
+    { extra: ['--x'], error: '--x needs a value.' },
+    { extra: ['--x', '--dry-run'], error: '--x needs a value.' },
+    { extra: ['youtube'], error: 'Usage: clip timeline target' },
+  ])('refuses extra target arguments $extra before writing', async ({ extra, error }) => {
+    const before = await resetComposition(doc({ fps: 25 }));
+    await expect(runTimeline(['target', 'tiktok', ...extra])).rejects.toThrow(error);
+    expect(await readComposition()).toEqual(before);
   });
 
   it('dry-runs, applies, undoes and redoes a target on a named timeline', async () => {
