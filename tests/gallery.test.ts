@@ -29,6 +29,15 @@ const CATALOG = [
   ]),
 ].sort();
 
+// Entries whose look changes as the edit plays: zooms, caption styles and recipes.
+const ANIMATED = [
+  'punch-in',
+  'push-in',
+  'pull-back',
+  ...CaptionStyleNameSchema.options,
+  ...RECIPE_CATALOG.map((r) => r.name),
+].sort();
+
 function entry(name: string): GalleryEntry {
   const example = GALLERY.find((item) => item.name === name);
   if (!example) throw new Error(`No gallery entry for ${name}.`);
@@ -63,6 +72,50 @@ describe('example gallery', () => {
     const page = (await readFile(GALLERY_PAGE, 'utf8')).replaceAll('\r\n', '\n');
     const linked = [...page.matchAll(/^!\[[\w-]+\]\(gallery\/([\w-]+)\.jpg\)$/gm)].map((m) => m[1]);
     expect(linked.sort(), 'Run pnpm gallery to write docs/gallery.md again.').toEqual(CATALOG);
+  });
+
+  it('has an animated WebP for each animated entry and none left over', async () => {
+    const clips = (await readdir(GALLERY_DIR)).filter((file) => file.endsWith('.webp'));
+    expect(clips.sort()).toEqual(ANIMATED.map((name) => `${name}.webp`));
+    await Promise.all(
+      clips.map(async (file) => {
+        const webp = await readFile(join(GALLERY_DIR, file));
+        expect(webp.subarray(0, 4).toString('latin1'), file).toBe('RIFF');
+        expect(webp.subarray(8, 12).toString('latin1'), file).toBe('WEBP');
+        expect(webp.includes('ANIM'), `${file} is not animated`).toBe(true);
+      }),
+    );
+  });
+
+  it('links every clip from docs/gallery.md, under its still', async () => {
+    const page = (await readFile(GALLERY_PAGE, 'utf8')).replaceAll('\r\n', '\n');
+    const linked = [
+      ...page.matchAll(
+        /^!\[([\w-]+)\]\(gallery\/\1\.jpg\)\n\n!\[\1 playing\]\(gallery\/\1\.webp\)$/gm,
+      ),
+    ].map((m) => m[1]);
+    expect(linked.sort(), 'Run pnpm gallery to write docs/gallery.md again.').toEqual(ANIMATED);
+  });
+
+  it('plans a stretch to play for exactly the animated entries, inside the edit', async () => {
+    expect(
+      GALLERY.filter((e) => e.isAnimated)
+        .map((e) => e.name)
+        .sort(),
+    ).toEqual(ANIMATED);
+    for (const example of GALLERY) {
+      const { moving } = await example.shoot(scene());
+      if (!example.isAnimated) {
+        expect(moving, example.name).toBeUndefined();
+        continue;
+      }
+      expect(moving?.fromSec, example.name).toBeGreaterThanOrEqual(0);
+      if (moving?.toSec !== undefined) {
+        expect(moving.toSec - moving.fromSec, example.name).toBeGreaterThan(1);
+        const end = Math.max(...moving.doc.tracks.flatMap((t) => t.clips.map(clipEndSec)));
+        expect(moving.toSec, example.name).toBeLessThanOrEqual(end);
+      }
+    }
   });
 
   it('quotes literal card text for the documented shell commands', () => {

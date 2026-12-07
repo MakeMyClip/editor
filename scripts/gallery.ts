@@ -3,8 +3,10 @@
  * `docs/gallery/`: one per editing preset, caption style and starter recipe,
  * shown on a synthetic talking video with a hand-written transcript. The edits
  * go through the same planners as the CLI and MCP, and the frames through the
- * frame preview, so a still shows what the code does now. With names, only
- * those stills are made again.
+ * frame preview, so a still shows what the code does now. Zoom presets,
+ * caption styles and recipes also get a silent looping WebP of the edit
+ * playing, cut from an mp4 export of it. With names, only those stills and
+ * clips are made again.
  *
  * Needs an FFmpeg that can draw text and the Montserrat font installed
  * (`clip fonts` says where to get it): a still drawn in a fallback font would
@@ -18,7 +20,7 @@ import { quoteFilterArg } from '../src/ffmpeg/escape.js';
 import { familyFontFile, fontFamilyNotes } from '../src/ffmpeg/font.js';
 import { listFilters, runFfmpeg } from '../src/ffmpeg/run.js';
 import { type CaptionStyleName, planCaptions } from '../src/timeline/captions.js';
-import { buildFrameAtPlan, type MediaInfo } from '../src/timeline/compile.js';
+import { buildFrameAtPlan, compileTimeline, type MediaInfo } from '../src/timeline/compile.js';
 import {
   type Composition,
   clipEndSec,
@@ -120,14 +122,25 @@ interface Row {
   frames: Frame[];
 }
 
+/** A stretch of an edit to show playing, as a silent looping clip. */
+interface Moving {
+  doc: Composition;
+  fromSec: number;
+  /** Where the clip ends: the end of the edit when unset. */
+  toSec?: number;
+}
+
 interface Shot {
   rows: Row[];
   warnings: string[];
+  /** Set exactly when the entry `isAnimated`. */
+  moving?: Moving;
 }
 
 interface GalleryPlan {
   name: string;
   rows: Row[];
+  moving?: Moving;
 }
 
 export type GallerySection =
@@ -146,6 +159,8 @@ export interface GalleryEntry {
   commands: string[];
   /** What the still's labels need explained, under the catalog summary. */
   note?: string;
+  /** Whether the entry also has a clip of the edit playing, `docs/gallery/<name>.webp`. */
+  isAnimated?: boolean;
   shoot: (scene: Scene) => Promise<Shot>;
 }
 
@@ -270,6 +285,11 @@ function hostTimeline(): Composition {
   ]);
 }
 
+/** How much of the edit a zoom's clip shows on each side of it. */
+const MOTION_LEAD_SEC = 0.8;
+const MOTION_FPS = 15;
+const MOTION_W = 360;
+
 const seconds = (sec: number): string => `${(Math.round(sec * 10) / 10).toFixed(1)} s`;
 const mid = (fromSec: number, toSec: number): number => (fromSec + toSec) / 2;
 export function shellArg(value: string): string {
@@ -285,6 +305,7 @@ function zoomEntry(
     name: preset,
     section: 'Zoom presets',
     commands: [`clip timeline preset ${preset} ${fromSec} ${toSec}`],
+    isAnimated: true,
     shoot: async (scene) => {
       const plan = await planPreset(
         hostTimeline(),
@@ -314,7 +335,12 @@ function zoomEntry(
                 at(mid(plan.fromSec, plan.toSec), 'zooming out'),
                 at(plan.toSec + 0.2, 'pulled back wide'),
               ];
-      return { rows: [{ frames }], warnings: plan.warnings };
+      const moving = {
+        doc,
+        fromSec: Math.max(0, plan.fromSec - MOTION_LEAD_SEC),
+        toSec: Math.min(HOST.lengthSec, plan.toSec + MOTION_LEAD_SEC),
+      };
+      return { rows: [{ frames }], warnings: plan.warnings, moving };
     },
   };
 }
@@ -324,6 +350,7 @@ function captionsEntry(style: CaptionStyleName): GalleryEntry {
     name: style,
     section: 'Caption styles',
     commands: [`clip timeline captions --style ${style}`],
+    isAnimated: true,
     shoot: async (scene) => {
       const doc = hostTimeline();
       const plan = await planCaptions(
@@ -362,6 +389,8 @@ function captionsEntry(style: CaptionStyleName): GalleryEntry {
       return {
         rows: [{ frames }],
         warnings: plan.warnings,
+        // The first two lines: enough to see how the style breaks and times its words.
+        moving: { doc: captioned, fromSec: 0, toSec: (HOST.lines[2]?.fromSec ?? 0) - 0.2 },
       };
     },
   };
@@ -640,6 +669,7 @@ function recipeEntry(request: RecipeRequest): GalleryEntry {
         ...text('--cta', request.cta),
       ].join(' '),
     ],
+    isAnimated: true,
     shoot: async (scene) => {
       const plan = await planRecipe(
         hostTimeline(),
@@ -666,7 +696,7 @@ function recipeEntry(request: RecipeRequest): GalleryEntry {
         frames.push({ doc, atSec, label });
       }
       frames.sort((a, b) => a.atSec - b.atSec);
-      return { rows: [{ frames }], warnings: plan.warnings };
+      return { rows: [{ frames }], warnings: plan.warnings, moving: { doc, fromSec: 0 } };
     },
   };
 }
@@ -722,6 +752,26 @@ async function frameFile(
   const output = join(scene.dir, file);
   await runPlan(buildFrameAtPlan(doc, { media: scene.media, dir: scene.dir, output }, atSec));
   return output;
+}
+
+/** Export `doc` to an mp4, then cut the moving stretch from it into a silent looping WebP. */
+async function animate(
+  scene: Scene,
+  { doc, fromSec, toSec }: Moving,
+  name: string,
+  output: string,
+): Promise<void> {
+  const cut = join(scene.dir, `${name}-motion.mp4`);
+  const plan = compileTimeline(doc, { media: scene.media, dir: scene.dir, output: cut });
+  await runPlan(plan);
+  const endSec = toSec ?? plan.durationSec;
+  await runFfmpeg([
+    ...['-hide_banner', '-loglevel', 'error', '-y'],
+    ...['-ss', String(fromSec), '-t', String(endSec - fromSec), '-i', cut],
+    ...['-an', '-vf', `fps=${MOTION_FPS},scale=${MOTION_W}:-2:flags=lanczos`],
+    ...['-c:v', 'libwebp_anim', '-quality', '60', '-compression_level', '6', '-loop', '0'],
+    output,
+  ]);
 }
 
 const BG = '0x15171c';
@@ -815,7 +865,9 @@ export function galleryMarkdown(entries: readonly GalleryEntry[] = GALLERY): str
     '',
     `The examples use a ${W}×${H} timeline that fills the frame (\`--fit cover\`), with the host's ${HOST.lengthSec}-second recording on it; the split edits use two trimmed clips. Under each still are the CLI commands for that edit. They show how to run it on your own transcribed recording: the times fit the sample's lines, so take yours from \`clip timeline transcribe\`. Captions, recipes and speech-timed split edits need a stored transcript.`,
     '',
-    'Run `pnpm gallery` to rebuild the page and all stills locally or `pnpm gallery <name>` to rebuild the page and one still. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks it.',
+    `Zoom presets, caption styles and recipes also have a clip of the edit playing under the still: cut from an mp4 export of it, at ${MOTION_FPS} fps and without sound. The split edits have none, since they change only what you hear.`,
+    '',
+    'Run `pnpm gallery` to rebuild the page, all stills and clips locally or `pnpm gallery <name>` to rebuild the page and one entry. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter and the `libwebp_anim` encoder. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks them.',
   ];
   for (const section of SECTIONS) {
     const inSection = entries.filter((e) => e.section === section);
@@ -831,6 +883,7 @@ export function galleryMarkdown(entries: readonly GalleryEntry[] = GALLERY): str
         ...(entry.note ? [entry.note, ''] : []),
         `![${entry.name}](gallery/${entry.name}.jpg)`,
         '',
+        ...(entry.isAnimated ? [`![${entry.name} playing](gallery/${entry.name}.webp)`, ''] : []),
         '```bash',
         ...entry.commands,
         '```',
@@ -846,13 +899,18 @@ export async function planGallery(
 ): Promise<GalleryPlan[]> {
   const plans: GalleryPlan[] = [];
   for (const entry of entries) {
-    const { rows, warnings } = await entry.shoot(scene);
+    const { rows, warnings, moving } = await entry.shoot(scene);
     if (warnings.length > 0) {
       throw new Error(
         `${entry.name} warned, so its still would not show the look:\n${warnings.join('\n')}`,
       );
     }
-    plans.push({ name: entry.name, rows });
+    if (Boolean(moving) !== Boolean(entry.isAnimated)) {
+      throw new Error(
+        `${entry.name} ${moving ? 'has' : 'lacks'} a moving clip it isn't marked for.`,
+      );
+    }
+    plans.push({ name: entry.name, rows, moving });
   }
   return plans;
 }
@@ -878,6 +936,12 @@ async function main(names: string[]): Promise<void> {
       "This FFmpeg can't draw text (no drawtext filter). Set MAKEMYCLIP_FFMPEG_PATH to one that can.",
     );
   }
+  const encoders = (await runFfmpeg(['-hide_banner', '-encoders'])).stdout;
+  if (!/^\s*V\S*\s+libwebp_anim\s/m.test(encoders)) {
+    throw new Error(
+      "This FFmpeg can't write animated WebP (no libwebp_anim encoder). Set MAKEMYCLIP_FFMPEG_PATH to one that can.",
+    );
+  }
   const font = galleryLabelFont();
   const chosen = names.length > 0 ? GALLERY.filter((e) => names.includes(e.name)) : GALLERY;
   const dir = await mkdtemp(join(tmpdir(), 'mmc-gallery-'));
@@ -887,9 +951,13 @@ async function main(names: string[]): Promise<void> {
     // A warning should leave the existing gallery intact, even on a later entry.
     const plans = await planGallery(chosen, scene);
     await mkdir(GALLERY_DIR, { recursive: true });
-    for (const { name, rows } of plans) {
+    for (const { name, rows, moving } of plans) {
       await tile(scene, rows, name, font, join(GALLERY_DIR, `${name}.jpg`));
       process.stdout.write(`docs/gallery/${name}.jpg\n`);
+      if (moving) {
+        await animate(scene, moving, name, join(GALLERY_DIR, `${name}.webp`));
+        process.stdout.write(`docs/gallery/${name}.webp\n`);
+      }
     }
     await writeFile(GALLERY_PAGE, galleryMarkdown());
     process.stdout.write('docs/gallery.md\n');
