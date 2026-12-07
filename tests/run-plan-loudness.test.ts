@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FfmpegPlan } from '../src/timeline/compile.js';
+import type { FfmpegPlan, FfmpegStep } from '../src/timeline/compile.js';
 
 // A stand-in FFmpeg: records each argv, writes "rendered" to a step's output,
 // answers a loudnorm measure with `measure.json` on stderr, and writes
@@ -173,26 +173,40 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
   });
 
-  it('keeps the container suffix for a silent mix exported to .mp4', async () => {
-    const result = await run('-inf', () => mixPlan('.mp4'));
-    const [, , sound] = await calls();
-    expect(sound?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
-    expect(await readFile(result.output, 'utf8')).toBe('rendered');
+  it('keeps the container suffix for a mix exported to .mp4', async () => {
+    const result = await run('-26.44', () => mixPlan('.mp4'));
+    const [, , apply] = await calls();
+    expect(apply?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
+    expect(await readFile(result.output, 'utf8')).toBe('normalized');
   });
 
-  it('writes through a link at the export path, normalized or skipped', async () => {
-    for (const [inputI, written] of [
-      ['-26.44', 'normalized'],
-      ['-inf', 'rendered'],
-    ]) {
-      const target = join(dir, `target${inputI}.mp4`);
-      await writeFile(target, 'an earlier export');
+  it('writes a silent mix through a link at the export path, as an export without loudness', async () => {
+    // One link to an earlier export, one to a file not written yet.
+    for (const [name, earlier] of [
+      ['earlier.mp4', 'an earlier export'],
+      ['new.mp4', null],
+    ] as const) {
+      const target = join(dir, name);
+      if (earlier) await writeFile(target, earlier);
       await rm(join(dir, 'out.mp4'), { force: true });
       await symlink(target, join(dir, 'out.mp4'));
-      await run(inputI, mixPlan);
-      expect((await lstat(join(dir, 'out.mp4'))).isSymbolicLink(), inputI).toBe(true);
-      expect(await readFile(target, 'utf8'), inputI).toBe(written);
+      await run('-inf', mixPlan);
+      expect((await lstat(join(dir, 'out.mp4'))).isSymbolicLink(), name).toBe(true);
+      expect(await readFile(target, 'utf8'), name).toBe('rendered');
     }
+  });
+
+  it('refuses a mix plan that would write its export over one of its inputs', async () => {
+    const plan = mixPlan();
+    const source = join(dir, 'out.mp4');
+    await writeFile(source, 'the source');
+    plan.steps[0] = {
+      ...(plan.steps[0] as FfmpegStep),
+      args: ['-y', '-i', source, join(dir, 'mix.mov')],
+    };
+    await expect(run('-26.44', () => plan)).rejects.toThrow(/is an input of step segment:a/);
+    expect(await readFile(source, 'utf8')).toBe('the source');
+    expect(existsSync(join(dir, 'calls.jsonl'))).toBe(false);
   });
 
   it('leaves the export path as it was when normalizing a mix fails', async () => {
