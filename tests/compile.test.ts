@@ -101,7 +101,9 @@ describe('compileTimeline — single clip', () => {
     const plan = compileTimeline(comp, ctx());
     const args = plan.steps[0]?.args ?? [];
     const fc = args[args.indexOf('-filter_complex') + 1] ?? '';
-    expect(fc).toContain('[0:a]aformat=sample_rates=48000:channel_layouts=stereo');
+    expect(fc).toContain(
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo',
+    );
     const mapIdxs = args.map((a, i) => (a === '-map' ? i : -1)).filter((i) => i >= 0);
     expect(args[(mapIdxs[1] ?? -2) + 1]).toBe('[a]');
   });
@@ -1444,7 +1446,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     expect(fc).toBe(
       '[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,' +
         'pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p[v];' +
-        '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
+        '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a]',
     );
   });
 
@@ -1651,7 +1653,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
         "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5'," +
         'fps=30,tpad=stop_mode=clone:stop=1[sharp];' +
         "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5':shortest=1,setsar=1,fps=30,format=yuv420p[v];" +
-        '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
+        '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a]',
     );
     expect(fc).not.toMatch(/(^|[,;\]])pad=/);
   });
@@ -1876,13 +1878,13 @@ describe('compileTimeline — join fades at hard cuts', () => {
   it('fades the audio 8 ms into and out of each hard cut, not at the outer edges', () => {
     const plan = compileTimeline(oneTrack(media('a', 0), media('b', 2), media('c', 4)), ctx());
     expect(audio(graph(plan, 'segment:a'))).toBe(
-      '[0:a]aformat=sample_rates=48000:channel_layouts=stereo,afade=t=out:st=1.992:d=0.008[a]',
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,afade=t=out:st=1.992:d=0.008[a]',
     );
     expect(audio(graph(plan, 'segment:b'))).toBe(
-      '[0:a]aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008,afade=t=out:st=1.992:d=0.008[a]',
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008,afade=t=out:st=1.992:d=0.008[a]',
     );
     expect(audio(graph(plan, 'segment:c'))).toBe(
-      '[0:a]aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008[a]',
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008[a]',
     );
   });
 

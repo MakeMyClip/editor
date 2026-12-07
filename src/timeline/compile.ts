@@ -164,6 +164,12 @@ const EXPORT_ENCODE = [...EXPORT_VIDEO_ENCODE, ...EXPORT_AUDIO_ENCODE] as const;
  *  left lossless for the loudness pass to encode once. */
 const MIX_ENCODE = [...EXPORT_VIDEO_ENCODE, '-c:a', 'pcm_f32le', '-ar', '48000'] as const;
 const SAMPLE_RATE = 48000;
+/** A source's sound as one run of samples from zero: a late start or a gap in
+ *  it becomes silence, as the fold also does. A segment's PCM can't hold a
+ *  gap, so it is filled before the segment is written, not dropped there.
+ *  aresample closes a gap under 0.1 s by default, which would play the sound
+ *  after it early, so it fills anything over a millisecond. */
+const GAPLESS_SOUND = 'aresample=async=1:min_hard_comp=0.001:first_pts=0';
 
 /** How a clip's picture sits on the canvas, with every default filled in. */
 export interface Framing {
@@ -759,6 +765,7 @@ function buildSegmentStep(
   // Join fades only where there is sound to click: generated silence needs none.
   const hasSound = clip.kind === 'media' && ctx.media.get(clip.mediaId)?.hasAudio === true;
   const audioChain = [
+    ...(hasSound ? [GAPLESS_SOUND] : []),
     'aformat=sample_rates=48000:channel_layouts=stereo',
     ...afx,
     ...(hasSound ? joinFades(clip, outDur, joins) : []),
@@ -912,6 +919,7 @@ function buildSplitSegmentStep(
     audioSource = '1:a';
   }
   const audioChain = [
+    ...(info.hasAudio ? [GAPLESS_SOUND] : []),
     'aformat=sample_rates=48000:channel_layouts=stereo',
     ...afx,
     ...(info.hasAudio ? joinFades(clip, soundSec, joins) : []),
