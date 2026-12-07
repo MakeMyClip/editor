@@ -4,7 +4,9 @@ Examples of editing presets, caption styles, split edits, and starter recipes on
 
 The examples use a 1080×1920 timeline that fills the frame (`--fit cover`), with the host's 12-second recording on it; the split edits use two trimmed clips. Under each still are the CLI commands for that edit. They show how to run it on your own transcribed recording: the times fit the sample's lines, so take yours from `clip timeline transcribe`. Captions, recipes and speech-timed split edits need a stored transcript.
 
-Run `pnpm gallery` to rebuild the page and all stills locally or `pnpm gallery <name>` to rebuild the page and one still. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks it.
+Zoom presets, caption styles and recipes also have a clip of the edit playing under the still: cut from an mp4 export of it, at 15 fps and without sound. The split edits have none, since they change only what you hear.
+
+Run `pnpm gallery` to rebuild the page, all stills and clips locally or `pnpm gallery <name>` to rebuild the page and one entry. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Animated entries also need the `libwebp_anim` encoder. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks them.
 
 ## Zoom presets
 
@@ -13,6 +15,8 @@ Run `pnpm gallery` to rebuild the page and all stills locally or `pnpm gallery <
 Cut to a tighter frame of the same shot for a stretch, then cut back to the wide frame.
 
 ![punch-in](gallery/punch-in.jpg)
+
+![punch-in playing](gallery/punch-in.webp)
 
 ```bash
 clip timeline preset punch-in 6.8 9.4
@@ -24,6 +28,8 @@ A slow, smooth zoom in over a stretch, then a cut back to the wide frame.
 
 ![push-in](gallery/push-in.jpg)
 
+![push-in playing](gallery/push-in.webp)
+
 ```bash
 clip timeline preset push-in 0.3 2.85
 ```
@@ -33,6 +39,8 @@ clip timeline preset push-in 0.3 2.85
 Cut in tight, then zoom out smoothly to the wide frame.
 
 ![pull-back](gallery/pull-back.jpg)
+
+![pull-back playing](gallery/pull-back.webp)
 
 ```bash
 clip timeline preset pull-back 3.1 6.2
@@ -118,6 +126,8 @@ Captions in heavy yellow letters with a black outline and shadow, up to 3 words 
 
 ![bold-yellow](gallery/bold-yellow.jpg)
 
+![bold-yellow playing](gallery/bold-yellow.webp)
+
 ```bash
 clip timeline captions --style bold-yellow
 ```
@@ -127,6 +137,8 @@ clip timeline captions --style bold-yellow
 Captions in white on a dark box, up to 5 words at a time, sentence case.
 
 ![clean-box](gallery/clean-box.jpg)
+
+![clean-box playing](gallery/clean-box.webp)
 
 ```bash
 clip timeline captions --style clean-box
@@ -138,6 +150,8 @@ Captions in white capitals with a black outline, up to 3 words at a time, the wo
 
 ![word-highlight](gallery/word-highlight.jpg)
 
+![word-highlight playing](gallery/word-highlight.webp)
+
 ```bash
 clip timeline captions --style word-highlight
 ```
@@ -147,6 +161,8 @@ clip timeline captions --style word-highlight
 Captions in white sentence case with a black outline, up to 3 words at a time, the word being spoken in yellow.
 
 ![sentence-highlight](gallery/sentence-highlight.jpg)
+
+![sentence-highlight playing](gallery/sentence-highlight.webp)
 
 ```bash
 clip timeline captions --style sentence-highlight
@@ -158,6 +174,8 @@ Captions in white capitals, up to 3 words at a time, the word being spoken on a 
 
 ![word-box](gallery/word-box.jpg)
 
+![word-box playing](gallery/word-box.webp)
+
 ```bash
 clip timeline captions --style word-box
 ```
@@ -167,6 +185,8 @@ clip timeline captions --style word-box
 One big word at a time in white capitals with a black outline, popping in as it is spoken.
 
 ![one-word](gallery/one-word.jpg)
+
+![one-word playing](gallery/one-word.webp)
 
 ```bash
 clip timeline captions --style one-word
@@ -180,6 +200,8 @@ A slow push-in on the hook, a punch-in on the key line, bold yellow captions, a 
 
 ![talking-head](gallery/talking-head.jpg)
 
+![talking-head playing](gallery/talking-head.webp)
+
 ```bash
 clip timeline recipe talking-head --hook 0.3-2.85 --key 6.8-9.4 --tag 3.1-6.2 --end-card 3 --name 'Alex Rivera' --role 'Founder, Northwind' --handle @alexrivera --cta 'Follow for part 2'
 ```
@@ -190,6 +212,8 @@ A pull-back that opens on a detail and widens at the reveal, captions on a dark 
 
 ![explainer](gallery/explainer.jpg)
 
+![explainer playing](gallery/explainer.webp)
+
 ```bash
 clip timeline recipe explainer --reveal 3.1-6.2 --tag 0.3-2.6 --end-card 3 --name 'Alex Rivera' --role 'Founder, Northwind' --handle @alexrivera --cta 'Follow for part 2'
 ```
@@ -199,6 +223,8 @@ clip timeline recipe explainer --reveal 3.1-6.2 --tag 0.3-2.6 --end-card 3 --nam
 A punch-in on the hook and on the key line, one big word at a time, and an end card. No name tag, since one-word captions sit where it goes.
 
 ![word-pop](gallery/word-pop.jpg)
+
+![word-pop playing](gallery/word-pop.webp)
 
 ```bash
 clip timeline recipe word-pop --hook 0.3-2.85 --key 6.8-9.4 --end-card 3 --name 'Alex Rivera' --handle @alexrivera --cta 'Follow for part 2'
