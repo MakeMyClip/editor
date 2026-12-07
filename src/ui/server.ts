@@ -21,7 +21,6 @@ import {
   buildFrameAtPlan,
   CompileError,
   checkExportable,
-  compileTimeline,
   picturesPastHighlightBudget,
 } from '../timeline/compile.js';
 import { canRedo, canUndo } from '../timeline/doc-op-log.js';
@@ -46,7 +45,7 @@ import {
 import { buildMediaMap } from '../timeline/media-registry.js';
 import { CompositionOpError } from '../timeline/ops.js';
 import { ReframeError } from '../timeline/reframe.js';
-import { exportTimelines, runPlan } from '../timeline/run-plan.js';
+import { compileExport, exportTimelines, runPlan } from '../timeline/run-plan.js';
 import { MAIN_TIMELINE, type MediaId, TimelineIdSchema } from '../timeline/schema.js';
 import { ShortError } from '../timeline/shorts.js';
 import { SilenceAnalysisError } from '../timeline/silence.js';
@@ -497,7 +496,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     try {
       const media = await confinedMediaMap(comp);
       const target = output ? resolveInWorkspace(output) : newOutputPath('timeline-export', 'mp4');
-      const plan = compileTimeline(comp, { media, dir: getWorkspace(), output: target });
+      const plan = compileExport(comp, media, target);
       const result = await runPlan(plan);
       const loudness = result.loudness ? { loudness: result.loudness } : {};
       const entry = await appendOp({

@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseFfmpegMajor } from '../src/ffmpeg/run.js';
-import { INLINE_GRAPH_MAX, spillLongGraph, writeSideFile } from '../src/timeline/run-plan.js';
+import { emptyComposition } from '../src/timeline/composition.js';
+import { applyOps, mediaClip, videoTrack } from '../src/timeline/ops.js';
+import {
+  compileExport,
+  INLINE_GRAPH_MAX,
+  spillLongGraph,
+  writeSideFile,
+} from '../src/timeline/run-plan.js';
+import type { MediaId } from '../src/timeline/schema.js';
 
 describe('parseFfmpegMajor', () => {
   it('reads release, tagged and unnamed builds', () => {
@@ -110,5 +118,31 @@ describe.skipIf(process.platform === 'win32')('filterGraphFileOption', () => {
     expect(await option('ffmpeg version N-1-gabc', '-filter_complex <graph>')).toBe(
       '-/filter_complex',
     );
+  });
+});
+
+describe('compileExport', () => {
+  it('names every intermediate for its own run, so overlapping exports never share one', () => {
+    const M = 'm_aaaaaaaaaaaa' as MediaId;
+    const clip = (id: string, startSec: number) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M, sourceOutSec: 2, startSec }),
+    });
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      clip('a', 0),
+      clip('b', 2),
+      { op: 'setLoudness', targetLufs: -14 },
+    ]);
+    const media = new Map([[M, { path: '/media/a.mp4', hasAudio: true }]]);
+    const written = (plan: ReturnType<typeof compileExport>): string[] =>
+      plan.steps.map((step) => step.output);
+    const first = compileExport(comp, media, '/out/a.mp4');
+    const second = compileExport(comp, media, '/out/a.mp4');
+    for (const path of [...written(first), ...written(second)]) {
+      expect(path).toMatch(/\/tl-(seg|fold)-export-[0-9a-f]{8}-/);
+    }
+    expect(written(first).filter((path) => written(second).includes(path))).toEqual([]);
   });
 });

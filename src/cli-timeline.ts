@@ -13,7 +13,6 @@ import {
   buildFrameAtPlan,
   checkExportable,
   clipFraming,
-  compileTimeline,
   picturesPastHighlightBudget,
 } from './timeline/compile.js';
 import {
@@ -78,7 +77,7 @@ import {
   planReframe,
 } from './timeline/reframe.js';
 import { reviewCuts } from './timeline/review.js';
-import { exportTimelines, runPlan } from './timeline/run-plan.js';
+import { compileExport, exportTimelines, runPlan } from './timeline/run-plan.js';
 import { MAIN_TIMELINE, TimelineIdSchema } from './timeline/schema.js';
 import { checkShortTimelines, planShort, type ShortRange } from './timeline/shorts.js';
 import { analyzeSilence, DEFAULT_SENSITIVITY, SensitivitySchema } from './timeline/silence.js';
@@ -1351,7 +1350,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       const comp = await readComposition(timeline);
       const media = await buildMediaMap();
       const finalOutput = output ? resolveInput(output) : newOutputPath('timeline-export', 'mp4');
-      const plan = compileTimeline(comp, { media, dir: getWorkspace(), output: finalOutput });
+      const plan = compileExport(comp, media, finalOutput);
       const result = await runPlan(plan);
       const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       out({

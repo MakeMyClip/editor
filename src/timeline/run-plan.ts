@@ -215,6 +215,21 @@ async function normalizeLoudness(
   }
 }
 
+/**
+ * The plan for one export of `comp` to `output`, with intermediates in the
+ * workspace named for this run alone, so an overlapping export or preview
+ * never writes, reads or deletes them (each goes as soon as its last reader
+ * has run).
+ */
+export function compileExport(
+  comp: Composition,
+  media: Map<MediaId, MediaInfo>,
+  output: string,
+): FfmpegPlan {
+  const tag = `export-${randomBytes(4).toString('hex')}`;
+  return compileTimeline(comp, { media, dir: getWorkspace(), output, tag });
+}
+
 /** A timeline `exportTimelines` rendered, or why it couldn't. */
 export type TimelineExport =
   | {

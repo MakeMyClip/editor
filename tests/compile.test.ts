@@ -1833,7 +1833,7 @@ describe('compileTimeline — chroma through dissolves', () => {
     transition: { afterClipId, kind: 'fade' as const, durationSec: 0.5 },
   });
 
-  it('keeps joins at 4:4:4 from the first dissolve on, so the export converts back once', () => {
+  it('keeps joins at 4:4:4 from the first dissolve to the last, so the chroma is converted back once', () => {
     const comp = oneTrack(
       at('a', M1, 0),
       at('b', M2, 2),
@@ -1854,6 +1854,34 @@ describe('compileTimeline — chroma through dissolves', () => {
       'yuv444p',
       'yuv420p',
     ]);
+  });
+
+  it('writes the last dissolve at 4:2:0, so the clips after it are never converted', () => {
+    const comp = oneTrack(
+      at('a', M1, 0),
+      at('b', M2, 2),
+      at('c', M1, 4),
+      at('d', M2, 6),
+      at('e', M1, 8),
+      fade('a'),
+      fade('b'),
+    );
+    const plan = compileTimeline(comp, ctx());
+    const pixelFormat = ({ args }: (typeof plan.steps)[number]) =>
+      args[args.indexOf('-pix_fmt') + 1];
+    // Joins: a dissolve, the last dissolve, two cuts (the last one the export).
+    expect(plan.steps.map(pixelFormat)).toEqual([
+      ...Array(5).fill('yuv420p'),
+      'yuv444p',
+      'yuv420p',
+      'yuv420p',
+      'yuv420p',
+    ]);
+    const lone = compileTimeline(
+      oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4), fade('a')),
+      ctx(),
+    );
+    expect(lone.steps.map(pixelFormat)).toEqual(Array(5).fill('yuv420p'));
   });
 
   it('keeps joins at 4:2:0 on a timeline with no dissolve', () => {
