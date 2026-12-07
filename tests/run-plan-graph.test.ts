@@ -1,4 +1,14 @@
-import { chmod, lstat, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  link,
+  lstat,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -170,4 +180,34 @@ describe('compileExport', () => {
     );
     expect(compileExport(comp, media, '/media/b.mp4').output).toBe('/media/b.mp4');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses aliases of a source an export reads',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'mmc-export-source-'));
+      try {
+        const source = join(dir, 'source.mp4');
+        const alias = join(dir, 'source-link.mp4');
+        const output = join(dir, 'output.mp4');
+        await writeFile(source, 'source');
+        await symlink(source, alias);
+        await link(source, output);
+        const M = 'm_aaaaaaaaaaaa' as MediaId;
+        const comp = applyOps(emptyComposition(), [
+          { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+          {
+            op: 'addClip',
+            trackId: 'v0',
+            clip: mediaClip({ id: 'a', mediaId: M, sourceOutSec: 2, startSec: 0 }),
+          },
+          { op: 'setLoudness', targetLufs: -14 },
+        ]);
+        const media = new Map([[M, { path: alias, hasAudio: true }]]);
+        expect(() => compileExport(comp, media, source)).toThrow(/is a source of clip a/);
+        expect(() => compileExport(comp, media, output)).toThrow(/is a source of clip a/);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

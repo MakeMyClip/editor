@@ -119,7 +119,7 @@ export interface FfmpegStep {
   /** Text files (drawtext) this step needs on disk first. */
   textFiles: StepSideFile[];
   /** Intermediates no later step reads: `runPlan` deletes them once this step
-   *  has run. A step without it leaves every intermediate to the end of the plan. */
+   *  has run. The loudness input stays until the loudness pass finishes. */
   releases?: string[];
 }
 
@@ -1811,9 +1811,16 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
   });
 
   // Single clip: the segment IS the result.
-  if (segments.length === 1) {
-    if (!steps[0]) throw new CompileError('Nothing to export.');
-    return finish(comp, ctx, steps, segments[0]?.durationSec ?? 0);
+  const [first] = segments;
+  if (segments.length === 1 && first) {
+    // Rendering to a mix bypasses FFmpeg's check for an output that is also its input.
+    const source = first.clip.kind === 'media' ? ctx.media.get(first.clip.mediaId) : undefined;
+    if (comp.loudness && source && resolve(source.path) === resolve(ctx.output)) {
+      throw new CompileError(
+        `The output ${ctx.output} is a source of clip ${first.clip.id}; export to another path so it isn't overwritten.`,
+      );
+    }
+    return finish(comp, ctx, steps, first.durationSec);
   }
 
   // 2. Fold left-to-right: xfade where a transition follows the clip, else cut.

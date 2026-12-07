@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,8 +76,8 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
   }
 
   /** An export whose last step writes the mix the loudness pass reads. */
-  function mixPlan(): FfmpegPlan {
-    const output = join(dir, 'out.mp4');
+  function mixPlan(name = 'out.mp4'): FfmpegPlan {
+    const output = join(dir, name);
     const mix = join(dir, 'mix.mov');
     return {
       steps: [
@@ -114,6 +114,7 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     const [, measure, apply] = await calls();
     expect(measure?.slice(2, 4)).toEqual(['-i', join(dir, 'out.mp4')]);
     expect(apply?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
+    expect(apply).not.toContain('-b:a');
     // The temp file was renamed over the export, nothing else left behind.
     expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
   });
@@ -142,6 +143,7 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     const [, measure, apply] = await calls();
     expect(measure?.slice(2, 4)).toEqual(['-i', join(dir, 'mix.mov')]);
     expect(apply?.slice(3, 5)).toEqual(['-i', join(dir, 'mix.mov')]);
+    expect(apply?.slice(-7, -1)).toEqual(['-c:a', 'aac', '-b:a', '192k', '-ar', '48000']);
     // Written beside the export, then moved over it.
     expect(apply?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
@@ -159,6 +161,13 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('rendered');
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
     expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
+  });
+
+  it('keeps the container suffix for a silent mix exported to .mp4', async () => {
+    const result = await run('-inf', () => mixPlan('.mp4'));
+    const [, , sound] = await calls();
+    expect(sound?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
+    expect(await readFile(result.output, 'utf8')).toBe('rendered');
   });
 
   it('leaves the export path as it was when normalizing a mix fails', async () => {
@@ -184,6 +193,32 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
       expect(existsSync(join(dir, 'calls.jsonl'))).toBe(false);
     },
   );
+
+  it('rejects a directory at the export path before rendering a mix', async () => {
+    const output = join(dir, 'out.mp4');
+    await mkdir(output);
+    await expect(run('-26.44', mixPlan)).rejects.toThrow(/not a regular file/);
+    expect(existsSync(join(dir, 'calls.jsonl'))).toBe(false);
+  });
+
+  it('releases only tracked intermediates and keeps the mix for loudness', async () => {
+    const compiled = mixPlan();
+    const source = join(dir, 'source.mp4');
+    await writeFile(source, 'source');
+    await writeFile(compiled.output, 'earlier export');
+    await run('-26.44', () => ({
+      ...compiled,
+      steps: compiled.steps.map((step) => ({
+        ...step,
+        args: ['-y', '-i', source, step.output],
+        releases: [source, compiled.output, step.output],
+      })),
+    }));
+    expect(await readFile(source, 'utf8')).toBe('source');
+    const files = (await readFile(join(dir, 'files.jsonl'), 'utf8')).trim().split('\n');
+    expect(files.map((line) => JSON.parse(line))).toEqual([[], ['mix.mov'], ['mix.mov']]);
+    expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
+  });
 
   // A fold's plan: three segments, a join of the first two, then the export.
   async function runFolds(releases: boolean): Promise<string[][]> {

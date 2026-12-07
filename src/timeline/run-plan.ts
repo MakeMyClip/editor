@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { constants } from 'node:fs';
-import { access, mkdir, open, rename, unlink } from 'node:fs/promises';
-import { dirname, extname, join, resolve } from 'node:path';
+import { constants, statSync } from 'node:fs';
+import { access, mkdir, open, rename, stat, unlink } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   buildExportSoundArgs,
   buildLoudnormApplyArgs,
@@ -102,17 +102,18 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   if (plan.steps.some((step) => step.textFiles.length > 0)) await requireDrawtext();
   // The pass moves a mix's export over its path, which a read-only file there
   // wouldn't stop; FFmpeg opening the path itself would have refused.
-  if (plan.loudness?.input) await assertWritable(plan.output);
-  const cleanup: string[] = [];
+  const mix = plan.loudness?.input;
+  if (mix) await assertWritable(plan.output);
+  const cleanup = new Set<string>();
   try {
     for (const step of plan.steps) {
       for (const textFile of step.textFiles) {
         await writeSideFile(textFile.path, textFile.content);
-        cleanup.push(textFile.path);
+        cleanup.add(textFile.path);
       }
       // Register the intermediate BEFORE running so a step that fails after the
       // muxer opens its output (ffmpeg runs with -y) doesn't leak a partial file.
-      if (step.output !== plan.output) cleanup.push(step.output);
+      if (step.output !== plan.output) cleanup.add(step.output);
       let { args } = step;
       if (step.args.some((a) => a.length > INLINE_GRAPH_MAX)) {
         // Beside the step's output: a folder the plan already writes to.
@@ -123,20 +124,23 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
         const spilled = spillLongGraph(step.args, graphPath, await filterGraphFileOption());
         if (spilled.graph !== null) {
           await writeSideFile(graphPath, spilled.graph);
-          cleanup.push(graphPath);
+          cleanup.add(graphPath);
           args = spilled.args;
         }
       }
       await runFfmpeg(args);
-      for (const path of step.releases ?? []) await unlink(path).catch(() => undefined);
+      for (const path of step.releases ?? []) {
+        if (path === mix || path === plan.output || !cleanup.has(path)) continue;
+        try {
+          await unlink(path);
+          cleanup.delete(path);
+        } catch {
+          // Retry in the final cleanup if the file couldn't be removed here.
+        }
+      }
     }
     const loudness = plan.loudness
-      ? await normalizeLoudness(
-          plan.loudness.input ?? plan.output,
-          plan.output,
-          plan.loudness.targetLufs,
-          cleanup,
-        )
+      ? await normalizeLoudness(mix ?? plan.output, plan.output, plan.loudness.targetLufs, cleanup)
       : undefined;
     return {
       output: plan.output,
@@ -153,6 +157,9 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
 
 async function assertWritable(path: string): Promise<void> {
   try {
+    if (!(await stat(path)).isFile()) {
+      throw new CompileError(`The export path ${path} is not a regular file; choose another path.`);
+    }
     await access(path, constants.W_OK);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -172,19 +179,18 @@ async function normalizeLoudness(
   input: string,
   output: string,
   targetLufs: number,
-  cleanup: string[],
+  cleanup: Set<string>,
 ): Promise<LoudnessResult> {
   const inPlace = input === output;
-  const temp = join(
-    dirname(output),
-    `.loudnorm-${randomBytes(4).toString('hex')}${extname(output)}`,
-  );
+  // FFmpeg also treats a leading dot as a container suffix, as in `.mp4`.
+  const suffix = basename(output).match(/\.[^.]*$/)?.[0] ?? '';
+  const temp = join(dirname(output), `.loudnorm-${randomBytes(4).toString('hex')}${suffix}`);
   try {
     const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }));
     const measured = parseLoudnormJson(measure.stderr);
     if (!measured || measured.inputI < NEAR_SILENT_LUFS) {
       if (!inPlace) {
-        cleanup.push(temp);
+        cleanup.add(temp);
         await runFfmpeg(buildExportSoundArgs({ input, output: temp }));
         await rename(temp, output);
       }
@@ -196,9 +202,15 @@ async function normalizeLoudness(
         mode: 'skipped',
       };
     }
-    cleanup.push(temp);
+    cleanup.add(temp);
     const applied = await runFfmpeg(
-      buildLoudnormApplyArgs({ input, output: temp, targetLufs, measured }),
+      buildLoudnormApplyArgs({
+        input,
+        output: temp,
+        targetLufs,
+        measured,
+        useExportBitrate: !inPlace,
+      }),
     );
     await rename(temp, output);
     const after = parseLoudnormJson(applied.stderr);
@@ -237,9 +249,20 @@ export function compileExport(
  */
 function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
   const output = resolve(ctx.output);
+  const statOptions = { bigint: true, throwIfNoEntry: false } as const;
+  const target = statSync(ctx.output, statOptions);
+  const seen = new Set<MediaId>();
   for (const clip of comp.tracks.flatMap((track) => track.clips)) {
-    const info = clip.kind === 'media' ? ctx.media.get(clip.mediaId) : undefined;
-    if (info && resolve(info.path) === output) {
+    if (clip.kind !== 'media' || seen.has(clip.mediaId)) continue;
+    seen.add(clip.mediaId);
+    const info = ctx.media.get(clip.mediaId);
+    if (!info) continue;
+    const source = target && statSync(info.path, statOptions);
+    // A different spelling, symlink, or hard link can refer to the same file.
+    if (
+      resolve(info.path) === output ||
+      (source && source.dev === target.dev && source.ino === target.ino)
+    ) {
       throw new CompileError(
         `The output ${ctx.output} is a source of clip ${clip.id}; export to another path so it isn't overwritten.`,
       );
