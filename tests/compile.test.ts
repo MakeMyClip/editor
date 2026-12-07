@@ -1821,6 +1821,49 @@ describe('compileTimeline — one lossy encode', () => {
   });
 });
 
+describe('compileTimeline — chroma through dissolves', () => {
+  const at = (id: string, mediaId: MediaId, startSec: number) => ({
+    op: 'addClip' as const,
+    trackId: 'v0',
+    clip: mediaClip({ id, mediaId, sourceInSec: 0, sourceOutSec: 2, startSec }),
+  });
+  const fade = (afterClipId: string) => ({
+    op: 'addTransition' as const,
+    trackId: 'v0',
+    transition: { afterClipId, kind: 'fade' as const, durationSec: 0.5 },
+  });
+
+  it('keeps joins at 4:4:4 from the first dissolve on, so the export converts back once', () => {
+    const comp = oneTrack(
+      at('a', M1, 0),
+      at('b', M2, 2),
+      at('c', M1, 4),
+      at('d', M2, 6),
+      at('e', M1, 8),
+      fade('a'),
+      fade('d'),
+    );
+    const plan = compileTimeline(comp, ctx());
+    const pixelFormat = ({ args }: (typeof plan.steps)[number]) =>
+      args[args.indexOf('-pix_fmt') + 1];
+    // Five segments, then the joins: a dissolve, two cuts, the export.
+    expect(plan.steps.map(pixelFormat)).toEqual([
+      ...Array(5).fill('yuv420p'),
+      'yuv444p',
+      'yuv444p',
+      'yuv444p',
+      'yuv420p',
+    ]);
+  });
+
+  it('keeps joins at 4:2:0 on a timeline with no dissolve', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4)), ctx());
+    expect(plan.steps.every(({ args }) => args[args.indexOf('-pix_fmt') + 1] === 'yuv420p')).toBe(
+      true,
+    );
+  });
+});
+
 describe('compileTimeline — loudness', () => {
   const clip = {
     op: 'addClip' as const,

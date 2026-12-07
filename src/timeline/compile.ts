@@ -148,6 +148,14 @@ const INTERMEDIATE_ENCODE = [
   ...['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv420p'],
   ...['-c:a', 'pcm_f32le', '-ar', '48000'],
 ] as const;
+/** A join from a dissolve on: xfade works in 4:4:4, so FFmpeg converts both
+ *  sides to it, and writing that back as 4:2:0 would resample the chroma of
+ *  everything joined so far at every dissolve. Kept at 4:4:4, it is converted
+ *  back once, by the export. */
+const FULL_CHROMA_INTERMEDIATE_ENCODE = [
+  ...['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv444p'],
+  ...['-c:a', 'pcm_f32le', '-ar', '48000'],
+] as const;
 const INTERMEDIATE_EXT = 'mov';
 const EXPORT_VIDEO_ENCODE = [
   '-c:v',
@@ -1495,6 +1503,7 @@ function buildFoldArgs(
   output: string,
   span: { aEnd: StreamTimes; bStart: StreamTimes; bEnd: StreamTimes },
   fps: number,
+  hasFullChroma: boolean,
   transition?: Transition,
 ): string[] {
   const frame = (sec: number): number => Math.round(sec * fps);
@@ -1568,7 +1577,7 @@ function buildFoldArgs(
     '[v]',
     '-map',
     '[a]',
-    ...INTERMEDIATE_ENCODE,
+    ...(hasFullChroma ? FULL_CHROMA_INTERMEDIATE_ENCODE : INTERMEDIATE_ENCODE),
     output,
   ];
 }
@@ -1806,6 +1815,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
   // 2. Fold left-to-right: xfade where a transition follows the clip, else cut.
   let accPath = segments[0]?.output as string;
   let accDur = segments[0]?.durationSec ?? 0;
+  let hasFullChroma = false;
 
   for (let i = 1; i < segments.length; i++) {
     const seg = segments[i];
@@ -1822,6 +1832,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
     });
 
     if (transition) {
+      hasFullChroma = true;
       // A transition must fit inside BOTH sides: the accumulated A (offset ≥ 0)
       // and the next segment B. An over-long xfade/acrossfade otherwise produces
       // a degenerate blend or an intermediate with no audio stream that fails the
@@ -1846,6 +1857,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
           out,
           { aEnd, bStart, bEnd: ends(startSec) },
           comp.fps,
+          hasFullChroma,
           transition,
         ),
         output: out,
@@ -1861,6 +1873,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
           out,
           { aEnd, bStart: aEnd, bEnd: ends(accDur) },
           comp.fps,
+          hasFullChroma,
         ),
         output: out,
         textFiles: [],
