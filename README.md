@@ -25,6 +25,24 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 >
 > Claude transcribes the recording locally, cuts the earlier take of each repeated phrase and the silences, captions the speech, flags any cut that may clip a word, and writes `talk.fcpxml`. Each edit is one undoable step on a timeline you can open in the browser and take over.
 
+## See it work
+
+Both videos are MakeMyClip Editor's own mp4 exports, re-encoded only to fit GitHub's 10 MB limit.
+
+https://github.com/user-attachments/assets/1e572561-58d0-49f6-8556-2b02a163c4a7
+
+> *"Cut my false start and the pauses, caption it with the spoken word highlighted, punch in on the key lines, add my name tag and an end card, and make it vertical."*
+
+Tools used: `remove-retakes` and `silence` for the cuts, then the `talking-head` recipe (hook push-in, name tag, punch-in, end card), `sentence-highlight` captions and a second `punch-in`.
+
+https://github.com/user-attachments/assets/9f38389b-8983-43d6-aa87-ddbf21011fcf
+
+> *"Put the call together: her answer starts under his question (a J-cut), and his reaction comes in while she finishes her line (an L-cut)."*
+
+Tools used: five lines from two recordings, `silence` on each, then `split-edit J` into her answer and `split-edit L` into his reaction.
+
+<sub>Demo footage is AI-generated: stills by ChatGPT, video and voices by Veo 3.1. The people aren't real.</sub>
+
 ---
 
 ## What it does
