@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resolveFfmpeg, runFfmpeg } from '../../src/ffmpeg/run.js';
+import { runFfmpeg } from '../../src/ffmpeg/run.js';
 import { compileTimeline } from '../../src/timeline/compile.js';
 import { emptyComposition } from '../../src/timeline/composition.js';
 import { applyOps, type CompositionOp, mediaClip, videoTrack } from '../../src/timeline/ops.js';
@@ -31,16 +30,14 @@ afterEach(async () => {
 });
 
 /** A file's first audio stream as interleaved stereo float samples from time zero. */
-function samples(path: string): Float32Array {
-  const raw = execFileSync(
-    resolveFfmpeg().path,
-    [
-      ...['-hide_banner', '-loglevel', 'error', '-i', path, '-map', '0:a:0'],
-      ...['-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0'],
-      ...['-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-'],
-    ],
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
+async function samples(path: string): Promise<Float32Array> {
+  const out = `${path}.f32`;
+  await runFfmpeg([
+    ...['-hide_banner', '-loglevel', 'error', '-i', path, '-map', '0:a:0'],
+    ...['-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0'],
+    ...['-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-y', out],
+  ]);
+  const raw = await readFile(out);
   return new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
 }
 
@@ -116,9 +113,9 @@ describe.skipIf(!IS_CI)('generation loss against real FFmpeg', () => {
 
     // With a lossy codec in the folds, the cut take's sound scored about 5 dB
     // below the whole one's, and its picture about 4 dB.
-    const ref = samples(source);
-    const sdrWhole = sdr(ref, samples(whole));
-    const sdrCut = sdr(ref, samples(cut));
+    const ref = await samples(source);
+    const sdrWhole = sdr(ref, await samples(whole));
+    const sdrCut = sdr(ref, await samples(cut));
     expect(sdrWhole).toBeGreaterThan(20);
     expect(sdrCut).toBeGreaterThan(sdrWhole - 1);
     expect(await psnr(cut, source)).toBeGreaterThan((await psnr(whole, source)) - 0.5);

@@ -98,9 +98,8 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   // Only text segments carry text files; check before the first step renders.
   if (plan.steps.some((step) => step.textFiles.length > 0)) await requireDrawtext();
   const cleanup: string[] = [];
-  const lastRead = lastReads(plan);
   try {
-    for (const [index, step] of plan.steps.entries()) {
+    for (const step of plan.steps) {
       for (const textFile of step.textFiles) {
         await writeSideFile(textFile.path, textFile.content);
         cleanup.push(textFile.path);
@@ -123,9 +122,7 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
         }
       }
       await runFfmpeg(args);
-      for (const [path, at] of lastRead) {
-        if (at === index) await unlink(path).catch(() => undefined);
-      }
+      for (const path of step.releases ?? []) await unlink(path).catch(() => undefined);
     }
     const loudness = plan.loudness
       ? await normalizeLoudness(
@@ -146,17 +143,6 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
       await unlink(path).catch(() => undefined);
     }
   }
-}
-
-/** For each intermediate a later step reads, the index of the last such step. */
-function lastReads(plan: FfmpegPlan): Map<string, number> {
-  const written = new Set<string>();
-  const last = new Map<string, number>();
-  for (const [index, step] of plan.steps.entries()) {
-    for (const arg of step.args) if (written.has(arg)) last.set(arg, index);
-    if (step.output !== plan.output) written.add(step.output);
-  }
-  return last;
 }
 
 /**

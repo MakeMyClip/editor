@@ -1819,6 +1819,34 @@ describe('compileTimeline — one lossy encode', () => {
     expect(codecs(plan.steps[0]?.args ?? [])).toEqual(delivery);
     expect(plan.steps[0]?.args.at(-1)).toBe('/ws/out.mp4');
   });
+
+  it('releases each segment and fold after the last step that reads it', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4)), ctx());
+    const [a, b, c, ab, abc] = plan.steps.map((step) => step.output);
+    expect(plan.steps.map((step) => step.releases)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      [a, b],
+      [ab, c],
+    ]);
+    expect(abc).toBe('/ws/out.mp4');
+  });
+
+  it('releases nothing for a lone clip, whose one step writes the export', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0)), ctx());
+    expect(plan.steps[0]?.releases).toBeUndefined();
+  });
+
+  it('refuses to export over a media file the timeline can use', () => {
+    // With loudness the export is written elsewhere first, so FFmpeg's own
+    // check that an output isn't its input would never see the clash.
+    const comp = oneTrack(at('a', M1, 0), { op: 'setLoudness', targetLufs: -14 });
+    expect(() => compileTimeline(comp, ctx({ output: '/ws/a.mp4' }))).toThrow(CompileError);
+    expect(() => compileTimeline(comp, ctx({ output: '/ws/../ws/b.mp4' }))).toThrow(
+      /is a media file the timeline can use/,
+    );
+  });
 });
 
 describe('compileTimeline — chroma through dissolves', () => {

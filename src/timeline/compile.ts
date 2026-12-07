@@ -118,6 +118,9 @@ export interface FfmpegStep {
   output: string;
   /** Text files (drawtext) this step needs on disk first. */
   textFiles: StepSideFile[];
+  /** Intermediates no later step reads: `runPlan` deletes them once this step
+   *  has run. A step without it leaves every intermediate to the end of the plan. */
+  releases?: string[];
 }
 
 export interface FfmpegPlan {
@@ -1764,6 +1767,18 @@ export function checkExportable(
   }
 }
 
+/** The export replaces its path only once written, so a source there would be lost. */
+function assertOutputIsNoSource(ctx: CompileContext): void {
+  const output = resolve(ctx.output);
+  for (const info of ctx.media.values()) {
+    if (resolve(info.path) === output) {
+      throw new CompileError(
+        `The output ${ctx.output} is a media file the timeline can use; export to another path so it isn't overwritten.`,
+      );
+    }
+  }
+}
+
 export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegPlan {
   const { track, overlays } = selectLayers(comp);
   const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
@@ -1771,6 +1786,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
 
   assertAbutting(clips);
   assertSplitEdits(clips, transitionAfter, ctx.media, comp.fps);
+  assertOutputIsNoSource(ctx);
   const pictures = pictureClips(clips);
 
   const steps: FfmpegStep[] = [];
@@ -1897,6 +1913,21 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
  * delivery, or, when loudness follows, the picture encoded and the sound left
  * lossless in a mix the loudness pass encodes once.
  */
+/**
+ * Mark each intermediate for deletion after the last step that reads it, so a
+ * long timeline never holds all of its lossless segments and joins at once.
+ * Every step here reads an intermediate as a whole `-i` argument.
+ */
+function releaseAfterLastRead(steps: FfmpegStep[]): void {
+  const written = new Set<string>();
+  const lastReader = new Map<string, FfmpegStep>();
+  for (const step of steps) {
+    for (const arg of step.args) if (written.has(arg)) lastReader.set(arg, step);
+    written.add(step.output);
+  }
+  for (const [path, step] of lastReader) step.releases = [...(step.releases ?? []), path];
+}
+
 function finish(
   comp: Composition,
   ctx: CompileContext,
@@ -1919,6 +1950,7 @@ function finish(
     output,
   ];
   last.output = output;
+  releaseAfterLastRead(steps);
   return {
     steps,
     output: ctx.output,

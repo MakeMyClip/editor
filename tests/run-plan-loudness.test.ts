@@ -173,39 +173,55 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
   });
 
-  it('deletes each intermediate once the last step that reads it has run', async () => {
+  // A fold's plan: three segments, a join of the first two, then the export.
+  async function runFolds(releases: boolean): Promise<string[][]> {
     const path = (name: string) => join(dir, name);
-    const step = (output: string, ...inputs: string[]) => ({
+    const step = (output: string, inputs: string[], released: string[] = []) => ({
       label: output,
       args: ['-y', ...inputs.flatMap((i) => ['-i', path(i)]), path(output)],
       output: path(output),
       textFiles: [],
+      ...(releases && released.length > 0 ? { releases: released.map(path) } : {}),
     });
     const { runPlan } = await import('../src/timeline/run-plan.js');
     await runPlan({
       steps: [
-        step('s0.mov', 'in.mp4'),
-        step('s1.mov', 'in.mp4'),
-        step('s2.mov', 'in.mp4'),
-        step('f1.mov', 's0.mov', 's1.mov'),
-        step('out.mp4', 'f1.mov', 's2.mov'),
+        step('s0.mov', ['in.mp4']),
+        step('s1.mov', ['in.mp4']),
+        step('s2.mov', ['in.mp4']),
+        step('f1.mov', ['s0.mov', 's1.mov'], ['s0.mov', 's1.mov']),
+        step('out.mp4', ['f1.mov', 's2.mov'], ['f1.mov', 's2.mov']),
       ],
       output: path('out.mp4'),
       durationSec: 1,
     });
-    // The intermediates on disk as each step starts: a fold's inputs are gone
-    // by the next step, so the folds never pile up.
-    const files = (await readFile(path('files.jsonl'), 'utf8'))
+    expect((await readdir(dir)).filter((f) => f.endsWith('.mov'))).toEqual([]);
+    // The intermediates on disk as each step starts.
+    return (await readFile(path('files.jsonl'), 'utf8'))
       .split('\n')
       .filter(Boolean)
       .map((line) => JSON.parse(line) as string[]);
-    expect(files).toEqual([
+  }
+
+  it('deletes each intermediate once the step that releases it has run', async () => {
+    // A fold's inputs are gone by the next step, so the folds never pile up.
+    expect(await runFolds(true)).toEqual([
       [],
       ['s0.mov'],
       ['s0.mov', 's1.mov'],
       ['s0.mov', 's1.mov', 's2.mov'],
       ['f1.mov', 's2.mov'],
     ]);
-    expect((await readdir(dir)).filter((f) => f.endsWith('.mov'))).toEqual([]);
+  });
+
+  it('keeps every intermediate to the end of a plan whose steps release none', async () => {
+    // Such a plan may read one in a way its arguments don't show, like a list file.
+    expect(await runFolds(false)).toEqual([
+      [],
+      ['s0.mov'],
+      ['s0.mov', 's1.mov'],
+      ['s0.mov', 's1.mov', 's2.mov'],
+      ['f1.mov', 's0.mov', 's1.mov', 's2.mov'],
+    ]);
   });
 });
