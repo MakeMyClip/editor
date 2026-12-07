@@ -1767,18 +1767,6 @@ export function checkExportable(
   }
 }
 
-/** The export replaces its path only once written, so a source there would be lost. */
-function assertOutputIsNoSource(ctx: CompileContext): void {
-  const output = resolve(ctx.output);
-  for (const info of ctx.media.values()) {
-    if (resolve(info.path) === output) {
-      throw new CompileError(
-        `The output ${ctx.output} is a media file the timeline can use; export to another path so it isn't overwritten.`,
-      );
-    }
-  }
-}
-
 export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegPlan {
   const { track, overlays } = selectLayers(comp);
   const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
@@ -1786,7 +1774,6 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
 
   assertAbutting(clips);
   assertSplitEdits(clips, transitionAfter, ctx.media, comp.fps);
-  assertOutputIsNoSource(ctx);
   const pictures = pictureClips(clips);
 
   const steps: FfmpegStep[] = [];

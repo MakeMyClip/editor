@@ -145,4 +145,24 @@ describe('compileExport', () => {
     }
     expect(written(first).filter((path) => written(second).includes(path))).toEqual([]);
   });
+
+  it('refuses to export over a media file the timeline can use', () => {
+    // With loudness the export is written elsewhere first, so FFmpeg's own
+    // check that an output isn't its input would never see the clash.
+    const M = 'm_aaaaaaaaaaaa' as MediaId;
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceOutSec: 2, startSec: 0 }),
+      },
+      { op: 'setLoudness', targetLufs: -14 },
+    ]);
+    const media = new Map([[M, { path: '/media/a.mp4', hasAudio: true }]]);
+    expect(() => compileExport(comp, media, '/media/../media/a.mp4')).toThrow(
+      /is a media file the timeline can use/,
+    );
+    expect(compileExport(comp, media, '/media/b.mp4').output).toBe('/media/b.mp4');
+  });
 });

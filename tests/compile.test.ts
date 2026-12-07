@@ -1837,16 +1837,6 @@ describe('compileTimeline — one lossy encode', () => {
     const plan = compileTimeline(oneTrack(at('a', M1, 0)), ctx());
     expect(plan.steps[0]?.releases).toBeUndefined();
   });
-
-  it('refuses to export over a media file the timeline can use', () => {
-    // With loudness the export is written elsewhere first, so FFmpeg's own
-    // check that an output isn't its input would never see the clash.
-    const comp = oneTrack(at('a', M1, 0), { op: 'setLoudness', targetLufs: -14 });
-    expect(() => compileTimeline(comp, ctx({ output: '/ws/a.mp4' }))).toThrow(CompileError);
-    expect(() => compileTimeline(comp, ctx({ output: '/ws/../ws/b.mp4' }))).toThrow(
-      /is a media file the timeline can use/,
-    );
-  });
 });
 
 describe('compileTimeline — chroma through dissolves', () => {

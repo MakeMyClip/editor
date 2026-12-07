@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, open, rename, unlink } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { constants } from 'node:fs';
+import { access, mkdir, open, rename, unlink } from 'node:fs/promises';
+import { dirname, extname, join, resolve } from 'node:path';
 import {
   buildExportSoundArgs,
   buildLoudnormApplyArgs,
@@ -10,6 +11,8 @@ import {
 import { filterGraphFileOption, requireDrawtext, runFfmpeg } from '../ffmpeg/run.js';
 import { getWorkspace } from '../workspace.js';
 import {
+  type CompileContext,
+  CompileError,
   compileTimeline,
   type FfmpegPlan,
   type MediaInfo,
@@ -97,6 +100,9 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   const start = Date.now();
   // Only text segments carry text files; check before the first step renders.
   if (plan.steps.some((step) => step.textFiles.length > 0)) await requireDrawtext();
+  // The pass moves a mix's export over its path, which a read-only file there
+  // wouldn't stop; FFmpeg opening the path itself would have refused.
+  if (plan.loudness?.input) await assertWritable(plan.output);
   const cleanup: string[] = [];
   try {
     for (const step of plan.steps) {
@@ -142,6 +148,14 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
     for (const path of cleanup) {
       await unlink(path).catch(() => undefined);
     }
+  }
+}
+
+async function assertWritable(path: string): Promise<void> {
+  try {
+    await access(path, constants.W_OK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 }
 
@@ -213,7 +227,24 @@ export function compileExport(
   output: string,
 ): FfmpegPlan {
   const tag = `export-${randomBytes(4).toString('hex')}`;
-  return compileTimeline(comp, { media, dir: getWorkspace(), output, tag });
+  return compileForExport(comp, { media, dir: getWorkspace(), output, tag });
+}
+
+/**
+ * `compileTimeline` for an export someone asked for. An export with loudness
+ * replaces its path only once written, past FFmpeg's check that an output isn't
+ * its input, so refuse a path that is one of the timeline's media files.
+ */
+function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
+  const output = resolve(ctx.output);
+  for (const info of ctx.media.values()) {
+    if (resolve(info.path) === output) {
+      throw new CompileError(
+        `The output ${ctx.output} is a media file the timeline can use; export to another path so it isn't overwritten.`,
+      );
+    }
+  }
+  return compileTimeline(comp, ctx);
 }
 
 /** A timeline `exportTimelines` rendered, or why it couldn't. */
@@ -250,7 +281,7 @@ export async function exportTimelines(
   for (const timeline of timelines) {
     try {
       const comp = await readComposition(timeline);
-      const plan = compileTimeline(comp, {
+      const plan = compileForExport(comp, {
         media: await media(comp),
         dir: getWorkspace(),
         output: join(dir, `${timeline}.mp4`),

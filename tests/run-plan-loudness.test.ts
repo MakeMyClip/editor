@@ -173,6 +173,18 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'leaves a read-only file at the export path alone, as FFmpeg writing it would',
+    async () => {
+      const output = join(dir, 'out.mp4');
+      await writeFile(output, 'a protected file');
+      await chmod(output, 0o444);
+      await expect(run('-26.44', mixPlan)).rejects.toThrow(/EACCES/);
+      expect(await readFile(output, 'utf8')).toBe('a protected file');
+      expect(existsSync(join(dir, 'calls.jsonl'))).toBe(false);
+    },
+  );
+
   // A fold's plan: three segments, a join of the first two, then the export.
   async function runFolds(releases: boolean): Promise<string[][]> {
     const path = (name: string) => join(dir, name);
