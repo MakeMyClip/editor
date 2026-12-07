@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { constants, statSync } from 'node:fs';
-import { access, mkdir, open, rename, stat, unlink } from 'node:fs/promises';
+import { access, mkdir, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   buildExportSoundArgs,
@@ -182,9 +182,15 @@ async function normalizeLoudness(
   cleanup: Set<string>,
 ): Promise<LoudnessResult> {
   const inPlace = input === output;
+  // Replace the file a link at the export path points to, as FFmpeg writing
+  // the path would, not the link.
+  const destination = await realpath(output).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return output;
+    throw err;
+  });
   // FFmpeg also treats a leading dot as a container suffix, as in `.mp4`.
   const suffix = basename(output).match(/\.[^.]*$/)?.[0] ?? '';
-  const temp = join(dirname(output), `.loudnorm-${randomBytes(4).toString('hex')}${suffix}`);
+  const temp = join(dirname(destination), `.loudnorm-${randomBytes(4).toString('hex')}${suffix}`);
   try {
     const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }));
     const measured = parseLoudnormJson(measure.stderr);
@@ -192,7 +198,7 @@ async function normalizeLoudness(
       if (!inPlace) {
         cleanup.add(temp);
         await runFfmpeg(buildExportSoundArgs({ input, output: temp }));
-        await rename(temp, output);
+        await rename(temp, destination);
       }
       return {
         targetLufs,
@@ -212,7 +218,7 @@ async function normalizeLoudness(
         useExportBitrate: !inPlace,
       }),
     );
-    await rename(temp, output);
+    await rename(temp, destination);
     const after = parseLoudnormJson(applied.stderr);
     return {
       targetLufs,

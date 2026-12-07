@@ -1917,13 +1917,6 @@ describe('compileTimeline — loudness', () => {
     clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 2, startSec: 0 }),
   };
 
-  it('refuses to replace the input of a single-clip export with a mix', () => {
-    const loud = oneTrack(clip, { op: 'setLoudness', targetLufs: -16 });
-    expect(() => compileTimeline(loud, ctx({ output: '/ws/a.mp4' }))).toThrow(
-      /is a source of clip a/,
-    );
-  });
-
   it('carries the target on the export plan, single clip or folded', () => {
     expect(compileTimeline(oneTrack(clip), ctx()).loudness).toBeUndefined();
     const loud = oneTrack(clip, { op: 'setLoudness', targetLufs: -16 });

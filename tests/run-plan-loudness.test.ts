@@ -1,5 +1,15 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -168,6 +178,21 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     const [, , sound] = await calls();
     expect(sound?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
     expect(await readFile(result.output, 'utf8')).toBe('rendered');
+  });
+
+  it('writes through a link at the export path, normalized or skipped', async () => {
+    for (const [inputI, written] of [
+      ['-26.44', 'normalized'],
+      ['-inf', 'rendered'],
+    ]) {
+      const target = join(dir, `target${inputI}.mp4`);
+      await writeFile(target, 'an earlier export');
+      await rm(join(dir, 'out.mp4'), { force: true });
+      await symlink(target, join(dir, 'out.mp4'));
+      await run(inputI, mixPlan);
+      expect((await lstat(join(dir, 'out.mp4'))).isSymbolicLink(), inputI).toBe(true);
+      expect(await readFile(target, 'utf8'), inputI).toBe(written);
+    }
   });
 
   it('leaves the export path as it was when normalizing a mix fails', async () => {
