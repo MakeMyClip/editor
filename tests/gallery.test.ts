@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  buildGallery,
   GALLERY,
   GALLERY_DIR,
   GALLERY_PAGE,
@@ -12,6 +13,7 @@ import {
   shellArg,
 } from '../scripts/gallery.js';
 import * as fonts from '../src/ffmpeg/font.js';
+import * as ffmpeg from '../src/ffmpeg/run.js';
 import * as captions from '../src/timeline/captions.js';
 import { CaptionStyleNameSchema } from '../src/timeline/captions.js';
 import { pictureClips } from '../src/timeline/compile.js';
@@ -117,6 +119,37 @@ describe('example gallery', () => {
       }
     }
   });
+
+  it.each([
+    { names: ['name-tag', 'end-card'], encoders: '', needsWebp: false },
+    { names: ['name-tag', 'punch-in'], encoders: ' V..... libwebp  WebP\n', needsWebp: true },
+    { names: [], encoders: ' V....D libwebp_anim  WebP animation\n', needsWebp: true },
+  ])(
+    'checks animated WebP support for the selected entries ($names)',
+    async ({ names, encoders, needsWebp }) => {
+      const filters = vi.spyOn(ffmpeg, 'listFilters').mockResolvedValue(new Set(['drawtext']));
+      const run = vi.spyOn(ffmpeg, 'runFfmpeg').mockResolvedValue({
+        stdout: encoders,
+        stderr: '',
+        durationMs: 0,
+      });
+      const font = vi.spyOn(fonts, 'familyFontFile').mockImplementation(() => {
+        throw new Error('Reached font lookup before rendering');
+      });
+      onTestFinished(() => {
+        filters.mockRestore();
+        run.mockRestore();
+        font.mockRestore();
+      });
+
+      await expect(buildGallery(names)).rejects.toThrow(
+        needsWebp && !encoders.includes('libwebp_anim')
+          ? 'no libwebp_anim encoder'
+          : 'Reached font lookup before rendering',
+      );
+      expect(run.mock.calls).toEqual(needsWebp ? [[['-hide_banner', '-encoders']]] : []);
+    },
+  );
 
   it('quotes literal card text for the documented shell commands', () => {
     expect(shellArg('@alexrivera')).toBe('@alexrivera');

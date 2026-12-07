@@ -18,19 +18,20 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=common.sh
 source "$(dirname "$0")/common.sh"
 
-video=${1:?usage: explainer.sh <video> [--reveal F-T --tag F-T --end-card SEC --name N …]}
+check_recording 'explainer.sh <video> [--reveal F-T --tag F-T --end-card SEC --name N …]' "$@"
+video=$1
 shift
-prepare "$video" "${TARGET:-tiktok}"
+prepare_recipe "$video" "$@"
 
 if [[ $# -eq 0 ]]; then
   echo "== Phrases (timeline seconds)" >&2
   list_phrases
-  echo "Now run: $0 $video --reveal F-T --tag F-T --end-card 3 --name \"Your Name\"" >&2
+  printf 'Now run: %q %q --reveal F-T --tag F-T --end-card 3 --name "Your Name"\n' "$0" "$video" >&2
   exit 0
 fi
 
 echo "== Laying the explainer recipe" >&2
-"${clip[@]}" timeline recipe explainer "$@" | json_field warnings >&2
+edit_or_preview recipe explainer "$@"
 output=$(output_for "$video" explainer)
 echo "== Exporting $output" >&2
 "${clip[@]}" timeline export "$output" >/dev/null

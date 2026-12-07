@@ -6,7 +6,7 @@ The examples use a 1080×1920 timeline that fills the frame (`--fit cover`), wit
 
 Zoom presets, caption styles and recipes also have a clip of the edit playing under the still: cut from an mp4 export of it, at 15 fps and without sound. The split edits have none, since they change only what you hear.
 
-Run `pnpm gallery` to rebuild the page, all stills and clips locally or `pnpm gallery <name>` to rebuild the page and one entry. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter and the `libwebp_anim` encoder. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks them.
+Run `pnpm gallery` to rebuild the page, all stills and clips locally or `pnpm gallery <name>` to rebuild the page and one entry. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Animated entries also need the `libwebp_anim` encoder. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks them.
 
 ## Zoom presets
 

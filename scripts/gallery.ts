@@ -10,7 +10,8 @@
  *
  * Needs an FFmpeg that can draw text and the Montserrat font installed
  * (`clip fonts` says where to get it): a still drawn in a fallback font would
- * show the wrong look, so any warning stops the run.
+ * show the wrong look, so any warning stops the run. Animated entries also
+ * need FFmpeg's `libwebp_anim` encoder.
  */
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -867,7 +868,7 @@ export function galleryMarkdown(entries: readonly GalleryEntry[] = GALLERY): str
     '',
     `Zoom presets, caption styles and recipes also have a clip of the edit playing under the still: cut from an mp4 export of it, at ${MOTION_FPS} fps and without sound. The split edits have none, since they change only what you hear.`,
     '',
-    'Run `pnpm gallery` to rebuild the page, all stills and clips locally or `pnpm gallery <name>` to rebuild the page and one entry. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter and the `libwebp_anim` encoder. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks them.',
+    'Run `pnpm gallery` to rebuild the page, all stills and clips locally or `pnpm gallery <name>` to rebuild the page and one entry. Rendering needs static Montserrat fonts and FFmpeg with the `drawtext` filter. Animated entries also need the `libwebp_anim` encoder. Set `MAKEMYCLIP_FFMPEG_PATH` if your default FFmpeg lacks them.',
   ];
   for (const section of SECTIONS) {
     const inSection = entries.filter((e) => e.section === section);
@@ -924,7 +925,7 @@ export function galleryLabelFont(): string {
   return font;
 }
 
-async function main(names: string[]): Promise<void> {
+export async function buildGallery(names: string[]): Promise<void> {
   const unknown = names.filter((n) => !GALLERY.some((e) => e.name === n));
   if (unknown.length > 0) {
     throw new Error(
@@ -936,14 +937,16 @@ async function main(names: string[]): Promise<void> {
       "This FFmpeg can't draw text (no drawtext filter). Set MAKEMYCLIP_FFMPEG_PATH to one that can.",
     );
   }
-  const encoders = (await runFfmpeg(['-hide_banner', '-encoders'])).stdout;
-  if (!/^\s*V\S*\s+libwebp_anim\s/m.test(encoders)) {
-    throw new Error(
-      "This FFmpeg can't write animated WebP (no libwebp_anim encoder). Set MAKEMYCLIP_FFMPEG_PATH to one that can.",
-    );
+  const chosen = names.length > 0 ? GALLERY.filter((e) => names.includes(e.name)) : GALLERY;
+  if (chosen.some((entry) => entry.isAnimated)) {
+    const encoders = (await runFfmpeg(['-hide_banner', '-encoders'])).stdout;
+    if (!/^\s*V\S*\s+libwebp_anim\s/m.test(encoders)) {
+      throw new Error(
+        "This FFmpeg can't write animated WebP (no libwebp_anim encoder). Set MAKEMYCLIP_FFMPEG_PATH to one that can.",
+      );
+    }
   }
   const font = galleryLabelFont();
-  const chosen = names.length > 0 ? GALLERY.filter((e) => names.includes(e.name)) : GALLERY;
   const dir = await mkdtemp(join(tmpdir(), 'mmc-gallery-'));
   try {
     const scene = galleryScene(dir);
@@ -967,7 +970,7 @@ async function main(names: string[]): Promise<void> {
 }
 
 if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).catch((err: unknown) => {
+  buildGallery(process.argv.slice(2)).catch((err: unknown) => {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(1);
   });
