@@ -12,7 +12,7 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
   <a href="https://www.npmjs.com/package/@makemyclip/editor"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.npmjs.org%2Fdownloads%2Fpoint%2Flast-week%2F%40makemyclip%2Feditor&query=%24.downloads&label=npm&labelColor=CB3837&color=CB3837&logo=npm&logoColor=white" alt="npm weekly downloads"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="./package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-brightgreen" alt="Node 24+"></a>
-  <img src="https://img.shields.io/badge/tests-1662%20passing-brightgreen" alt="Tests: 1662 passing">
+  <img src="https://img.shields.io/badge/tests-1684%20passing-brightgreen" alt="Tests: 1684 passing">
 </p>
 
 <p align="center">
@@ -24,6 +24,24 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 > *"Cut the repeated takes and the pauses out of talk.mp4, caption it, and give me a DaVinci Resolve project."*
 >
 > Claude transcribes the recording locally, cuts the earlier take of each repeated phrase and the silences, captions the speech, flags any cut that may clip a word, and writes `talk.fcpxml`. Each edit is one undoable step on a timeline you can open in the browser and take over.
+
+## See it work
+
+Both videos are MakeMyClip Editor's own mp4 exports, re-encoded only to fit GitHub's 10 MB limit.
+
+https://github.com/user-attachments/assets/1e572561-58d0-49f6-8556-2b02a163c4a7
+
+> *"Cut my false start and the pauses, caption it with the spoken word highlighted, punch in on the key lines, add my name tag and an end card, and make it vertical."*
+
+Tools used: `remove-retakes` and `silence` for the cuts, then the `talking-head` recipe (hook push-in, name tag, punch-in, end card), `sentence-highlight` captions and a second `punch-in`.
+
+https://github.com/user-attachments/assets/9f38389b-8983-43d6-aa87-ddbf21011fcf
+
+> *"Put the call together: her answer starts under his question (a J-cut), and his reaction comes in while she finishes her line (an L-cut)."*
+
+Tools used: five lines from two recordings, `silence` on each, then `split-edit J` into her answer and `split-edit L` into his reaction.
+
+<sub>Demo footage is AI-generated: stills by ChatGPT, video and voices by Veo 3.1. The people aren't real.</sub>
 
 ---
 
@@ -359,7 +377,7 @@ No — nowhere. The CLI, the browser UI, the Claude Code skill, and the MCP serv
 ### Capabilities & limits
 
 **Is it production-ready?**
-This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1662 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
+This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1684 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
 
 **What's the maximum video size or duration?**
 No hardcoded limit. FFmpeg streams the file rather than loading it into memory, and the browser UI streams uploads to disk — multi-GB recordings work fine. This release isn't tuned for projects with hundreds of clips or runtime above 30 minutes; for those, drive the CLI directly.
@@ -409,7 +427,7 @@ Add a file in `src/tools/<name>.ts` exporting a Zod input schema and a handler, 
 
 ## Questions people ask
 
-Answers describe v0.7.0 (December 2026).
+Answers describe v0.7.1 (December 2026).
 
 ### How do I edit a video with Claude Code?
 
@@ -487,6 +505,10 @@ Use blurred fill. MakeMyClip Editor's `clip timeline reframe 16:9 --fit blur` (o
 ### Can I finish an AI edit in DaVinci Resolve, Premiere Pro or Final Cut Pro?
 
 Yes. MakeMyClip Editor's `clip timeline export cut.fcpxml` writes FCPXML 1.10 for Final Cut Pro and DaVinci Resolve, and `clip timeline export cut.xml` writes Final Cut Pro 7 XML for Premiere Pro. Both keep the cuts, gaps, fades, volume, and cross dissolves, and point at your original files by path. Anything the format can't hold (speed, color adjustments, chroma key, a reframe's fill, zoom or position) is refused with the fix to make.
+
+### Does cutting a video into many clips lower its quality?
+
+Not in MakeMyClip Editor 0.7.1 and later. `clip timeline export` joins the clips losslessly and encodes the picture (H.264) and the sound (AAC at 192 kbps) once, in its last step, so a recording cut into many clips looks and sounds like the same recording exported whole. Before 0.7.1, every join encoded everything joined so far again, which wore down the sound most in edits with many cuts. Each hard cut still fades the sound out and in over 8 ms so it can't click, and an export with many cuts needs more free temporary disk while it renders.
 
 ### How does MakeMyClip Editor compare to Descript?
 

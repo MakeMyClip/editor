@@ -107,7 +107,9 @@ describe('compileTimeline — split edits', () => {
       '-i',
       '/ws/b.mp4',
     ]);
-    expect(filterOf(b?.args ?? [])).toContain(',trim=duration=11.5[v];[1:a]aformat=');
+    expect(filterOf(b?.args ?? [])).toContain(
+      ',trim=duration=11.5[v];[1:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=',
+    );
     expect(filterOf(b?.args ?? [])).toContain('afade=t=in:st=0:d=0.008');
     expect(filterOf(b?.args ?? [])).toContain('atrim=duration=10[a]');
 
@@ -137,7 +139,9 @@ describe('compileTimeline — split edits', () => {
     const plan = compileTimeline(threeClips(jCut), ctx());
     const [, b, c] = plan.steps;
     expect(b?.args.slice(0, 5)).toEqual(['-y', '-ss', '5', '-i', '/ws/b.mp4']);
-    expect(filterOf(b?.args ?? [])).toContain(',trim=duration=10.5[v];[0:a]aformat=');
+    expect(filterOf(b?.args ?? [])).toContain(
+      ',trim=duration=10.5[v];[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=',
+    );
     expect(c?.args.slice(0, 9)).toEqual([
       '-y',
       '-ss',

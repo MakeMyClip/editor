@@ -111,6 +111,18 @@ describe('loudnorm args', () => {
     ]);
   });
 
+  it('uses dynamic normalization when a float PCM measurement exceeds the linear input range', () => {
+    const args = buildLoudnormApplyArgs({
+      input: '/ws/mix.mov',
+      output: '/ws/out.mp4',
+      targetLufs: -16,
+      measured: { ...MEASURED, inputI: 5.45, inputTp: 12, inputThresh: 2 },
+    });
+    expect(args[args.indexOf('-af') + 1]).toBe(
+      'loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=0:measured_TP=12:measured_LRA=2:measured_thresh=0:offset=0.79:linear=false:print_format=json',
+    );
+  });
+
   it('keeps the range target of the measure pass, whatever range was measured', () => {
     const lra = (inputLra: number): string | undefined =>
       buildLoudnormApplyArgs({

@@ -10,7 +10,6 @@ import {
   buildFrameAtPlan,
   CompileError,
   checkExportable,
-  compileTimeline,
   picturesPastHighlightBudget,
 } from '../timeline/compile.js';
 import type { Composition } from '../timeline/composition.js';
@@ -31,7 +30,7 @@ import {
 } from '../timeline/interchange.js';
 import { buildMediaMap } from '../timeline/media-registry.js';
 import { reviewCuts } from '../timeline/review.js';
-import { runPlan } from '../timeline/run-plan.js';
+import { compileExport, runPlan } from '../timeline/run-plan.js';
 import { MAIN_TIMELINE, TimelineIdSchema } from '../timeline/schema.js';
 import { ShortError } from '../timeline/shorts.js';
 import { timelineOutline, transcribeClip } from '../timeline/transcript.js';
@@ -368,7 +367,7 @@ export function buildMcpServer(): McpServer {
         const target = output
           ? resolveInWorkspace(output)
           : newOutputPath('timeline-export', 'mp4');
-        const plan = compileTimeline(comp, { media, dir: getWorkspace(), output: target });
+        const plan = compileExport(comp, media, target);
         const result = await runPlan(plan);
         const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
         return jsonResult({

@@ -9,10 +9,10 @@
 - **Backend:** FFmpeg (downloaded by `ffmpeg-static` at npm install; the Claude Desktop extension uses an installed FFmpeg); optional user-installed whisper.cpp for transcription
 - **Surfaces:** Claude Code skill · `clip` CLI · browser UI at `127.0.0.1:5573` · MCP server (`clip mcp`)
 - **Agent access:** Claude Code skill + MCP server (`clip mcp`); no API key — the editor embeds no language model, it runs on whichever Claude you already use
-- **Tests:** 1662 passing
+- **Tests:** 1684 passing
 - **License:** MIT (code); FFmpeg runs as a subprocess under its own license (GPLv3 builds from `ffmpeg-static`, except a nonfree Apple Silicon build; the `.mcpb` ships no FFmpeg)
 
-## What v0.7.0 does
+## What v0.7.1 does
 
 - **Remove silence:** `clip timeline silence <clipId>` cuts the pauses out of a recording (`--sensitivity`, `--dry-run`)
 - **Transcribe locally:** `clip timeline transcribe <clipId>` returns each word with its timeline time, via whisper.cpp on the user's machine; `clip timeline transcribe --sentences` lists a long recording as numbered sentences
@@ -32,6 +32,7 @@
 - **Starter recipes:** `clip timeline recipe talking-head --hook F-T --key F-T --tag F-T --end-card SEC --name N` (also `explainer` and `word-pop`, each with its own ranges; MCP: the `apply_recipe` verb) lays zooms on the lines you give, captions in a ready style, a name tag (talking-head, explainer) and an end card as one undoable edit, after the cutting and transcription; `clip timeline presets <recipe>` lists its steps and inputs
 - **J- and L-cuts:** `clip timeline split-edit <clipId> J|L` (MCP: the `split_edit` verb) lets the sound run across a cut, timed from the transcript; renders in the mp4, not in the pro-editor exports
 - **Cut check:** `clip timeline check --sheet cuts.jpg` flags cuts that may clip a word and writes a contact sheet
+- **Export:** `clip timeline export out.mp4` joins the clips losslessly and encodes once (H.264, AAC at 192 kbps), so a video cut into many clips keeps the quality of one exported whole
 - **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro, DaVinci Resolve) or `--format xmeml` (Premiere Pro; captions as .srt)
 - Every timeline edit is one undoable step (`clip timeline undo` / `redo`), from the CLI, the MCP server or the browser UI
 

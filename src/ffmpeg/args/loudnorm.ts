@@ -6,6 +6,10 @@
  * gain would break the true-peak ceiling).
  */
 
+/** The sound of a finished export: AAC at a bitrate that holds speech and
+ *  music, 48 kHz. Timeline export and the loudness pass both end with it. */
+export const EXPORT_AUDIO_ENCODE = ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] as const;
+
 /** True-peak ceiling, dBTP: below 0 so lossy encoding doesn't clip. */
 export const TRUE_PEAK_DB = -1.5;
 /** Loudness range target, LU. Both passes use it: the measured `target_offset`
@@ -43,25 +47,30 @@ export function buildLoudnormMeasureArgs(a: { input: string; targetLufs: number 
 
 /**
  * Normalize with the measured values. The video stream is copied, not
- * re-encoded; audio is re-encoded at 48 kHz (loudnorm works at 192 kHz inside).
+ * re-encoded; audio is encoded at 48 kHz (loudnorm works at 192 kHz inside).
  */
 export function buildLoudnormApplyArgs(a: {
   input: string;
   output: string;
   targetLufs: number;
   measured: LoudnormMeasurement;
+  /** Use the delivery bitrate when encoding the timeline mix for the first time. */
+  useExportBitrate?: boolean;
 }): string[] {
   const m = a.measured;
+  // Float PCM can preserve boosted samples above full scale. FFmpeg bounds
+  // the measured values accepted as options, even when running dynamically.
+  const isAboveRange = m.inputI > 0 || m.inputThresh > 0 || m.inputTp > 99;
   const filter = [
     `loudnorm=I=${a.targetLufs}`,
     `TP=${TRUE_PEAK_DB}`,
     `LRA=${LRA_TARGET}`,
-    `measured_I=${m.inputI}`,
-    `measured_TP=${m.inputTp}`,
+    `measured_I=${Math.min(m.inputI, 0)}`,
+    `measured_TP=${Math.min(m.inputTp, 99)}`,
     `measured_LRA=${m.inputLra}`,
-    `measured_thresh=${m.inputThresh}`,
+    `measured_thresh=${Math.min(m.inputThresh, 0)}`,
     `offset=${m.targetOffset}`,
-    'linear=true',
+    `linear=${!isAboveRange}`,
     'print_format=json',
   ].join(':');
   return [
@@ -78,10 +87,18 @@ export function buildLoudnormApplyArgs(a: {
     'copy',
     '-af',
     filter,
-    '-c:a',
-    'aac',
-    '-ar',
-    '48000',
+    ...(a.useExportBitrate ? EXPORT_AUDIO_ENCODE : ['-c:a', 'aac', '-ar', '48000']),
+    a.output,
+  ];
+}
+
+/** The loudness pass when there is nothing to normalize: the video copied and
+ *  the sound encoded as `EXPORT_AUDIO_ENCODE`, unchanged. */
+export function buildExportSoundArgs(a: { input: string; output: string }): string[] {
+  return [
+    ...['-hide_banner', '-nostats', '-y', '-i', a.input],
+    ...['-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy'],
+    ...EXPORT_AUDIO_ENCODE,
     a.output,
   ];
 }

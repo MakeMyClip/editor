@@ -1,0 +1,3 @@
+# FFmpeg 7 previews a frame inside a fade differently from the export
+
+Under FFmpeg 7.1, the "inside a fade" case in `tests/integration/timeline-frame-window.test.ts` fails: the frame `buildFrameAtPlan` renders 1 s into a 2 s fade-in scores 31.9 dB PSNR against the same frame of the exported clip, below the test's 40 dB. The bundled FFmpeg 6.0 passes, and `next` fails the same way under 7.1, so this is not from the export's encode settings. The window step likely starts the fade at a different time than the full export does (its seek and `fade` start). Compare which fade level each frame gets under 7.1, then fix the window so preview and export agree on both versions.
