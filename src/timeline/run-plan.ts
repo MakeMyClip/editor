@@ -233,14 +233,15 @@ export function compileExport(
 /**
  * `compileTimeline` for an export someone asked for. An export with loudness
  * replaces its path only once written, past FFmpeg's check that an output isn't
- * its input, so refuse a path that is one of the timeline's media files.
+ * its input, so refuse a path one of the timeline's clips reads.
  */
 function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
   const output = resolve(ctx.output);
-  for (const info of ctx.media.values()) {
-    if (resolve(info.path) === output) {
+  for (const clip of comp.tracks.flatMap((track) => track.clips)) {
+    const info = clip.kind === 'media' ? ctx.media.get(clip.mediaId) : undefined;
+    if (info && resolve(info.path) === output) {
       throw new CompileError(
-        `The output ${ctx.output} is a media file the timeline can use; export to another path so it isn't overwritten.`,
+        `The output ${ctx.output} is a source of clip ${clip.id}; export to another path so it isn't overwritten.`,
       );
     }
   }
