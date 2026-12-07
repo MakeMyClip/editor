@@ -3,7 +3,7 @@ import type { MediaInfo } from './compile.js';
 import { type MediaId, type MediaRef, MediaRefSchema } from './schema.js';
 
 /**
- * Resolve every ingested media id to its file path + audio presence by scanning
+ * Resolve every ingested media id to its file path, streams and length by scanning
  * the session log's `ingest` entries. The session log IS the media registry: an
  * `ingest` op records `{ mediaId, ref: { path, audio } }`, and clip `mediaId`s
  * are minted from the same absolute paths, so the map keys line up by construction.
@@ -15,14 +15,21 @@ export async function buildMediaMap(): Promise<Map<MediaId, MediaInfo>> {
     if (entry.tool !== 'ingest') continue;
     const result = entry.result as {
       mediaId?: unknown;
-      ref?: { path?: unknown; audio?: unknown; video?: unknown };
+      ref?: { path?: unknown; audio?: unknown; video?: unknown; durationSec?: unknown };
     };
     const mediaId = result.mediaId;
     const path = result.ref?.path;
     if (typeof mediaId === 'string' && typeof path === 'string') {
       // An entry without a `video` key leaves video presence unknown.
       const hasVideo = result.ref && 'video' in result.ref ? result.ref.video != null : undefined;
-      map.set(mediaId as MediaId, { path, hasAudio: result.ref?.audio != null, hasVideo });
+      const durationSec =
+        typeof result.ref?.durationSec === 'number' ? result.ref.durationSec : undefined;
+      map.set(mediaId as MediaId, {
+        path,
+        hasAudio: result.ref?.audio != null,
+        hasVideo,
+        ...(durationSec !== undefined ? { durationSec } : {}),
+      });
     }
   }
   return map;

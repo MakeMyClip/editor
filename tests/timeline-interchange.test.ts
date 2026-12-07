@@ -19,7 +19,8 @@ import {
   interchangeFormatFor,
 } from '../src/timeline/interchange.js';
 import { parseColor, timecodeFrames } from '../src/timeline/interchange-layout.js';
-import { colorClip, mediaClip, textClip } from '../src/timeline/ops.js';
+import { applyOps, colorClip, mediaClip, textClip } from '../src/timeline/ops.js';
+import { planFraming } from '../src/timeline/reframe.js';
 import type { MediaId } from '../src/timeline/schema.js';
 
 const A = 'm_aaaaaaaaaaaa' as MediaId;
@@ -268,6 +269,31 @@ describe('interchange — FCPXML', () => {
     expect(position?.getAttribute('value')).toBe('0 -473');
     const basic = all(root, 'effect').find((e) => e.getAttribute('name') === 'Basic Title');
     expect(t1?.getAttribute('ref')).toBe(basic?.getAttribute('id'));
+    expect(style?.getAttribute('font')).toBe('Helvetica');
+    expect(style?.hasAttribute('fontFace')).toBe(false);
+  });
+
+  it('names a caption font family and its weight on the title', () => {
+    const root = fcpxml(
+      doc([
+        { id: 'v0', clips: [media('a', 0, 0, 5)] },
+        {
+          id: 'captions',
+          clips: [
+            textClip({
+              id: 't1',
+              text: 'Bold',
+              startSec: 1,
+              durationSec: 2,
+              style: { fontFamily: 'Montserrat', fontWeight: 900 },
+            }),
+          ],
+        },
+      ]),
+    );
+    const style = all(one(root, 'title'), 'text-style')[1];
+    expect(style?.getAttribute('font')).toBe('Montserrat');
+    expect(style?.getAttribute('fontFace')).toBe('Black');
   });
 
   it('places a title by its margin, as the mp4 does', () => {
@@ -292,6 +318,31 @@ describe('interchange — FCPXML', () => {
     const position = all(title, 'param').find((p) => p.getAttribute('name') === 'Position');
     // 1080/2 − 480 − 54/2 = 33 px below center.
     expect(position?.getAttribute('value')).toBe('0 -33');
+  });
+
+  it('places a title with a baseline by its capitals, around 0.35 em above it', () => {
+    const root = fcpxml(
+      doc([
+        { id: 'v0', clips: [media('a', 0, 20, 30)] },
+        {
+          id: 'cards',
+          clips: [
+            textClip({
+              id: 't1',
+              text: 'Alex Rivera',
+              startSec: 1,
+              durationSec: 2,
+              style: { anchor: 'top-left', fontSize: 60, margin: { x: 52, y: 40 }, baselineY: 600 },
+            }),
+          ],
+        },
+      ]),
+    );
+    const position = all(one(root, 'title'), 'param').find(
+      (p) => p.getAttribute('name') === 'Position',
+    );
+    // x: −(1920/2 − 52); y: 1080/2 − (600 − 0.35 × 60) = −39.
+    expect(position?.getAttribute('value')).toBe('-908 -39');
   });
 
   it('keeps one title across a transition, in output time', () => {
@@ -552,6 +603,65 @@ describe('interchange — FCPXML', () => {
     );
     expect(out.notes.join(' ')).toMatch(/background boxes/i);
   });
+
+  it('notes outlines and shadows it drops, and writes capitals as drawn', () => {
+    const out = exportAs(
+      'fcpxml',
+      doc([
+        { id: 'v0', clips: [media('a', 0, 0, 5)] },
+        {
+          id: 'captions',
+          clips: [
+            textClip({
+              id: 't',
+              text: 'Hi there',
+              startSec: 0,
+              durationSec: 1,
+              style: {
+                outline: { width: 6, color: 'black' },
+                shadow: { x: 6, y: 6, color: 'black' },
+                uppercase: true,
+              },
+            }),
+          ],
+        },
+      ]),
+    );
+    expect(out.notes.join(' ')).toMatch(/outlines and shadows aren't carried/i);
+    expect(out.notes.join(' ')).not.toMatch(/background boxes/i);
+    expect(out.files[0]?.content).toContain('>HI THERE</text-style>');
+    expect(out.notes.join(' ')).not.toMatch(/word highlights/i);
+  });
+
+  it('notes word highlights and pop-ins it drops', () => {
+    const titled = (style: Parameters<typeof textClip>[0]['style']) =>
+      exportAs(
+        'fcpxml',
+        doc([
+          { id: 'v0', clips: [media('a', 0, 0, 5)] },
+          {
+            id: 'captions',
+            clips: [
+              textClip({
+                id: 't',
+                text: 'Hi there',
+                startSec: 0,
+                durationSec: 1,
+                words: [
+                  { text: 'Hi', startSec: 0 },
+                  { text: 'there', startSec: 0.4 },
+                ],
+                style,
+              }),
+            ],
+          },
+        ]),
+      ).notes.join(' ');
+    expect(titled({ highlight: { color: '#FFE600' } })).toMatch(
+      /word highlights and pop-ins aren't carried/i,
+    );
+    expect(titled({ pop: true })).toMatch(/word highlights and pop-ins aren't carried/i);
+  });
 });
 
 describe('interchange — loudness', () => {
@@ -591,6 +701,23 @@ describe('interchange — refusals', () => {
       withEffect({ type: 'chromaKey', color: 'green', similarity: 0.3, blend: 0.1 }),
       /chromaKey/,
     );
+  });
+
+  it('refuses a split edit, for both editors', () => {
+    const split = doc([
+      {
+        id: 'v0',
+        clips: [
+          media('a', 0, 0, 3),
+          {
+            ...mediaClip({ id: 'b', mediaId: B, startSec: 3, sourceInSec: 2, sourceOutSec: 5 }),
+            pictureOffsetSec: -1,
+          },
+        ],
+      },
+    ]);
+    refuse(split, /"b" is a split edit .*Export an mp4/);
+    expect(() => exportAs('xmeml', split, MEDIA)).toThrow(/split edit/);
   });
 
   it('refuses a fade in and out that overlap', () => {
@@ -652,6 +779,24 @@ describe('interchange — refusals', () => {
     refuse(transformed({ opacity: 0.5 }), /rotated or partly transparent/);
   });
 
+  it('refuses a moving zoom, naming the fix', () => {
+    const moving = doc([
+      {
+        id: 'v0',
+        clips: [
+          mediaClip({
+            id: 'a',
+            mediaId: A,
+            startSec: 0,
+            sourceOutSec: 3,
+            transform: { fit: 'cover', motion: { scale: 1.2, fromSec: 0, toSec: 3 } },
+          }),
+        ],
+      },
+    ]);
+    refuse(moving, /zooms over time \(from 1 to 1\.2\).*framing a --reset/);
+  });
+
   it('refuses framing that crops or moves a clip of another shape', () => {
     const one = (canvas: Partial<Composition>, transform?: Record<string, number>): Composition =>
       doc(
@@ -665,6 +810,53 @@ describe('interchange — refusals', () => {
       );
     refuse(one({ width: 1080, height: 1920, fit: 'cover' }), /Clip "a" is reframed \(cover/);
     refuse(one({ width: 1080, height: 1920 }, { x: 0 }), /reframed/);
+  });
+
+  it('refuses blurred fill on the timeline or a clip, naming the fix for each, in both formats', () => {
+    const one = (canvas: Partial<Composition>, transform?: Record<string, unknown>): Composition =>
+      doc(
+        [
+          {
+            id: 'v0',
+            clips: [mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: 3, transform })],
+          },
+        ],
+        canvas,
+      );
+    const timelineFix =
+      /fit blur.*Export an mp4, or set the timeline to contain \(clip timeline reframe <shape> --fit contain\)/;
+    const clipFix =
+      /fit blur.*Export an mp4, or set the clip to contain \(clip timeline framing a --fit contain\)/;
+    for (const format of ['fcpxml', 'xmeml'] as const) {
+      const canvasBlur = one({ width: 1080, height: 1920, fit: 'blur' });
+      expect(() => exportAs(format, canvasBlur)).toThrow(timelineFix);
+      const clipBlur = one({ width: 1080, height: 1920 }, { fit: 'blur' });
+      expect(() => exportAs(format, clipBlur)).toThrow(clipFix);
+      // Either fix carries the clip whole and centered.
+      expect(() =>
+        exportAs(format, one({ width: 1080, height: 1920, fit: 'blur' }, { fit: 'contain' })),
+      ).not.toThrow();
+      expect(() => exportAs(format, one({ width: 1080, height: 1920 }))).not.toThrow();
+    }
+  });
+
+  it('gives a working clip repair when blurred fill is zoomed or off-center', () => {
+    for (const transform of [{ scale: 1.3 }, { x: 0 }, { fit: 'blur', y: 1 }] as const) {
+      const clip = mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: 3, transform });
+      const comp = doc([{ id: 'v0', clips: [clip] }], {
+        fit: 'fit' in transform ? 'cover' : 'blur',
+      });
+      const repaired = applyOps(
+        comp,
+        planFraming(comp, { clipId: 'a', reset: true, fit: 'contain' }),
+      );
+      for (const format of ['fcpxml', 'xmeml'] as const) {
+        expect(() => exportAs(format, comp)).toThrow(
+          /clip timeline framing a --reset --fit contain/,
+        );
+        expect(() => exportAs(format, repaired)).not.toThrow();
+      }
+    }
   });
 
   it('carries a clip whole and centered, and refuses cover even on the same shape', () => {

@@ -1,0 +1,3 @@
+# The moving-zoom refusal's framing command omits the timeline
+
+When an edit on a named timeline (`clip timeline reframe 16:9 --fit blur --timeline cut`, or `clip timeline target youtube --timeline cut`) is refused because a clip with a moving zoom would take a fit other than cover from the canvas, the error suggests `clip timeline framing <clipId> --fit cover` without `--timeline cut`. Run as printed, it edits `main`, and changes a clip there if the id exists. The message is built in `assertMotionFills` (`src/timeline/compile.ts`), which doesn't know the timeline; the CLI could add `--timeline` to the hint, or the hint could name the timeline.

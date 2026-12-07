@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { emptyComposition } from '../src/timeline/composition.js';
+import { emptyComposition, findClip } from '../src/timeline/composition.js';
 import {
   applyVerbs,
   CompositionConflictError,
@@ -11,7 +11,14 @@ import {
   readDocOpLog,
   undoLastDocOp,
 } from '../src/timeline/document-store.js';
-import { applyOps, type CompositionOp, mediaClip, videoTrack } from '../src/timeline/ops.js';
+import {
+  applyOps,
+  type CompositionOp,
+  mediaClip,
+  textClip,
+  videoTrack,
+} from '../src/timeline/ops.js';
+import { ReframeError } from '../src/timeline/reframe.js';
 import type { MediaId } from '../src/timeline/schema.js';
 import { type Transcript, TranscriptError } from '../src/timeline/transcript.js';
 import {
@@ -89,6 +96,148 @@ describe('lowerVerb', () => {
         clip: { kind: 'text', text: 'hi', durationSec: 3, style: { color: 'red' } },
       },
     ]);
+  });
+
+  it('text verbs take a font family and weight, and warn when the family is not installed', async () => {
+    const warnings: string[] = [];
+    const warned: VerbContext = { ...ctx(), warn: (w) => warnings.push(w) };
+    const family = 'Not An Installed Family';
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'add_text', text: 'hi', durationSec: 3, fontFamily: family, fontWeight: 900 },
+        warned,
+      ),
+    ).toMatchObject([
+      { op: 'addTrack' },
+      { op: 'addClip', clip: { style: { fontFamily: family, fontWeight: 900 } } },
+    ]);
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'edit_text', clipId: 't1', fontFamily: null, fontWeight: null },
+        warned,
+      ),
+    ).toEqual([{ op: 'setText', clipId: 't1', style: { fontFamily: null, fontWeight: null } }]);
+    expect(warnings).toEqual([expect.stringMatching(/^Not An Installed Family isn't installed/)]);
+    // An edit of a clip that keeps its family warns from the clip's own font and text.
+    const styled = applyOps(empty, [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({
+          id: 't1',
+          text: 'hi',
+          startSec: 0,
+          durationSec: 2,
+          style: { fontFamily: family },
+        }),
+      },
+    ]);
+    warnings.length = 0;
+    await lowerVerb(styled, { verb: 'edit_text', clipId: 't1', fontWeight: 900 }, warned);
+    await lowerVerb(styled, { verb: 'edit_text', clipId: 't1', color: 'red' }, warned);
+    await lowerVerb(styled, { verb: 'edit_text', clipId: 't1', fontFamily: null }, warned);
+    expect(warnings).toEqual([expect.stringMatching(/^Not An Installed Family isn't installed/)]);
+    expect(
+      EditableVerbSchema.safeParse({ verb: 'edit_text', clipId: 't1', fontWeight: 950 }).success,
+    ).toBe(false);
+  });
+
+  it('edit_text with an anchor drops the baseline a card line is placed by', async () => {
+    const card = applyOps(empty, [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({
+          id: 't1',
+          text: 'Alex Rivera',
+          startSec: 0,
+          durationSec: 2,
+          style: { anchor: 'top-left', baselineY: 1180 },
+        }),
+      },
+    ]);
+    const ops = await lowerVerb(
+      card,
+      { verb: 'edit_text', clipId: 't1', anchor: 'bottom-left' },
+      ctx(),
+    );
+    expect(ops).toEqual([
+      { op: 'setText', clipId: 't1', style: { anchor: 'bottom-left', baselineY: null } },
+    ]);
+    const edited = applyOps(card, ops).tracks[0]?.clips[0];
+    expect(edited?.kind === 'text' && edited.style).toMatchObject({ anchor: 'bottom-left' });
+    expect(edited?.kind === 'text' && 'baselineY' in edited.style).toBe(false);
+    // Any other edit keeps it.
+    expect(await lowerVerb(card, { verb: 'edit_text', clipId: 't1', color: 'red' }, ctx())).toEqual(
+      [{ op: 'setText', clipId: 't1', style: { color: 'red' } }],
+    );
+  });
+
+  it('warns when new text drops the word timings a highlight follows', async () => {
+    const warnings: string[] = [];
+    const warned: VerbContext = { ...ctx(), warn: (w) => warnings.push(w) };
+    const timed = applyOps(empty, [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({
+          id: 't1',
+          text: 'hi there',
+          startSec: 0,
+          durationSec: 2,
+          words: [
+            { text: 'hi', startSec: 0 },
+            { text: 'there', startSec: 0.4 },
+          ],
+          style: { highlight: { color: 'yellow' } },
+        }),
+      },
+    ]);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', text: 'hi there' }, warned);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', color: 'red' }, warned);
+    expect(warnings).toEqual([]);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', text: 'hello there' }, warned);
+    expect(warnings).toEqual([expect.stringMatching(/drops its word timings.*timeline captions/)]);
+    // A box of its own draws the line whole, without the highlight.
+    warnings.length = 0;
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', background: null }, warned);
+    expect(warnings).toEqual([]);
+    await lowerVerb(timed, { verb: 'edit_text', clipId: 't1', background: 'black@0.6' }, warned);
+    expect(warnings).toEqual([expect.stringMatching(/box of its own.*without the word highlight/)]);
+  });
+
+  it('text verbs take an outline, a shadow and capitals, with colors checked', async () => {
+    const look = {
+      outline: { width: 6, color: 'black' },
+      shadow: { x: 4, y: 4, color: 'black@0.5' },
+      uppercase: true,
+    };
+    expect(
+      await lowerVerb(empty, { verb: 'add_text', text: 'hi', durationSec: 1, ...look }, ctx()),
+    ).toMatchObject([{ op: 'addTrack' }, { op: 'addClip', clip: { text: 'hi', style: look } }]);
+    expect(
+      await lowerVerb(
+        empty,
+        { verb: 'edit_text', clipId: 't1', outline: null, shadow: null, uppercase: false },
+        ctx(),
+      ),
+    ).toEqual([
+      { op: 'setText', clipId: 't1', style: { outline: null, shadow: null, uppercase: false } },
+    ]);
+    for (const bad of [
+      { outline: { width: 6, color: 'not-a-color' } },
+      { outline: { width: 0, color: 'black' } },
+      { shadow: { x: 500, y: 0, color: 'black' } },
+    ]) {
+      expect(
+        EditableVerbSchema.safeParse({ verb: 'edit_text', clipId: 't1', ...bad }).success,
+      ).toBe(false);
+    }
   });
 
   it('edit verbs lower 1:1 to ops', async () => {
@@ -193,6 +342,30 @@ describe('cut_words / remove_retakes', () => {
       },
     ]);
     expect(seenIds.at(-1)).toBe('t1');
+  });
+
+  it("cut_words measures the clip's audio at an edge it moves, and passes warnings on", async () => {
+    const calls: [string, number][] = [];
+    const warnings: string[] = [];
+    const ops = await lowerVerb(
+      emptyComposition(),
+      { verb: 'cut_words', clipId: 'c1', fromIndex: 0, toIndex: 1, transcriptId: 't1' },
+      {
+        ...words(),
+        speechLevels: async (_comp, clipId, atSec) => {
+          calls.push([clipId, atSec]);
+          throw new Error('ffmpeg failed');
+        },
+        warn: (message) => warnings.push(message),
+      },
+    );
+    // "go now" is said again right after, so its end looks for the pause
+    // before the restart; its start is the clip's own.
+    expect(calls).toEqual([['c1', 1]]);
+    expect(warnings).toEqual([
+      expect.stringMatching(/^Words 0\.\.1: its audio couldn't be measured/),
+    ]);
+    expect(ops[0]).toMatchObject({ keepRegions: [{ sourceInSec: 1, sourceOutSec: 3 }] });
   });
 
   it('cut_words refuses words outside the clip', async () => {
@@ -303,11 +476,87 @@ describe('reframe and set_framing', () => {
     ]);
   });
 
+  it('reframe refuses contain when a moving clip inherits the canvas fit', async () => {
+    const cover = applyOps(picture, [{ op: 'setCanvas', width: 640, height: 360, fit: 'cover' }]);
+    const pushIn = applyOps(
+      cover,
+      await lowerVerb(
+        cover,
+        { verb: 'apply_preset', preset: 'push-in', fromSec: 0, toSec: 4 },
+        ctx(),
+      ),
+    );
+    const framing = { verb: 'set_framing', clipId: 'c1' } as const;
+    const inherited = applyOps(
+      pushIn,
+      await lowerVerb(pushIn, { ...framing, fit: 'inherit' }, ctx()),
+    );
+    const reframe = { verb: 'reframe', aspect: '16:9' } as const;
+    const contain = { ...reframe, fit: 'contain' } as const;
+    const canvasChange = [{ op: 'setCanvas', fit: 'contain' }];
+
+    await expect(lowerVerb(inherited, contain, ctx())).rejects.toThrow(ReframeError);
+    await expect(lowerVerb(inherited, contain, ctx())).rejects.toThrow(
+      /Clip "c1".*fit contain.*clip timeline framing c1 --fit cover.*--reset/,
+    );
+    await expect(lowerVerb(inherited, { ...reframe, aspect: '1:1' }, ctx())).resolves.toEqual([
+      { op: 'setCanvas', width: 360 },
+    ]);
+    await expect(lowerVerb(pushIn, contain, ctx())).resolves.toEqual(canvasChange);
+    const reset = applyOps(
+      inherited,
+      await lowerVerb(inherited, { ...framing, reset: true }, ctx()),
+    );
+    await expect(lowerVerb(reset, contain, ctx())).resolves.toEqual(canvasChange);
+  });
+
   it('set_framing lowers to a transform on one media clip', async () => {
     expect(
       await lowerVerb(picture, { verb: 'set_framing', clipId: 'c1', scale: 1.3, y: 0 }, ctx()),
     ).toEqual([{ op: 'setTransform', clipId: 'c1', transform: { scale: 1.3, y: 0 } }]);
   });
+
+  it('reframe allows cover on a saved move whose zoom needs a separate edit', async () => {
+    const legacy = applyOps(picture, [
+      {
+        op: 'setTransform',
+        clipId: 'c1',
+        transform: { fit: 'cover', scale: 0.8, motion: { scale: 1.3, fromSec: 0, toSec: 4 } },
+      },
+    ]);
+    await expect(
+      lowerVerb(legacy, { verb: 'reframe', aspect: '1:1', fit: 'contain' }, ctx()),
+    ).resolves.toEqual([{ op: 'setCanvas', width: 1080 }]);
+  });
+
+  it.each(['push-in', 'pull-back'] as const)(
+    'set_framing keeps a %s frame-filling unless it resets the move',
+    async (preset) => {
+      const withMove = applyOps(
+        picture,
+        await lowerVerb(picture, { verb: 'apply_preset', preset, fromSec: 0, toSec: 4 }, ctx()),
+      );
+      const verb = { verb: 'set_framing', clipId: 'c1' } as const;
+      for (const fit of ['contain', 'inherit'] as const) {
+        await expect(lowerVerb(withMove, { ...verb, fit }, ctx())).rejects.toThrow(ReframeError);
+        await expect(lowerVerb(withMove, { ...verb, fit }, ctx())).rejects.toThrow(
+          /Set it to cover .* or remove the move \(--reset\)/,
+        );
+      }
+      await expect(lowerVerb(withMove, { ...verb, scale: 0.8 }, ctx())).rejects.toThrow(
+        /Start and end the move at 1 or tighter/,
+      );
+      expect(await lowerVerb(withMove, { ...verb, scale: 1, x: 0.1 }, ctx())).not.toHaveLength(0);
+      const reset = await lowerVerb(
+        withMove,
+        { ...verb, reset: true, fit: 'contain', scale: 0.8 },
+        ctx(),
+      );
+      const framed = findClip(applyOps(withMove, reset), 'c1')?.clip;
+      expect(framed?.transform).toMatchObject({ fit: 'contain', scale: 0.8 });
+      expect(framed?.transform?.motion).toBeUndefined();
+    },
+  );
 
   it('are editable verbs with bounded positions and zoom', () => {
     expect(EditableVerbSchema.parse({ verb: 'reframe', aspect: '4:5' })).toEqual({
@@ -320,6 +569,20 @@ describe('reframe and set_framing', () => {
       EditableVerbSchema.parse({ verb: 'set_framing', clipId: 'c1', scale: 8 }),
     ).toThrow();
     expect(() => EditableVerbSchema.parse({ verb: 'set_transform', clipId: 'c1' })).toThrow();
+  });
+
+  it('describes the background revealed by zooming out with blurred fill', () => {
+    const { oneOf } = EditableVerbSchema.toJSONSchema();
+    expect(oneOf).toContainEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          verb: expect.objectContaining({ const: 'set_framing' }),
+          scale: expect.objectContaining({
+            description: expect.stringMatching(/below 1.*blurred/i),
+          }),
+        }),
+      }),
+    );
   });
 });
 
@@ -475,5 +738,37 @@ describe('applyVerbs (op-aware + undoable)', () => {
     expect(starts).toEqual([0, 1, 2, 3, 4, 5].map((i) => i * DUR));
     // One undoable entry per landed edit, plus the seeding addTrack.
     expect((await readDocOpLog()).entries).toHaveLength(N + 1);
+  });
+});
+
+describe('apply_preset', () => {
+  const shot = applyOps(emptyComposition({ fit: 'cover' }), [
+    { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+    {
+      op: 'addClip',
+      trackId: 'v0',
+      clip: mediaClip({ id: 'a', mediaId: M, sourceOutSec: 10, startSec: 0 }),
+    },
+  ]);
+
+  it('lowers a preset to its cuts and framing, passing its warnings on', async () => {
+    const warnings: string[] = [];
+    const ops = await lowerVerb(
+      shot,
+      { verb: 'apply_preset', preset: 'punch-in', fromSec: 2, toSec: 5 },
+      { ...ctx(), warn: (w) => warnings.push(w) },
+    );
+    expect(ops.map((o) => o.op)).toEqual(['splitClip', 'splitClip', 'setTransform']);
+    expect(ops[2]).toMatchObject({ transform: { scale: 1.3 } });
+    expect(warnings).toEqual([]);
+  });
+
+  it('is in the MCP vocabulary for ready presets only', () => {
+    const verb = { verb: 'apply_preset', fromSec: 1, toSec: 4 };
+    expect(EditableVerbSchema.safeParse({ ...verb, preset: 'pull-back' }).success).toBe(true);
+    expect(EditableVerbSchema.safeParse({ ...verb, preset: 'split-edit' }).success).toBe(false);
+    expect(EditableVerbSchema.safeParse({ ...verb, preset: 'push-in', scale: 1 }).success).toBe(
+      false,
+    );
   });
 });

@@ -1,16 +1,20 @@
+import { fontFamilyNotes } from './ffmpeg/font.js';
 import { appendOp } from './session/store.js';
 import {
   CaptionError,
+  CaptionStyleNameSchema,
   captionSideMargin,
   DEFAULT_CAPTION_WORDS,
   planCaptions,
 } from './timeline/captions.js';
+import { isHook, isTextCard } from './timeline/cards.js';
 import { invalidColorMessage, isColor } from './timeline/color.js';
 import {
   buildFrameAtPlan,
   checkExportable,
   clipFraming,
   compileTimeline,
+  picturesPastHighlightBudget,
 } from './timeline/compile.js';
 import {
   AnchorSchema,
@@ -20,6 +24,7 @@ import {
   clipEndSec,
   clipsAtTime,
   compositionDuration,
+  drawnText,
   emptyComposition,
   type Fit,
   FitSchema,
@@ -52,6 +57,18 @@ import {
 import { buildMediaMap, buildMediaRefs } from './timeline/media-registry.js';
 import { colorClip, mediaClip, textClip } from './timeline/ops.js';
 import { measureSpeechLevels } from './timeline/pauses.js';
+import { PRESET_CATALOG, PresetNameSchema, planPreset, presetEntry } from './timeline/presets.js';
+import {
+  planRecipe,
+  RECIPE_CATALOG,
+  RecipeNameSchema,
+  type RecipeRangeName,
+  RecipeRangeNameSchema,
+  RecipeTimeRangeSchema,
+  recipeEntry,
+  recipeListing,
+  type TimeRange,
+} from './timeline/recipes.js';
 import {
   AspectSchema,
   type FramingFit,
@@ -65,10 +82,20 @@ import { exportTimelines, runPlan } from './timeline/run-plan.js';
 import { MAIN_TIMELINE, TimelineIdSchema } from './timeline/schema.js';
 import { checkShortTimelines, planShort, type ShortRange } from './timeline/shorts.js';
 import { analyzeSilence, DEFAULT_SENSITIVITY, SensitivitySchema } from './timeline/silence.js';
+import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/split-edit.js';
+import {
+  needsRecordedRates,
+  planTarget,
+  recordedFrameRate,
+  TARGET_CATALOG,
+  TargetNameSchema,
+  TargetPositionSchema,
+  targetEntry,
+} from './timeline/targets.js';
 import {
   clipWords,
   findRetakes,
-  planWordCut,
+  planWordCutInPauses,
   storedTranscriptForClip,
   timelineOutline,
   transcribeClip,
@@ -82,11 +109,12 @@ const TIMELINE_HELP = `clip timeline — build and export a non-destructive comp
 Every command works on the main timeline unless --timeline <id> names another
 (a short made with \`short\` is a timeline of its own).
 
-  clip timeline new [--width W --height H --fps F --background C --fit contain|cover]
+  clip timeline new [--width W --height H --fps F --background C --fit contain|cover|blur]
   clip timeline add-media <path> [<inSec> <outSec>] [--start S] [--track T]
-  clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C]
+  clip timeline add-text <text> <durationSec> [--start S] [--track T] [--font N --color C --anchor A --background C] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase]
   clip timeline add-color <durationSec> [--color C] [--start S] [--track T]
   clip timeline transition <afterClipId> [<kind>] [<durationSec>] [--track T]
+  clip timeline split-edit <clipId> <L|J|none> [--word N] [--transcript <id>] [--offset S] [--dry-run]
   clip timeline trim <clipId> <inSec> <outSec>
   clip timeline move <clipId> <startSec> [--track T]
   clip timeline split <clipId> <atSec>
@@ -96,10 +124,18 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline transcribe [<clipId>] [--sentences] [--from S] [--to S] [--model <model.bin>] [--language <code>]
   clip timeline cut-words <clipId> <fromIndex> <toIndex> [--transcript <id>]
   clip timeline remove-retakes <clipId> [--dry-run] [--transcript <id>]
-  clip timeline captions [<clipId>] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--dry-run]
-  clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]
-  clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
+  clip timeline captions [<clipId>] [--style bold-yellow|clean-box|word-highlight|sentence-highlight|word-box|one-word] [--words N] [--track T] [--font N --color C --anchor A --background C|none --margin PX] [--font-family F --font-weight W] [--outline W[,C] --shadow X,Y[,C] --uppercase] [--dry-run]
+  clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain|blur] [--x 0..1] [--y 0..1] [--dry-run]
+  clip timeline framing <clipId> [--fit cover|contain|blur|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]
+  clip timeline presets [<name>]
+  clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run]
+  clip timeline preset name-tag <fromSec> <toSec> --name N [--role R] [--font-family F] [--dry-run]
+  clip timeline preset end-card <fromSec> <toSec> --name N [--handle H] [--cta C] [--font-family F] [--dry-run]
+  clip timeline preset <hook-title|hook-card> <fromSec> <toSec> --text T [--font-family F] [--dry-run]
+  clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]
   clip timeline loudness <-14|-16|LUFS|off>
+  clip timeline targets [tiktok|reels|shorts|youtube]
+  clip timeline target <tiktok|reels|shorts|youtube> [--x 0..1] [--dry-run]
   clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
   clip timeline list
   clip timeline delete <id>
@@ -116,26 +152,42 @@ Every command works on the main timeline unless --timeline <id> names another
 interface Parsed {
   positional: string[];
   flags: Record<string, string>;
+  hasInvalidTextValue: boolean;
 }
 
 /** Flags that take no value, so they don't swallow the next argument. */
-const BOOLEAN_FLAGS = new Set(['all', 'dry-run', 'reset', 'no-captions', 'replace', 'sentences']);
+const BOOLEAN_FLAGS = new Set([
+  'all',
+  'dry-run',
+  'reset',
+  'no-captions',
+  'replace',
+  'sentences',
+  'uppercase',
+]);
 
 function parseArgs(args: string[]): Parsed {
   const positional: string[] = [];
   const flags: Record<string, string> = {};
+  let hasInvalidTextValue = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? '';
     if (a.startsWith('--') && BOOLEAN_FLAGS.has(a.slice(2))) {
       flags[a.slice(2)] = 'true';
+    } else if (a.startsWith('--text=')) {
+      const value = a.slice('--text='.length);
+      hasInvalidTextValue ||= !value.trim();
+      flags.text = value;
     } else if (a.startsWith('--')) {
-      flags[a.slice(2)] = args[i + 1] ?? '';
+      const value = args[i + 1] ?? '';
+      if (a === '--text') hasInvalidTextValue ||= !value.trim() || /^--\S*$/u.test(value);
+      flags[a.slice(2)] = value;
       i++;
     } else {
       positional.push(a);
     }
   }
-  return { positional, flags };
+  return { positional, flags, hasInvalidTextValue };
 }
 
 function out(value: unknown): void {
@@ -165,14 +217,15 @@ function colorFlag(name: string, value: string | undefined): string | undefined 
 function fitFlag(value: string | undefined): Fit | undefined {
   if (value === undefined) return undefined;
   const parsed = FitSchema.safeParse(value);
-  if (!parsed.success) throw new Error(`--fit must be cover or contain, got "${value}".`);
+  if (!parsed.success) throw new Error(`--fit must be cover, contain or blur, got "${value}".`);
   return parsed.data;
 }
 
 function framingFitFlag(value: string | undefined): FramingFit | undefined {
   if (value === undefined) return undefined;
   const parsed = FramingFitSchema.safeParse(value);
-  if (!parsed.success) throw new Error(`--fit must be cover, contain or inherit, got "${value}".`);
+  if (!parsed.success)
+    throw new Error(`--fit must be cover, contain, blur or inherit, got "${value}".`);
   return parsed.data;
 }
 
@@ -203,6 +256,16 @@ function wordIndex(value: string | undefined): number {
   return n;
 }
 
+/** A recipe's range flag, `<fromSec>-<toSec>` such as `0.3-2.85`. */
+function rangeFlag(range: RecipeRangeName, value: string): TimeRange {
+  const match = /^(\d+(?:\.\d*)?|\.\d+)\s*-\s*(\d+(?:\.\d*)?|\.\d+)$/.exec(value.trim());
+  const parsed = RecipeTimeRangeSchema.safeParse(
+    match && { fromSec: Number(match[1]), toSec: Number(match[2]) },
+  );
+  if (parsed.success) return parsed.data;
+  throw new Error(`--${range} takes <fromSec>-<toSec>, such as 0.3-2.85, got "${value}".`);
+}
+
 /** `off`, or a loudness target within the export's range. */
 function loudnessValue(value: string, usage: string): number | null {
   if (value === 'off') return null;
@@ -213,6 +276,64 @@ function loudnessValue(value: string, usage: string): number | null {
     );
   }
   return parsed.data;
+}
+
+/** `--font-family` and `--font-weight`, checked, as text style fields. */
+function fontFlags(flags: Record<string, string>): Pick<TextStyle, 'fontFamily' | 'fontWeight'> {
+  const face: Pick<TextStyle, 'fontFamily' | 'fontWeight'> = {};
+  if (flags['font-family']) face.fontFamily = flags['font-family'];
+  const weight = optionalNum('font-weight', flags['font-weight']);
+  if (weight !== undefined) {
+    if (!Number.isInteger(weight) || weight < 100 || weight > 900) {
+      throw new Error(
+        `--font-weight must be a whole number from 100 to 900 (700 is bold), got "${flags['font-weight']}".`,
+      );
+    }
+    face.fontWeight = weight;
+  }
+  return face;
+}
+
+/** `--outline W[,COLOR]`, `--shadow X,Y[,COLOR]` and `--uppercase`; colors default to black. */
+function lookFlags(
+  flags: Record<string, string>,
+): Pick<TextStyle, 'outline' | 'shadow' | 'uppercase'> {
+  const look: Pick<TextStyle, 'outline' | 'shadow' | 'uppercase'> = {};
+  const whole = (flag: string, value: string | undefined, min: number, max: number): number => {
+    const n = Number(value);
+    if (!value?.trim() || !Number.isInteger(n) || n < min || n > max) {
+      throw new Error(`--${flag} takes whole numbers from ${min} to ${max}, got "${flags[flag]}".`);
+    }
+    return n;
+  };
+  const fields = (flag: string, count: number, usage: string): string[] => {
+    const parts = (flags[flag] ?? '').split(',');
+    if (!flags[flag]?.trim() || parts.length < count || parts.length > count + 1) {
+      throw new Error(`--${flag} takes ${usage}, got "${flags[flag]}".`);
+    }
+    return parts;
+  };
+  if (flags.outline !== undefined) {
+    const [width, color] = fields('outline', 1, 'a width and an optional color (6 or 6,black)');
+    look.outline = {
+      width: whole('outline', width, 1, 40),
+      color: colorFlag('outline', color) ?? 'black',
+    };
+  }
+  if (flags.shadow !== undefined) {
+    const [x, y, color] = fields(
+      'shadow',
+      2,
+      'x,y offsets and an optional color (4,4 or 4,4,black)',
+    );
+    look.shadow = {
+      x: whole('shadow', x, -100, 100),
+      y: whole('shadow', y, -100, 100),
+      color: colorFlag('shadow', color) ?? 'black',
+    };
+  }
+  if (flags.uppercase) look.uppercase = true;
+  return look;
 }
 
 /** A short, human-readable label for a clip (for `show` / `at`). */
@@ -303,6 +424,9 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (flags.color) style.color = flags.color;
       if (flags.background) style.background = flags.background;
       if (flags.anchor) style.anchor = flags.anchor;
+      const face = fontFlags(flags);
+      const look = lookFlags(flags);
+      Object.assign(style, face, look);
       const clip = textClip({
         id: makeClipId(),
         text,
@@ -313,7 +437,16 @@ export async function runTimeline(args: string[]): Promise<void> {
       await mutateComposition([...ensureTrack(comp, trackId), { op: 'addClip', trackId, clip }], {
         timeline,
       });
-      out({ added: 'text', clipId: clip.id, trackId, startSec: start });
+      const notes = fontFamilyNotes({ family: face.fontFamily, weight: face.fontWeight }, [
+        drawnText(text, look),
+      ]);
+      out({
+        added: 'text',
+        clipId: clip.id,
+        trackId,
+        startSec: start,
+        ...(notes.length > 0 ? { warnings: notes } : {}),
+      });
       return;
     }
 
@@ -448,7 +581,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       const [shape] = positional;
       if (!shape) {
         throw new Error(
-          'Usage: clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain] [--x 0..1] [--y 0..1] [--dry-run]',
+          'Usage: clip timeline reframe <9:16|1:1|4:5|16:9|WxH> [--fit cover|contain|blur] [--x 0..1] [--y 0..1] [--dry-run]',
         );
       }
       const aspect = AspectSchema.safeParse(shape);
@@ -479,7 +612,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       const [clipId] = positional;
       if (!clipId) {
         throw new Error(
-          'Usage: clip timeline framing <clipId> [--fit cover|contain|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]',
+          'Usage: clip timeline framing <clipId> [--fit cover|contain|blur|inherit] [--scale 0.1..4] [--x 0..1] [--y 0..1] [--reset]',
         );
       }
       const comp = await readComposition(timeline);
@@ -506,6 +639,161 @@ export async function runTimeline(args: string[]): Promise<void> {
       return;
     }
 
+    case 'presets': {
+      const [name] = positional;
+      if (name === undefined) {
+        out({
+          presets: PRESET_CATALOG.map(({ name, status, summary }) => ({ name, status, summary })),
+          recipes: RECIPE_CATALOG.map(({ name, summary }) => ({ name, summary })),
+          more: 'clip timeline presets <name> shows when to use one, its rule and defaults; for a recipe, its beats and what it takes.',
+        });
+        return;
+      }
+      const recipe = recipeEntry(name);
+      if (recipe) {
+        out(recipeListing(recipe));
+        return;
+      }
+      const entry = presetEntry(name);
+      if (!entry) {
+        throw new Error(
+          `No preset "${name}". Presets: ${PRESET_CATALOG.map((p) => p.name).join(', ')}. Recipes: ${RECIPE_CATALOG.map((r) => r.name).join(', ')}.`,
+        );
+      }
+      out(entry);
+      return;
+    }
+
+    case 'preset': {
+      if (parsed.hasInvalidTextValue) {
+        throw new Error(
+          '--text needs a value. Use --text=VALUE for text that looks like an option.',
+        );
+      }
+      const [name, fromArg, toArg] = positional;
+      const isHookPreset = isHook(name ?? '');
+      const cardFlags = ['--name', '--role', '--handle', '--cta', '--font-family'];
+      const presetFlags = [...cardFlags, '--timeline', '--scale', '--dry-run'];
+      for (const [index, flag] of args.entries()) {
+        const value = args[index + 1];
+        if (
+          cardFlags.includes(flag) &&
+          (!value?.trim() ||
+            presetFlags.includes(value) ||
+            (isHookPreset && (value === '--text' || value.startsWith('--text='))))
+        ) {
+          throw new Error(`${flag} needs a value.`);
+        }
+      }
+      const usage =
+        'Usage: clip timeline preset <punch-in|push-in|pull-back> <fromSec> <toSec> [--scale N] [--dry-run], or name-tag <fromSec> <toSec> --name N [--role R], or end-card <fromSec> <toSec> --name N [--handle H] [--cta C], or <hook-title|hook-card> <fromSec> <toSec> --text T (cards and hooks also take --font-family F)';
+      const own = presetEntry(name ?? '');
+      if (own?.status === 'own-command') throw new Error(`${own.name}: ${own.lowersTo}`);
+      if (recipeEntry(name ?? '')) {
+        throw new Error(
+          `${name} is a recipe: run clip timeline recipe ${name} (see clip timeline presets ${name}).`,
+        );
+      }
+      const preset = PresetNameSchema.safeParse(name);
+      if (!preset.success || fromArg === undefined || toArg === undefined) {
+        throw new Error(usage);
+      }
+      const comp = await readComposition(timeline);
+      const media = isTextCard(preset.data) ? undefined : await buildMediaMap();
+      const plan = await planPreset(
+        comp,
+        {
+          preset: preset.data,
+          fromSec: num(fromArg, Number.NaN),
+          toSec: num(toArg, Number.NaN),
+          scale: optionalNum('scale', flags.scale),
+          name: flags.name,
+          role: flags.role,
+          handle: flags.handle,
+          cta: flags.cta,
+          text: flags.text,
+          fontFamily: flags['font-family'],
+        },
+        async (doc, clipId, aroundSec) => {
+          const clip = findClip(doc, clipId)?.clip;
+          const info = clip?.kind === 'media' ? media?.get(clip.mediaId) : undefined;
+          return info?.hasAudio ? measureSpeechLevels(info.path, aroundSec) : null;
+        },
+      );
+      const { ops: _ops, ...report } = plan;
+      if (flags['dry-run']) {
+        out({ ...report, applied: false, dryRun: true });
+        return;
+      }
+      // The audio was measured outside the write lock; reject if the doc moved since.
+      const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
+      out({ ...report, applied: true, rev: doc.rev });
+      return;
+    }
+
+    case 'recipe': {
+      const textFlags = ['--name', '--role', '--handle', '--cta', '--font-family'];
+      const rangeFlags = RecipeRangeNameSchema.options.map((r) => `--${r}`);
+      const valueFlags = [...textFlags, ...rangeFlags, '--end-card', '--timeline'];
+      // The shared parser can swallow a mistyped dry-run option and allow a write.
+      for (let index = 0; index < args.length; index++) {
+        const flag = args[index] ?? '';
+        if (!flag.startsWith('--') || flag === '--dry-run') continue;
+        if (!valueFlags.includes(flag)) throw new Error(`Unknown recipe option "${flag}".`);
+        const value = args[index + 1];
+        if (!value?.trim() || /^-(?:-|[a-z])\S*$/i.test(value)) {
+          throw new Error(`${flag} needs a value.`);
+        }
+        index++;
+      }
+      const [name, ...extra] = positional;
+      const recipe = RecipeNameSchema.safeParse(name);
+      if (!recipe.success || extra.length > 0) {
+        throw new Error(
+          'Usage: clip timeline recipe <talking-head|explainer|word-pop> [--hook F-T] [--key F-T] [--reveal F-T] [--tag F-T] --end-card SEC --name N [--role R] [--handle H] [--cta C] [--font-family F] [--dry-run]. clip timeline presets <recipe> lists its beats and the ranges it takes.',
+        );
+      }
+      const ranges: Partial<Record<RecipeRangeName, TimeRange>> = {};
+      for (const range of RecipeRangeNameSchema.options) {
+        const value = flags[range];
+        if (value !== undefined) ranges[range] = rangeFlag(range, value);
+      }
+      const comp = await readComposition(timeline);
+      const media = await buildMediaMap();
+      const plan = await planRecipe(
+        comp,
+        {
+          recipe: recipe.data,
+          ...ranges,
+          endCardSec: optionalNum('end-card', flags['end-card']),
+          name: flags.name,
+          role: flags.role,
+          handle: flags.handle,
+          cta: flags.cta,
+          fontFamily: flags['font-family'],
+        },
+        {
+          transcript: (doc, clipId, transcriptId) =>
+            storedTranscriptForClip(doc, clipId, media, transcriptId),
+          levels: async (doc, clipId, aroundSec) => {
+            const clip = findClip(doc, clipId)?.clip;
+            const info = clip?.kind === 'media' ? media.get(clip.mediaId) : undefined;
+            return info?.hasAudio ? measureSpeechLevels(info.path, aroundSec) : null;
+          },
+        },
+      );
+      const { ops: _ops, warnings, ...report } = plan;
+      const reply = { ...report, ...(warnings.length > 0 ? { warnings } : {}) };
+      if (flags['dry-run']) {
+        out({ ...reply, applied: false, dryRun: true });
+        return;
+      }
+      // The audio and transcripts were read outside the write lock; reject if the doc moved since.
+      const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
+      out({ ...reply, applied: true, rev: doc.rev });
+      return;
+    }
+
     case 'loudness': {
       const [value] = positional;
       const usage = 'Usage: clip timeline loudness <LUFS, e.g. -14 or -16 | off>';
@@ -521,6 +809,77 @@ export async function runTimeline(args: string[]): Promise<void> {
         timeline,
       });
       out({ loudness: doc.loudness, applied: true, rev: doc.rev });
+      return;
+    }
+
+    case 'targets': {
+      const [name, ...extra] = positional;
+      const hasUnsupportedOption = args.some((arg) => arg.startsWith('--') && arg !== '--timeline');
+      if (extra.length > 0 || hasUnsupportedOption) {
+        throw new Error(`Usage: clip timeline targets [${TargetNameSchema.options.join('|')}]`);
+      }
+      if (name === undefined) {
+        out({
+          targets: TARGET_CATALOG.map(({ name, platform, summary }) => ({
+            name,
+            platform,
+            summary,
+          })),
+          more: 'clip timeline targets <name> shows what one sets, what it warns about and its sources.',
+        });
+        return;
+      }
+      const entry = targetEntry(name);
+      if (!entry) {
+        throw new Error(
+          `No target "${name}". Targets: ${TARGET_CATALOG.map((t) => t.name).join(', ')}.`,
+        );
+      }
+      out(entry);
+      return;
+    }
+
+    case 'target': {
+      // The shared parser can swallow a mistyped dry-run option and allow a write.
+      let x: number | undefined;
+      for (let index = 0; index < args.length; index++) {
+        const flag = args[index] ?? '';
+        if (!flag.startsWith('--') || flag === '--dry-run') continue;
+        if (flag !== '--x' && flag !== '--timeline') {
+          throw new Error(`Unknown target option "${flag}".`);
+        }
+        const value = args[index + 1];
+        if (!value?.trim() || /^-(?:-|[a-z])\S*$/i.test(value)) {
+          throw new Error(`${flag} needs a value.`);
+        }
+        if (flag === '--timeline') {
+          timelineId(value);
+        } else {
+          const position = TargetPositionSchema.safeParse(optionalNum('x', value));
+          if (!position.success) throw new Error('--x must be between 0 and 1.');
+          x = position.data;
+        }
+        index++;
+      }
+      const [name, ...extra] = positional;
+      const target = TargetNameSchema.safeParse(name);
+      if (!target.success || extra.length > 0) {
+        throw new Error(
+          `Usage: clip timeline target <${TargetNameSchema.options.join('|')}> [--x 0..1] [--dry-run]`,
+        );
+      }
+      const comp = await readComposition(timeline);
+      const refs = needsRecordedRates(comp, target.data) ? await buildMediaRefs() : undefined;
+      const plan = planTarget(comp, { target: target.data, x }, (mediaId) =>
+        recordedFrameRate(refs?.get(mediaId)),
+      );
+      const { ops, ...report } = plan;
+      if (flags['dry-run'] || ops.length === 0) {
+        out({ ...report, applied: false, ...(flags['dry-run'] ? { dryRun: true } : {}) });
+        return;
+      }
+      const doc = await mutateComposition(ops, { expectedBaseRev: comp.rev, timeline });
+      out({ ...report, applied: true, rev: doc.rev });
       return;
     }
 
@@ -699,27 +1058,85 @@ export async function runTimeline(args: string[]): Promise<void> {
       const ranges = isCutWords
         ? [{ fromIndex: num(from, 0), toIndex: num(to, 0) }]
         : findRetakes(clipWords(transcript, clip));
-      const op = planWordCut(comp, clip, transcript, ranges, { media });
+      const info = media.get(clip.mediaId);
+      const warnings: string[] = [];
+      const op = await planWordCutInPauses(comp, clip, transcript, ranges, {
+        media,
+        levels: async (atSec) => (info?.hasAudio ? measureSpeechLevels(info.path, atSec) : null),
+        warn: (message) => warnings.push(message),
+      });
+      const warned = warnings.length > 0 ? { warnings } : {};
       if (!op) {
         out({ clipId, applied: false, ranges, message: 'Nothing to cut in this clip.' });
         return;
       }
       if (flags['dry-run']) {
-        out({ clipId, applied: false, dryRun: true, ranges });
+        out({ clipId, applied: false, dryRun: true, ranges, ...warned });
         return;
       }
       // The transcript was read outside the write lock; reject if the doc moved since.
       const doc = await mutateComposition([op], { expectedBaseRev: comp.rev, timeline });
-      out({ clipId, applied: true, ranges, rev: doc.rev });
+      out({ clipId, applied: true, ranges, rev: doc.rev, ...warned });
+      return;
+    }
+
+    case 'split-edit': {
+      const [clipId, kindArg] = positional;
+      const kind = SplitEditKindSchema.safeParse(kindArg);
+      if (!clipId || !kind.success) {
+        throw new Error(
+          'Usage: clip timeline split-edit <clipId> <L|J|none> [--word N] [--transcript <id>] [--offset S] [--dry-run]',
+        );
+      }
+      const comp = await readComposition(timeline);
+      const media = await buildMediaMap();
+      const plan = await planSplitEdit(
+        comp,
+        {
+          clipId,
+          kind: kind.data,
+          wordIndex: optionalNum('word', flags.word),
+          transcriptId: flags.transcript || undefined,
+          offsetSec: optionalNum('offset', flags.offset),
+        },
+        {
+          transcript: (doc, id, transcriptId) =>
+            storedTranscriptForClip(doc, id, media, transcriptId),
+          media: async () => media,
+        },
+      );
+      if (flags['dry-run'] || plan.ops.length === 0) {
+        out({
+          clipId,
+          applied: false,
+          ...(flags['dry-run'] ? { dryRun: true } : {}),
+          notes: plan.notes,
+        });
+        return;
+      }
+      // The transcript was read outside the write lock; reject if the doc moved since.
+      const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
+      out({ clipId, applied: true, notes: plan.notes, rev: doc.rev });
       return;
     }
 
     case 'captions': {
       const [clipId] = positional;
-      const maxWords = num(flags.words, DEFAULT_CAPTION_WORDS);
-      if (!Number.isInteger(maxWords) || maxWords < 1 || maxWords > 12) {
+      // Absent, the style's count or the default applies.
+      const maxWords = optionalNum('words', flags.words);
+      if (
+        maxWords !== undefined &&
+        (!Number.isInteger(maxWords) || maxWords < 1 || maxWords > 12)
+      ) {
         throw new CaptionError(
           `--words must be a whole number from 1 to 12, got "${flags.words}".`,
+        );
+      }
+      const preset =
+        flags.style !== undefined ? CaptionStyleNameSchema.safeParse(flags.style) : undefined;
+      if (preset && !preset.success) {
+        throw new CaptionError(
+          `--style must be one of ${CaptionStyleNameSchema.options.join(', ')}, got "${flags.style}".`,
         );
       }
       const style: Partial<TextStyle> = {};
@@ -728,6 +1145,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (flags.background)
         style.background = flags.background === 'none' ? null : flags.background;
       if (flags.anchor) style.anchor = AnchorSchema.parse(flags.anchor);
+      Object.assign(style, fontFlags(flags), lookFlags(flags));
       const comp = await readComposition(timeline);
       const margin = optionalNum('margin', flags.margin);
       if (margin !== undefined) {
@@ -746,11 +1164,17 @@ export async function runTimeline(args: string[]): Promise<void> {
           transcriptId: flags.transcript || undefined,
           maxWords,
           track: flags.track,
+          preset: preset?.data,
           style,
         },
         (id, transcriptId) => storedTranscriptForClip(comp, id, media, transcriptId),
       );
-      const report = { captions: plan.captions, clipIds: plan.clipIds, track: plan.track };
+      const report = {
+        captions: plan.captions,
+        clipIds: plan.clipIds,
+        track: plan.track,
+        ...(plan.warnings.length > 0 ? { warnings: plan.warnings } : {}),
+      };
       if (flags['dry-run'] || plan.ops.length === 0) {
         out({ ...report, applied: false, ...(flags['dry-run'] ? { dryRun: true } : {}) });
         return;
@@ -786,6 +1210,7 @@ export async function runTimeline(args: string[]): Promise<void> {
               durationSec: clipDuration(c),
               label: clipLabel(c),
               ...(framing ? { framing } : {}),
+              ...splitEditOf(c),
             };
           }),
           transitions: t.transitions.map((tr) => ({
@@ -928,12 +1353,14 @@ export async function runTimeline(args: string[]): Promise<void> {
       const finalOutput = output ? resolveInput(output) : newOutputPath('timeline-export', 'mp4');
       const plan = compileTimeline(comp, { media, dir: getWorkspace(), output: finalOutput });
       const result = await runPlan(plan);
+      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       out({
         exported: result.output,
         steps: result.steps,
         durationSec: plan.durationSec,
         durationMs: result.durationMs,
         ...(result.loudness ? { loudness: result.loudness } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       });
       return;
     }

@@ -1,7 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fontFileFor } from '../src/ffmpeg/font.js';
+import { textWidthEm } from '../src/timeline/captions.js';
 import {
   type Composition,
   emptyComposition,
@@ -33,6 +35,7 @@ import {
 } from '../src/timeline/shorts.js';
 import { NoTranscriptError, type Transcript, TranscriptError } from '../src/timeline/transcript.js';
 import { EditableVerbSchema, lowerVerb, type VerbContext } from '../src/timeline/verbs.js';
+import { drawnWidths, metricFont } from './font-fixtures.js';
 
 const M = 'm_aaaaaaaaaaaa' as MediaId;
 const N = 'm_bbbbbbbbbbbb' as MediaId;
@@ -170,6 +173,20 @@ describe('planShort: cut from the source timeline', () => {
     ]);
     expect(addedClips(short.ops).map((c) => c.startSec)).toEqual([0, 0.95, 2.75]);
     expect(short.durationSec).toBe(4.35);
+  });
+
+  it('warns that a split edit on the source plays straight in the short', async () => {
+    const cut = applyOps(
+      sourceOf([clipOf('c1', 0, 3.7, 0), clipOf('c2', 3.9, 5.7, 3.7), clipOf('c3', 5.9, 12, 5.5)]),
+      [{ op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.5 }],
+    );
+    const short = await plan(cut, { ranges: [{ clipId: 'c2', fromIndex: 2, toIndex: 6 }] });
+    expect(short.warnings).toContain(
+      'The L-cut into "c2" on the source timeline plays as a straight cut in the short; make it again on the short (split_edit) to keep it.',
+    );
+    expect(addedClips(short.ops).every((c) => c.kind === 'media' && !c.pictureOffsetSec)).toBe(
+      true,
+    );
   });
 
   it('refuses words that were cut out of the source timeline', async () => {
@@ -632,7 +649,9 @@ describe('planShort: edges in the pauses', () => {
     );
     expect(short.pieces.at(-1)?.sourceOutSec).toBe(5.7);
     const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
-    expect(texts).toEqual(['w3', 'w4', 'w5']);
+    // w5 is squeezed against the cut, 10 ms after w4: within one frame, so the
+    // two share a caption instead of leaving w4 a sliver no export shows.
+    expect(texts).toEqual(['w3', 'w4 w5']);
   });
 
   it('keeps a one-word range whose word whisper places past its cut', async () => {
@@ -664,7 +683,7 @@ describe('planShort: edges in the pauses', () => {
     expect(short.pieces).toEqual([{ mediaId: M, sourceInSec: 5.47, sourceOutSec: 5.7 }]);
   });
 
-  it('keeps both captions when the last two words crowd the cut', async () => {
+  it('keeps both words when the last two crowd the cut', async () => {
     // Cut at 6.0; whisper puts the last two words at 5.99 and 6.1.
     const transcript = transcriptOf(M, [
       [0.3, 1.3],
@@ -692,7 +711,9 @@ describe('planShort: edges in the pauses', () => {
     );
     expect(short.pieces.at(-1)?.sourceOutSec).toBe(6);
     const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
-    expect(texts).toEqual(['w3', 'w4', 'w5']);
+    // w4 and w5 are squeezed into the last frame before the cut: their
+    // caption starts a frame before it, and holds both.
+    expect(texts).toEqual(['w3', 'w4 w5']);
   });
 
   it('keeps the caption of a last word whisper places past the cut', async () => {
@@ -859,5 +880,121 @@ describe('make_short on the store', () => {
   it('refuses to make a short on main', async () => {
     await resetComposition(sourceOf([clipOf('c1', 0, 30, 0)]));
     await expect(applyVerbs([makeShort], ctx)).rejects.toBeInstanceOf(ShortError);
+  });
+});
+
+describe('planShort: captions in a transcript that mixes scripts', () => {
+  let dir: string;
+  let saved: string | undefined;
+  let wideLatin: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-short-mixed-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    // Latin only, and wider than the estimate for every character.
+    wideLatin = join(dir, 'wide-latin.ttf');
+    await writeFile(wideLatin, metricFont([[0x20, 0x7e, 0.9]]));
+    process.env.MAKEMYCLIP_FALLBACK_FONT = wideLatin;
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  /** Words 0.4 s apart from `startSec`, each 0.35 s long. */
+  const said = (text: string, startSec: number): Transcript['words'] =>
+    text.split(' ').map((t, i) => ({
+      text: t,
+      startSec: Math.round((startSec + i * 0.4) * 1000) / 1000,
+      endSec: Math.round((startSec + i * 0.4 + 0.35) * 1000) / 1000,
+    }));
+
+  /** English from 1 s to 5.75 s, Japanese from 7 s to 8.15 s, English again from 9.5 s. */
+  const MIXED: Transcript = {
+    ...transcriptOf(M, []),
+    words: [
+      ...said('these words make a caption that runs much longer than it should.', 1),
+      ...said('今日は 晴れ です。', 7),
+      ...said('and then more words follow after the japanese line here', 9.5),
+    ],
+  };
+  const LAST = MIXED.words.length - 1;
+
+  async function captionsOf(source: Composition) {
+    const short = await planShort(
+      emptyComposition(),
+      source,
+      { ranges: [{ clipId: 'c1', fromIndex: 0, toIndex: LAST }] },
+      { transcript: lookupFor([MIXED]), mintId: counter() },
+    );
+    return addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c] : []));
+  }
+
+  /** Each caption fits the room in the font export draws it with. */
+  function expectInsideSafeArea(captions: Awaited<ReturnType<typeof captionsOf>>): void {
+    for (const { text, style } of captions) {
+      if (/^[\x20-\x7e]+$/.test(text)) expect(fontFileFor(text, { always: true })).toBe(wideLatin);
+      const room = 1080 - 2 * (style.margin?.x ?? 0);
+      expect(textWidthEm(text, drawnWidths(text)) * style.fontSize).toBeLessThanOrEqual(room);
+    }
+  }
+
+  it('fits each caption by the font export draws it with', async () => {
+    const captions = await captionsOf(sourceOf([clipOf('c1', 0, 30, 0)]));
+    expect(captions.filter((c) => c.text.includes('晴れ')).map((c) => c.text)).toEqual([
+      '今日は晴れです。',
+    ]);
+    expectInsideSafeArea(captions);
+  });
+
+  it('picks the font from the words each piece keeps, not words cut from the source', async () => {
+    // The Japanese words were cut out of the source; the range still spans them.
+    const cut = sourceOf([clipOf('c1', 0, 6, 0), clipOf('c2', 9, 20, 6)]);
+    const captions = await captionsOf(cut);
+    expect(captions.some((c) => c.text.includes('晴れ'))).toBe(false);
+    expect(captions.length).toBeGreaterThan(0);
+    expectInsideSafeArea(captions);
+  });
+});
+
+describe('planShort: captions no single font can draw', () => {
+  let dir: string;
+  let saved: string | undefined;
+  /** A private-use character only the fallback font has: no system font maps it. */
+  const ONLY_FALLBACK = '\u{100000}';
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'mmc-short-coverage-'));
+    saved = process.env.MAKEMYCLIP_FALLBACK_FONT;
+    process.env.MAKEMYCLIP_FALLBACK_FONT = join(dir, 'private-use.ttf');
+    await writeFile(process.env.MAKEMYCLIP_FALLBACK_FONT, metricFont([[0x100000, 0x100000, 1]]));
+  });
+
+  afterEach(async () => {
+    if (saved === undefined) delete process.env.MAKEMYCLIP_FALLBACK_FONT;
+    else process.env.MAKEMYCLIP_FALLBACK_FONT = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('splits a caption so export finds a font for each part', async () => {
+    const transcript: Transcript = {
+      ...transcriptOf(M, []),
+      words: ['hello', ONLY_FALLBACK, 'there'].map((text, i) => ({
+        text,
+        startSec: 1 + i * 0.4,
+        endSec: 1.35 + i * 0.4,
+      })),
+    };
+    const short = await planShort(
+      emptyComposition(),
+      sourceOf([clipOf('c1', 0, 30, 0)]),
+      { ranges: [{ clipId: 'c1', fromIndex: 0, toIndex: 2 }] },
+      { transcript: lookupFor([transcript]), mintId: counter() },
+    );
+    const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
+    expect(texts).toEqual(['hello', ONLY_FALLBACK, 'there']);
+    for (const text of texts) expect(() => fontFileFor(text, { always: true })).not.toThrow();
   });
 });

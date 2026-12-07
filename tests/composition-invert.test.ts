@@ -5,6 +5,7 @@ import {
   applyOps,
   audioTrack,
   type CompositionOp,
+  CompositionOpSchema,
   invertOp,
   mediaClip,
   textClip,
@@ -133,6 +134,18 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     });
   });
 
+  it('setText sets when a pop started, null takes it off, and undo restores either', () => {
+    expectRoundtrip(richDoc(), { op: 'setText', clipId: 't1', popStartSec: -0.2 });
+    const popped = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', popStartSec: -0.2 }]);
+    expect(popped.tracks.flatMap((t) => t.clips).find((c) => c.id === 't1')).toMatchObject({
+      popStartSec: -0.2,
+    });
+    expectRoundtrip(popped, { op: 'setText', clipId: 't1', popStartSec: null });
+    expect(() =>
+      applyOps(richDoc(), [{ op: 'setText', clipId: 't1', popStartSec: 0.2 }]),
+    ).toThrow();
+  });
+
   it('setText leaves a style field passed as undefined alone', () => {
     const doc = applyOps(richDoc(), [
       { op: 'setText', clipId: 't1', style: { fontSize: 96 } },
@@ -143,6 +156,183 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
       fontSize: 96,
       anchor: 'top-center',
     });
+  });
+
+  it('setText sets a font, null takes it off, and undo restores either', () => {
+    const montserrat = { fontFamily: 'Montserrat', fontWeight: 900 };
+    expectRoundtrip(richDoc(), { op: 'setText', clipId: 't1', style: montserrat });
+    const styled = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', style: montserrat }]);
+    const cleared = {
+      op: 'setText' as const,
+      clipId: 't1',
+      style: { fontFamily: null, fontWeight: null },
+    };
+    expectRoundtrip(styled, cleared);
+    const clip = applyOps(styled, [cleared])
+      .tracks.flatMap((t) => t.clips)
+      .find((c) => c.id === 't1');
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('fontFamily');
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('fontWeight');
+  });
+
+  it('setText sets an outline, shadow, padding and capitals; null takes them off; undo restores them', () => {
+    const look = {
+      outline: { width: 6, color: 'black' },
+      shadow: { x: 6, y: 6, color: 'black' },
+      padding: 18,
+      uppercase: true,
+    };
+    expectRoundtrip(richDoc(), { op: 'setText', clipId: 't1', style: look });
+    const styled = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', style: look }]);
+    const cleared: CompositionOp = {
+      op: 'setText',
+      clipId: 't1',
+      style: { outline: null, shadow: null, uppercase: false },
+    };
+    expectRoundtrip(styled, cleared);
+    const clip = applyOps(styled, [cleared])
+      .tracks.flatMap((t) => t.clips)
+      .find((c) => c.id === 't1');
+    expect(clip?.kind === 'text' && clip.style).toMatchObject({ padding: 18, uppercase: false });
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('outline');
+    expect(clip?.kind === 'text' && clip.style).not.toHaveProperty('shadow');
+    // The op log stores the undo through the op schema, which must keep every field.
+    const [undo] = invertOp(styled, cleared);
+    expect(CompositionOpSchema.parse(undo)).toEqual(undo);
+  });
+
+  it('setText sets word timings, a highlight and a pop; new text drops the words; undo restores them', () => {
+    const words = [
+      { text: 'hi', startSec: 0 },
+      { text: 'there', startSec: 0.4 },
+    ];
+    const timed: CompositionOp = {
+      op: 'setText',
+      clipId: 't1',
+      text: 'hi there',
+      words,
+      style: { highlight: { color: '#FFE600' }, pop: true },
+    };
+    expectRoundtrip(richDoc(), timed);
+    const styled = applyOps(richDoc(), [timed]);
+    const t1 = (doc: Composition) => {
+      const clip = doc.tracks.flatMap((t) => t.clips).find((c) => c.id === 't1');
+      if (clip?.kind !== 'text') throw new Error('t1 is not text');
+      return clip;
+    };
+    expect(t1(styled).words).toEqual(words);
+    // The same text keeps its timings; a new text drops them.
+    const same: CompositionOp = { op: 'setText', clipId: 't1', text: 'hi there' };
+    expect(t1(applyOps(styled, [same])).words).toEqual(words);
+    const retexted: CompositionOp = { op: 'setText', clipId: 't1', text: 'bye' };
+    expectRoundtrip(styled, retexted);
+    expect(t1(applyOps(styled, [retexted]))).not.toHaveProperty('words');
+    const cleared: CompositionOp = {
+      op: 'setText',
+      clipId: 't1',
+      words: null,
+      style: { highlight: null, pop: false },
+    };
+    expectRoundtrip(styled, cleared);
+    expect(t1(applyOps(styled, [cleared]))).not.toHaveProperty('words');
+    expect(t1(applyOps(styled, [cleared])).style).not.toHaveProperty('highlight');
+    // The op log stores the undo through the op schema, which must keep the words.
+    for (const op of [retexted, cleared]) {
+      const [undo] = invertOp(styled, op);
+      expect(CompositionOpSchema.parse(undo)).toEqual(undo);
+    }
+  });
+
+  it('refuses word times that go back', () => {
+    const words = [
+      { text: 'a', startSec: 1 },
+      { text: 'b', startSec: 0.5 },
+    ];
+    expect(() => CompositionOpSchema.parse({ op: 'setText', clipId: 't1', words })).toThrow(
+      /must not decrease/,
+    );
+    expect(() => textClip({ text: 'a b', durationSec: 2, startSec: 0, words })).toThrow(
+      /must not decrease/,
+    );
+  });
+
+  it('refuses a highlight color that is not a color', () => {
+    const highlight = (color: string) => ({
+      op: 'setText',
+      clipId: 't1',
+      style: { highlight: { color, background: color } },
+    });
+    expect(() => CompositionOpSchema.parse(highlight('yelow'))).toThrow(/not a color/);
+    expect(CompositionOpSchema.parse(highlight('#FFE600@0.5'))).toMatchObject({ op: 'setText' });
+  });
+
+  it("splitClip (text) times the second half's words from its own start", () => {
+    const doc = applyOps(richDoc(), [
+      {
+        op: 'setText',
+        clipId: 't1',
+        text: 'one two three',
+        words: [
+          { text: 'one', startSec: 0 },
+          { text: 'two', startSec: 1 },
+          { text: 'three', startSec: 2.5 },
+        ],
+      },
+    ]);
+    const op: CompositionOp = { op: 'splitClip', clipId: 't1', atSec: 1.25, newClipId: 't1b' };
+    expectRoundtrip(doc, op);
+    const halves = applyOp(doc, op)
+      .tracks.flatMap((t) => t.clips)
+      .filter((c) => c.kind === 'text');
+    expect(halves.map((c) => c.kind === 'text' && c.words)).toEqual([
+      [
+        { text: 'one', startSec: 0 },
+        { text: 'two', startSec: 1 },
+        { text: 'three', startSec: 2.5 },
+      ],
+      [
+        { text: 'one', startSec: -1.25 },
+        { text: 'two', startSec: -0.25 },
+        { text: 'three', startSec: 1.25 },
+      ],
+    ]);
+  });
+
+  it('splitClip (text) carries a pop-in on into the second half', () => {
+    const doc = applyOps(richDoc(), [{ op: 'setText', clipId: 't1', style: { pop: true } }]);
+    const first: CompositionOp = { op: 'splitClip', clipId: 't1', atSec: 0.05, newClipId: 't1b' };
+    expectRoundtrip(doc, first);
+    const start = (comp: Composition, id: string) => {
+      const clip = comp.tracks.flatMap((t) => t.clips).find((c) => c.id === id);
+      return clip?.kind === 'text' ? clip.popStartSec : 'not text';
+    };
+    const once = applyOp(doc, first);
+    expect(start(once, 't1')).toBeUndefined();
+    expect(start(once, 't1b')).toBe(-0.05);
+    // Split again, the third part's pop started further back still.
+    const twice = applyOp(once, { op: 'splitClip', clipId: 't1b', atSec: 0.5, newClipId: 't1c' });
+    expect(start(twice, 't1c')).toBe(-0.5);
+    // Text that doesn't pop gets no pop start.
+    const plain = applyOp(richDoc(), { op: 'splitClip', clipId: 't1', atSec: 1, newClipId: 't1b' });
+    expect(start(plain, 't1b')).toBeUndefined();
+  });
+
+  it('setText restarts a split caption’s pop for new text and undo restores its origin', () => {
+    const split = applyOps(richDoc(), [
+      { op: 'setText', clipId: 't1', style: { pop: true } },
+      { op: 'splitClip', clipId: 't1', atSec: 1, newClipId: 't1b' },
+    ]);
+    const secondHalf = (doc: Composition) => doc.tracks[1]?.clips.find((c) => c.id === 't1b');
+    const edit: CompositionOp = { op: 'setText', clipId: 't1b', text: 'bye' };
+    expect(secondHalf(applyOp(split, { ...edit, text: 'hi' }))).toMatchObject({ popStartSec: -1 });
+    expect(secondHalf(applyOp(split, edit))).not.toHaveProperty('popStartSec');
+    expectRoundtrip(split, edit);
+    const [undo] = invertOp(split, edit);
+    expect(CompositionOpSchema.parse(undo)).toMatchObject({ popStartSec: -1 });
+
+    const explicit = { ...edit, popStartSec: -0.2 };
+    expect(secondHalf(applyOp(split, explicit))).toMatchObject({ popStartSec: -0.2 });
+    expectRoundtrip(split, explicit);
   });
 
   it('splitClip (media) WITH a following transition', () => {
@@ -273,6 +463,37 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     expectRoundtrip(richDoc(), { op: 'removeTransition', trackId: 'v0', afterClipId: 'c1' });
   });
 
+  it('setSplitEdit on a straight cut (undo leaves no field behind)', () => {
+    const pre = richDoc();
+    expectRoundtrip(pre, { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 });
+    expect(JSON.stringify(pre)).not.toContain('pictureOffsetSec');
+  });
+
+  it('setSplitEdit changing an existing one restores it', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: 0.5 });
+    expectRoundtrip(pre, { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -1.2 });
+  });
+
+  it('setSplitEdit null (back to straight) restores the split edit', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: 0.5 });
+    expectRoundtrip(pre, { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: null });
+  });
+
+  it('removeClip, splitClip and silenceCut of a clip with a split edit', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 });
+    expectRoundtrip(pre, { op: 'removeClip', clipId: 'c2' });
+    expectRoundtrip(pre, { op: 'splitClip', clipId: 'c2', atSec: 7, newClipId: 'c2b' });
+    expectRoundtrip(pre, {
+      op: 'silenceCut',
+      clipId: 'c2',
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 1 },
+        { sourceInSec: 2, sourceOutSec: 4 },
+      ],
+      newClipIds: ['c2b'],
+    });
+  });
+
   it('removeTransition (nonexistent — no-op round-trip)', () => {
     expectRoundtrip(richDoc(), { op: 'removeTransition', trackId: 'v0', afterClipId: 'c2' });
   });
@@ -332,6 +553,39 @@ describe('new op-vocabulary arms', () => {
 
   it('clearTransform throws on a missing clip', () => {
     expect(() => applyOp(richDoc(), { op: 'clearTransform', clipId: 'nope' })).toThrow();
+  });
+
+  it('a split edit stays on the first part when its clip is split or silence-cut', () => {
+    const pre = applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 });
+    const offsets = (doc: Composition): Record<string, number | undefined> =>
+      Object.fromEntries(
+        (doc.tracks[0]?.clips ?? []).map((c) => [
+          c.id,
+          c.kind === 'media' ? c.pictureOffsetSec : undefined,
+        ]),
+      );
+    expect(
+      offsets(applyOp(pre, { op: 'splitClip', clipId: 'c2', atSec: 7, newClipId: 'c2b' })),
+    ).toEqual({ c1: undefined, c2: -0.8, c2b: undefined });
+    const cut = applyOp(pre, {
+      op: 'silenceCut',
+      clipId: 'c2',
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 1 },
+        { sourceInSec: 2, sourceOutSec: 4 },
+      ],
+      newClipIds: ['c2b'],
+    });
+    expect(offsets(cut)).toEqual({ c1: undefined, c2: -0.8, c2b: undefined });
+  });
+
+  it('setSplitEdit refuses a text clip and an offset past the limit', () => {
+    expect(() =>
+      applyOp(richDoc(), { op: 'setSplitEdit', clipId: 't1', pictureOffsetSec: 0.5 }),
+    ).toThrow(/media clip/);
+    expect(() =>
+      applyOp(richDoc(), { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -11 }),
+    ).toThrow();
   });
 });
 

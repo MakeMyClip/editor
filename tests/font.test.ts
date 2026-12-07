@@ -1,9 +1,11 @@
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   fontFileFor,
+  fontPicker,
+  glyphVerticalBoundsOf,
   glyphWidthsOf,
   MissingFontError,
   parseCmap,
@@ -163,6 +165,30 @@ function metricsTables(): [string, Buffer][] {
   ];
 }
 
+function outlineTables(locationFormat: 0 | 1): [string, Buffer][] {
+  const head = headTable(1000);
+  head.writeInt16BE(locationFormat, 50);
+  const maxp = Buffer.alloc(6);
+  maxp.writeUInt16BE(4, 4);
+  const glyf = Buffer.alloc(20);
+  glyf.writeInt16BE(-240, 4);
+  glyf.writeInt16BE(720, 8);
+  glyf.writeInt16BE(-1, 10);
+  glyf.writeInt16BE(1110, 18);
+  const loca = Buffer.alloc(5 * (locationFormat === 0 ? 2 : 4));
+  for (const [gid, offset] of [0, 0, 10, 20, 20].entries()) {
+    if (locationFormat === 0) loca.writeUInt16BE(offset / 2, gid * 2);
+    else loca.writeUInt32BE(offset, gid * 4);
+  }
+  return [
+    ['cmap', cmapTable(format12([[0x41, 0x43]]))],
+    ['head', head],
+    ['maxp', maxp],
+    ['loca', loca],
+    ['glyf', glyf],
+  ];
+}
+
 /** A collection whose first font is `font`; table offsets count from the file start. */
 function ttc(fontAt12: (base: number) => Buffer): Buffer {
   const head = Buffer.alloc(16);
@@ -301,6 +327,214 @@ describe('fontFileFor', () => {
       expect((err as Error).message).toMatch(/MAKEMYCLIP_FALLBACK_FONT/);
     }
   });
+
+  it('says which fonts the characters are spread over when no one font has them all', async () => {
+    const kana = join(dir, 'kana.ttf');
+    await writeFile(
+      kana,
+      sfnt(
+        3,
+        10,
+        format12([
+          [0x20, 0x7e],
+          [0x3040, 0x309f],
+        ]),
+      ),
+    );
+    // Both fonts have "Hi", so only the Cyrillic and the kana split the text.
+    const text = 'Hi Жизнь あ';
+    const candidates = [paths.cyrillic as string, kana];
+    expect(() => fontFileFor(text, { candidates })).toThrow(MissingFontError);
+    try {
+      fontFileFor(text, { candidates });
+    } catch (err) {
+      expect((err as MissingFontError).missing).toBe('');
+      expect((err as Error).message).toMatch(
+        /^The characters need different fonts: cyrillic has "Жизнь" and kana has "あ", but none of the fonts tried has all of the text/,
+      );
+      expect((err as Error).message).toMatch(
+        /Set MAKEMYCLIP_FALLBACK_FONT to a \.ttf, \.otf or \.ttc file that has every character of the text \(or style it with a family that does\)\.$/,
+      );
+    }
+  });
+
+  /** A font of format 12 `ranges` written to `name`.ttf under the test folder. */
+  async function font(name: string, ranges: [number, number][]): Promise<string> {
+    const path = join(dir, `${name}.ttf`);
+    await writeFile(path, sfnt(3, 10, format12(ranges)));
+    return path;
+  }
+  const ascii: [number, number] = [0x20, 0x7e];
+
+  it('names the characters that split the text, not ones a font left out of the message lacks', async () => {
+    const marks: [number, number] = [0x300, 0x30f];
+    const candidates = [
+      await font('ascii', [ascii]),
+      await font('cyrillic-marks', [ascii, marks, [0x400, 0x4ff]]),
+      await font('kana-marks', [ascii, marks, [0x3040, 0x309f]]),
+    ];
+    // The ASCII font comes first for "Hi" and lacks the 12 marks, but both
+    // fonts that split the text have them, so Ж is the one named.
+    const text = `Hi ${String.fromCodePoint(...Array.from({ length: 12 }, (_, i) => 0x300 + i))} Ж あ`;
+    expect(() => fontFileFor(text, { candidates })).toThrow(
+      /^The characters need different fonts: cyrillic-marks has "Ж" and kana-marks has "あ", but none of the fonts tried has all of the text/,
+    );
+  });
+
+  it('leaves out a font whose characters another named font has too', async () => {
+    const candidates = [
+      await font('only-cyrillic', [ascii, [0x400, 0x4ff]]),
+      await font('cyrillic-cjk', [ascii, [0x400, 0x4ff], [0x4e00, 0x9fff]]),
+      await font('only-kana', [ascii, [0x3040, 0x309f]]),
+    ];
+    // Ж is first found in the Cyrillic font, but the CJK font has it too, so
+    // the text splits in two, not three.
+    expect(() => fontFileFor('Ж 你 あ', { candidates })).toThrow(
+      /^The characters need different fonts: cyrillic-cjk has "Ж你" and only-kana has "あ",/,
+    );
+  });
+
+  it('shows first the characters that only the named font has', async () => {
+    const latin1: [number, number] = [0xc0, 0xff];
+    const candidates = [
+      await font('latin-ext', [ascii, latin1, [0x1f6, 0x1f6]]),
+      await font('latin-armenian', [ascii, latin1, [0x531, 0x58f]]),
+      await font('arrows', [ascii, [0x21f0, 0x21ff]]),
+    ];
+    // Twelve accented letters the Armenian font has too come before Ƕ.
+    expect(() => fontFileFor('ÀÁÂÃÇÈÉÊÌÍÎÑǶ Ա ⇰', { candidates })).toThrow(
+      /^The characters need different fonts: latin-ext has "ǶÀÁÂÃÇÈÉÊÌÍÎ" \(and 1 more\), latin-armenian has "Ա" and arrows has "⇰",/,
+    );
+  });
+
+  it('leaves out a font whose characters the other named fonts have between them', async () => {
+    const latin1: [number, number] = [0xc0, 0xff];
+    const extB: [number, number] = [0x180, 0x24f];
+    const candidates = [
+      await font('latin-both', [ascii, latin1, extB]),
+      await font('latin1-armenian', [ascii, latin1, [0x531, 0x58f]]),
+      await font('extb-arrows', [ascii, extB, [0x21f0, 0x21ff]]),
+    ];
+    expect(() => fontFileFor('ÀԱ Ǹ⇰', { candidates })).toThrow(
+      /^The characters need different fonts: latin1-armenian has "ÀԱ" and extb-arrows has "Ǹ⇰",/,
+    );
+  });
+
+  it('names two fonts that share a file name by their paths', async () => {
+    await mkdir(join(dir, 'a'), { recursive: true });
+    await mkdir(join(dir, 'b'), { recursive: true });
+    const candidates = [
+      await font(join('a', 'same'), [ascii, [0x400, 0x4ff]]),
+      await font(join('b', 'same'), [ascii, [0x3040, 0x309f]]),
+    ];
+    expect(() => fontFileFor('Ж あ', { candidates })).toThrow(
+      `The characters need different fonts: ${candidates[0]} has "Ж" and ${candidates[1]} has "あ",`,
+    );
+  });
+});
+
+describe('fontPicker', () => {
+  const candidates = () => [
+    join(dir, 'missing.ttf'),
+    paths.latin as string,
+    paths.cyrillic as string,
+    paths.cjk as string,
+  ];
+
+  it('picks what fontFileFor picks, with null where it throws', () => {
+    const texts = [
+      'PLAIN CAPTION',
+      'Café, “quoted” — fine',
+      'Жизнь',
+      'Жизнь A',
+      'A Жизнь',
+      'Жизнь 你好',
+      '你好 A Ж',
+      'Жизнь️',
+      'Жизнь あ',
+      'あ',
+      '   ',
+      '',
+    ];
+    const options = [{}, { always: true }, { weight: 700 }];
+    for (const opts of options) {
+      const pick = fontPicker({ ...opts, candidates: candidates() });
+      for (const text of [...texts, ...texts]) {
+        let expected: string | undefined | null;
+        try {
+          expected = fontFileFor(text, { ...opts, candidates: candidates() });
+        } catch (err) {
+          if (!(err instanceof MissingFontError)) throw err;
+          expected = null;
+        }
+        expect([opts, text, pick(text)]).toEqual([opts, text, expected]);
+      }
+    }
+  });
+
+  it('gives a line whose characters first appear in different fonts the first font with them all', () => {
+    const pick = fontPicker({ candidates: candidates() });
+    // A is in the Latin font, Ж only from the Cyrillic one, 你 only in the CJK one.
+    expect(pick('A Ж')).toBe(paths.cyrillic);
+    expect(pick('Ж 你')).toBe(paths.cjk);
+    expect(pick('A Ж あ')).toBeNull();
+  });
+
+  it('keeps its fonts for its lifetime, so a new picker sees a font installed since', async () => {
+    const later = join(dir, 'installed-for-picker.ttf');
+    const pick = fontPicker({ candidates: [later] });
+    expect(pick('あ')).toBeNull();
+    await writeFile(later, sfnt(3, 10, format12([[0x3040, 0x309f]])));
+    expect(pick('あ')).toBeNull();
+    expect(fontPicker({ candidates: [later] })('あ')).toBe(later);
+  });
+
+  it('skips a font whose format 4 map is damaged, whatever the characters', async () => {
+    // segCountX2 claims 32,767 segments in a 32-byte subtable: a lookup of a
+    // BMP character would read past it, one past the BMP wouldn't.
+    const sub = Buffer.alloc(32);
+    sub.writeUInt16BE(4, 0);
+    sub.writeUInt16BE(sub.length, 2);
+    sub.writeUInt16BE(0xfffe, 6);
+    const damaged = join(dir, 'picker-damaged-format4.ttf');
+    await writeFile(damaged, sfnt(3, 1, sub));
+    const emoji = join(dir, 'picker-ascii-emoji.ttf');
+    await writeFile(
+      emoji,
+      sfnt(
+        3,
+        10,
+        format12([
+          [0x20, 0x7e],
+          [0x1f600, 0x1f64f],
+        ]),
+      ),
+    );
+    expect(fontPicker({ candidates: [damaged, emoji] })('😀 A')).toBe(emoji);
+  });
+});
+
+describe('glyphVerticalBoundsOf', () => {
+  it.each([0, 1] as const)('reads ink bounds using loca format %i', async (locationFormat) => {
+    const path = join(dir, `outlines-${locationFormat}.ttc`);
+    await writeFile(
+      path,
+      ttc((base) => sfntTables(outlineTables(locationFormat), base)),
+    );
+    const bounds = glyphVerticalBoundsOf(path);
+    expect(bounds?.(0x41)).toEqual({ ascent: 0.72, descent: 0.24 });
+    expect(bounds?.(0x42)).toEqual({ ascent: 1.11, descent: 0 });
+    expect(bounds?.(0x43)).toEqual({ ascent: 0, descent: 0 });
+    expect(bounds?.(0x44)).toBeUndefined();
+    expect(glyphVerticalBoundsOf(path)).toBe(bounds);
+  });
+
+  it('falls back when outlines are absent or truncated', async () => {
+    const path = join(dir, 'truncated-outlines.ttf');
+    await writeFile(path, sfntTables(outlineTables(0)).subarray(0, -1));
+    expect(glyphVerticalBoundsOf(path)).toBeNull();
+    expect(glyphVerticalBoundsOf(paths.metrics as string)).toBeNull();
+  });
 });
 
 describe('glyphWidthsOf', () => {
@@ -353,6 +587,153 @@ describe('glyphWidthsOf', () => {
   it('returns null without metrics tables, and for a missing file', () => {
     expect(glyphWidthsOf(paths.noMetrics as string)).toBeNull();
     expect(glyphWidthsOf(join(dir, 'missing.ttf'))).toBeNull();
+  });
+});
+
+/** `font` with one directory field of `tag`'s entry changed: its offset (+8)
+ *  or its length (+12). */
+function withEntry(font: Buffer, tag: string, field: 'offset' | 'length', value: number): Buffer {
+  const out = Buffer.from(font);
+  for (let i = 0; i < out.readUInt16BE(4); i++) {
+    if (out.toString('latin1', 12 + i * 16, 16 + i * 16) === tag) {
+      out.writeUInt32BE(value, 12 + i * 16 + (field === 'offset' ? 8 : 12));
+    }
+  }
+  return out;
+}
+
+describe('damaged fonts', () => {
+  /** The sizes `Buffer.alloc` was asked for while `run` ran. */
+  function allocations(run: () => void): number[] {
+    const alloc = vi.spyOn(Buffer, 'alloc');
+    try {
+      run();
+      return alloc.mock.calls.map(([size]) => size);
+    } finally {
+      alloc.mockRestore();
+    }
+  }
+
+  /** Each damaged font gets a path of its own: the lookups are cached by path. */
+  async function written(name: string, font: Buffer): Promise<string> {
+    const path = join(dir, `damaged-${name}.ttf`);
+    await writeFile(path, font);
+    return path;
+  }
+
+  it('allocates no more than the file holds when the directory claims more', async () => {
+    const huge = 64 * 1024 * 1024;
+    const font = sfntTables(metricsTables());
+    const manyTables = Buffer.from(font);
+    // 65,535 directory entries claimed, a megabyte of them, in a 300-byte file.
+    manyTables.writeUInt16BE(0xffff, 4);
+    const farCollectionFont = ttc((base) => sfntTables(metricsTables(), base));
+    farCollectionFont.writeUInt32BE(huge, 12);
+    // Whether the damage reaches the cmap, which is all coverage reads.
+    const damaged: [Buffer, boolean][] = [
+      [withEntry(font, 'cmap', 'length', huge), true],
+      [withEntry(font, 'cmap', 'offset', huge), true],
+      [withEntry(font, 'hmtx', 'length', huge), false],
+      [withEntry(font, 'head', 'offset', huge), false],
+      [manyTables, true],
+      [farCollectionFont, true],
+    ];
+    const fonts = await Promise.all(
+      damaged.map(async ([buf, cmapDamaged], i) => ({
+        path: await written(`claims-${i}`, buf),
+        cmapDamaged,
+      })),
+    );
+    const sizes = allocations(() => {
+      for (const { path, cmapDamaged } of fonts) {
+        expect(glyphWidthsOf(path)).toBeNull();
+        if (cmapDamaged) expect(() => readCoverage(path)).toThrow(/damaged or truncated/i);
+        else expect(readCoverage(path)?.(0x41)).toBe(true);
+      }
+    });
+    const largestFile = Math.max(...damaged.map(([buf]) => buf.length));
+    expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(largestFile);
+  });
+
+  it('reads only the advances the metric count names', async () => {
+    // 2,000 advances in hmtx, but hhea counts 3 metrics.
+    const tables = metricsTables().map(([tag, table]): [string, Buffer] =>
+      tag === 'hmtx' ? [tag, hmtxTable([400, 600, 800, ...Array(1997).fill(999)])] : [tag, table],
+    );
+    const path = await written('long-hmtx-table', sfntTables(tables));
+    const sizes = allocations(() => {
+      const widths = glyphWidthsOf(path);
+      expect(widths?.(0x41)).toBeCloseTo(0.6, 6);
+      expect(widths?.(0x43)).toBeCloseTo(0.8, 6);
+    });
+    expect(Math.max(0, ...sizes)).toBeLessThan(2000 * 4);
+  });
+
+  it('skips a damaged font for the next candidate', async () => {
+    const latin = sfnt(3, 10, format12([[0x20, 0x7e]]));
+    const damaged = await written('cmap-past-end', withEntry(latin, 'cmap', 'offset', 1 << 20));
+    expect(glyphWidthsOf(damaged)).toBeNull();
+    const candidates = [damaged, paths.cyrillic as string];
+    expect(fontFileFor('Caption', { always: true, candidates })).toBe(paths.cyrillic);
+    expect(fontFileFor('Жизнь', { candidates })).toBe(paths.cyrillic);
+  });
+
+  it('skips a font whose format 4 map claims more segments than it holds', async () => {
+    // 32 bytes of subtable, with segCountX2 claiming 32,767 segments.
+    const sub = Buffer.alloc(32);
+    sub.writeUInt16BE(4, 0);
+    sub.writeUInt16BE(sub.length, 2);
+    sub.writeUInt16BE(0xfffe, 6);
+    const coverageOnly = await written('format4-segments', sfnt(3, 1, sub));
+    expect(readCoverage(coverageOnly)).toBeNull();
+    expect(() => fontFileFor('Жизнь', { candidates: [coverageOnly] })).toThrow(MissingFontError);
+    expect(fontFileFor('Жизнь', { candidates: [coverageOnly, paths.cyrillic as string] })).toBe(
+      paths.cyrillic,
+    );
+    const tables = metricsTables().map(([tag, table]): [string, Buffer] =>
+      tag === 'cmap' ? [tag, cmapTable(sub, 3, 1)] : [tag, table],
+    );
+    expect(glyphWidthsOf(await written('format4-segments-metrics', sfntTables(tables)))).toBeNull();
+  });
+
+  /** A Windows Unicode cmap holding `first` (as UCS-4) and then `second` (as BMP). */
+  function twoSubtables(first: Buffer, second: Buffer): Buffer {
+    const records = Buffer.alloc(4 + 2 * 8);
+    records.writeUInt16BE(2, 2);
+    records.writeUInt16BE(3, 4);
+    records.writeUInt16BE(10, 6);
+    records.writeUInt32BE(records.length, 8);
+    records.writeUInt16BE(3, 12);
+    records.writeUInt16BE(1, 14);
+    records.writeUInt32BE(records.length + first.length, 16);
+    return Buffer.concat([records, first, second]);
+  }
+
+  it('reads the format 4 map when the format 12 one claims more groups than its length holds', () => {
+    // One group of Cyrillic, but a count of 2: the second "group" would be
+    // read from the format 4 subtable that follows.
+    const cyrillic = format12([[0x400, 0x4ff]]);
+    cyrillic.writeUInt32BE(2, 12);
+    const cmap = twoSubtables(cyrillic, format4());
+    expect(parseCmap(cmap)?.(0x41)).toBe(true);
+    expect(parseCmap(cmap)?.(0x416)).toBe(false);
+    expect(parseCmapGlyphIds(cmap)?.(0x41)).toBe(1);
+  });
+
+  it('skips a subtable whose header runs past the end of the cmap', () => {
+    const latin = format12([[0x20, 0x7e]]);
+    const records = Buffer.alloc(4 + 2 * 8);
+    records.writeUInt16BE(2, 2);
+    // First a BMP record pointing at a format 4 tag in the cmap's last 4 bytes…
+    records.writeUInt16BE(3, 4);
+    records.writeUInt16BE(1, 6);
+    records.writeUInt32BE(records.length + latin.length, 8);
+    // …then a UCS-4 record pointing at a sound format 12 map.
+    records.writeUInt16BE(3, 12);
+    records.writeUInt16BE(10, 14);
+    records.writeUInt32BE(records.length, 16);
+    const cmap = Buffer.concat([records, latin, Buffer.from([0, 4, 0, 0])]);
+    expect(parseCmap(cmap)?.(0x41)).toBe(true);
   });
 });
 

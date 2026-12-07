@@ -50,7 +50,7 @@ const SAMPLES: Record<CompositionOpKind, CompositionOp> = {
   setTransform: {
     op: 'setTransform',
     clipId: 'c1',
-    transform: { fit: 'cover', scale: 2, x: 0.25 },
+    transform: { fit: 'cover', scale: 2, x: 0.25, motion: { scale: 1.2, fromSec: 0, toSec: 3 } },
   },
   clearTransform: { op: 'clearTransform', clipId: 'c1' },
   addTransition: {
@@ -58,6 +58,7 @@ const SAMPLES: Record<CompositionOpKind, CompositionOp> = {
     trackId: 'v0',
     transition: { afterClipId: 'c1', kind: 'fade', durationSec: 1 },
   },
+  setSplitEdit: { op: 'setSplitEdit', clipId: 'c2', pictureOffsetSec: -0.8 },
   removeTransition: { op: 'removeTransition', trackId: 'v0', afterClipId: 'c1' },
   setLoudness: { op: 'setLoudness', targetLufs: -14 },
 };

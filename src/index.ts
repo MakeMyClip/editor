@@ -105,6 +105,14 @@ export {
   type SystemLookup,
 } from './system-binary.js';
 export {
+  CARD_TRACK,
+  CardError,
+  type CardPlan,
+  HOOK_TRACK,
+  type HookName,
+  type HookPlan,
+} from './timeline/cards.js';
+export {
   buildFrameAtPlan,
   type CompileContext,
   CompileError,
@@ -142,8 +150,11 @@ export {
   LOUDNESS_MIN_LUFS,
   type MediaClip,
   MediaClipSchema,
+  type Motion,
+  MotionSchema,
   makeClipId,
   makeTrackId,
+  motionProgress,
   TargetLufsSchema,
   type TextClip,
   TextClipSchema,
@@ -158,6 +169,7 @@ export {
   type Transition,
   TransitionKindSchema,
   TransitionSchema,
+  zoomAt,
 } from './timeline/composition.js';
 export {
   type DocOpLogEntry,
@@ -216,6 +228,17 @@ export {
   type SpeechLevels,
   startInPause,
 } from './timeline/pauses.js';
+export {
+  PRESET_CATALOG,
+  type PresetEntry,
+  PresetError,
+  type PresetName,
+  PresetNameSchema,
+  type PresetPlan,
+  type PresetRequest,
+  planPreset,
+  presetEntry,
+} from './timeline/presets.js';
 export {
   type Aspect,
   AspectSchema,
@@ -294,7 +317,9 @@ export {
   clipWords,
   findRetakes,
   planWordCut,
+  planWordCutInPauses,
   type Retake,
+  type SourceLevels,
   storedTranscriptForClip,
   type Transcript,
   TranscriptError,
@@ -371,6 +396,17 @@ export {
   doctor,
   formatDoctorReport,
 } from './tools/doctor.js';
+export {
+  type FontInstallStatus,
+  type FontStatus,
+  FontsInput,
+  type FontsInputType,
+  type FontsResult,
+  fonts,
+  formatFontsReport,
+  RECOMMENDED_FONTS,
+  type RecommendedFont,
+} from './tools/fonts.js';
 export {
   HighlightReelInput,
   type HighlightReelInputType,

@@ -1,11 +1,18 @@
 import { z } from 'zod';
-import { clipFraming, type Framing, videoLayers } from './compile.js';
+import {
+  assertMotionFills,
+  CompileError,
+  clipFraming,
+  type Framing,
+  videoLayers,
+} from './compile.js';
 import {
   type Clip,
   type Composition,
   type Fit,
   FitSchema,
   findClip,
+  type Motion,
   type Transform,
 } from './composition.js';
 import { type CompositionOp, CompositionOpError } from './ops.js';
@@ -89,6 +96,20 @@ export function planReframe(comp: Composition, request: ReframeRequest): Reframe
   assertUnit('x', request.x);
   assertUnit('y', request.y);
 
+  if (fit !== 'cover' && comp.fit !== fit) {
+    for (const track of comp.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'media' && clip.transform?.motion && clip.transform.fit === undefined) {
+          assertReframeMotionFills(
+            clip.id,
+            { fit, scale: clip.transform.scale },
+            clip.transform.motion,
+          );
+        }
+      }
+    }
+  }
+
   const ops: CompositionOp[] = [];
   const canvas: Extract<CompositionOp, { op: 'setCanvas' }> = { op: 'setCanvas' };
   if (width !== comp.width) canvas.width = width;
@@ -149,6 +170,12 @@ export function planFraming(comp: Composition, request: FramingRequest): Composi
   if (request.x !== undefined && request.x !== (base?.x ?? 0.5)) patch.x = request.x;
   if (request.y !== undefined && request.y !== (base?.y ?? 0.5)) patch.y = request.y;
 
+  if (base?.motion) {
+    const fit = request.fit === 'inherit' ? comp.fit : (request.fit ?? base.fit ?? comp.fit);
+    const scale = patch.scale ?? base.scale;
+    assertReframeMotionFills(clip.id, { fit, scale }, base.motion, clipFraming(comp, clip));
+  }
+
   const dropFit = request.fit === 'inherit' && base?.fit !== undefined;
   if (!request.reset && !dropFit) {
     return Object.keys(patch).length > 0
@@ -170,6 +197,35 @@ export function planFraming(comp: Composition, request: FramingRequest): Composi
   return ops;
 }
 
+function assertReframeMotionFills(
+  clipId: string,
+  framing: Pick<Framing, 'fit' | 'scale'>,
+  motion: Motion,
+  saved = framing,
+): void {
+  try {
+    assertMotionFills(clipId, framing, motion);
+  } catch (err) {
+    if (!(err instanceof CompileError)) throw err;
+    if (motion.scale < 1) {
+      throw new ReframeError(
+        `Clip "${clipId}" ends at zoom ${motion.scale}, below the frame-filling size 1. ` +
+          `Remove the move (clip timeline framing ${clipId} --reset).`,
+      );
+    }
+    // A refusal leaves the saved transform in place, so a retry may need both flags.
+    const needsCover = framing.fit !== 'cover' || saved.fit !== 'cover';
+    const needsScale = framing.scale < 1 || saved.scale < 1;
+    if (needsCover && needsScale) {
+      throw new ReframeError(
+        `Clip "${clipId}" needs fit cover and a starting zoom of at least 1 to keep its move. ` +
+          `Run clip timeline framing ${clipId} --fit cover --scale 1, or remove the move (--reset).`,
+      );
+    }
+    throw new ReframeError(err.message);
+  }
+}
+
 /**
  * A media clip's framing when it differs from the canvas default (the canvas
  * fit, centered, unzoomed), for read-backs: the canvas fit is reported once, not
@@ -178,7 +234,9 @@ export function planFraming(comp: Composition, request: FramingRequest): Composi
 export function ownFraming(comp: Composition, clip: Clip): Framing | undefined {
   if (clip.kind !== 'media') return undefined;
   const f = clipFraming(comp, clip);
-  return f.fit === comp.fit && f.scale === 1 && f.x === 0.5 && f.y === 0.5 ? undefined : f;
+  return f.fit === comp.fit && f.scale === 1 && f.x === 0.5 && f.y === 0.5 && !f.motion
+    ? undefined
+    : f;
 }
 
 function targetCanvas(

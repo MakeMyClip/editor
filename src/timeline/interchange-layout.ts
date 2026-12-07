@@ -3,6 +3,7 @@ import {
   type Clip,
   type Composition,
   clipEndSec,
+  drawnText,
   type TextClip,
   type TextStyle,
   type Track,
@@ -287,7 +288,11 @@ function assertCarried(clip: Clip): void {
         'Reset its transform, or export an mp4 instead.',
     );
   }
-  if (clip.kind !== 'media' && t && (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5)) {
+  if (
+    clip.kind !== 'media' &&
+    t &&
+    (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5 || t.motion !== undefined)
+  ) {
     throw new InterchangeError(
       `Clip "${clip.id}" has a zoom or position, which interchange export doesn't carry yet. ` +
         'Reset its transform, or export an mp4 instead.',
@@ -325,6 +330,23 @@ function assertCarried(clip: Clip): void {
 function assertFramingCarried(comp: Composition, clip: Clip): void {
   const f = clipFraming(comp, clip);
   if (isDefaultFraming(f)) return;
+  if (f.motion) {
+    throw new InterchangeError(
+      `Clip "${clip.id}" zooms over time (from ${f.scale} to ${f.motion.scale}), which interchange export doesn't carry yet. ` +
+        `Export an mp4, or remove the move (clip timeline framing ${clip.id} --reset) and zoom in the editor.`,
+    );
+  }
+  if (f.fit === 'blur') {
+    const fix = !isDefaultFraming({ ...f, fit: 'contain' })
+      ? `reset the framing and set the clip to contain (clip timeline framing ${clip.id} --reset --fit contain)`
+      : clip.transform?.fit === 'blur'
+        ? `set the clip to contain (clip timeline framing ${clip.id} --fit contain)`
+        : 'set the timeline to contain (clip timeline reframe <shape> --fit contain)';
+    throw new InterchangeError(
+      `Clip "${clip.id}" shows its picture over a blurred copy of itself (fit blur), which interchange export doesn't carry yet: ` +
+        `editors place each clip whole over the background. Export an mp4, or ${fix} and build the blurred fill in the editor.`,
+    );
+  }
   throw new InterchangeError(
     `Clip "${clip.id}" is reframed (${f.fit}, zoom ${f.scale}, position ${f.x}/${f.y}), which interchange export doesn't carry yet: ` +
       'editors place each clip whole and centered. Export an mp4, or set the timeline to contain ' +
@@ -347,7 +369,7 @@ function titleSpec(clip: TextClip, trackId: string): TitleSpec {
   return {
     clipId: clip.id,
     trackId,
-    text: clip.text,
+    text: drawnText(clip.text, clip.style),
     style: clip.style,
     color: colorOf(clip.style.color, `Text clip "${clip.id}" color`),
   };
@@ -369,6 +391,13 @@ function selectTracks(comp: Composition): { picture: Track; overlays: Track[] } 
   if (!picture) {
     throw new InterchangeError(
       'Interchange export holds one picture track with text above it; this timeline has media or color on more than one track. Move them onto one track.',
+    );
+  }
+  const split = picture.clips.find((c) => c.kind === 'media' && c.pictureOffsetSec);
+  if (split) {
+    throw new InterchangeError(
+      `The cut into "${split.id}" is a split edit (J- or L-cut), which Final Cut, Resolve and Premiere export doesn't carry yet. ` +
+        `Export an mp4, or make the cut straight (split_edit on "${split.id}" with kind none).`,
     );
   }
   const pictureIndex = comp.tracks.indexOf(picture);

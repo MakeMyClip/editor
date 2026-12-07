@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { ColorSchema } from './color.js';
 import { MediaIdSchema } from './schema.js';
 
 /**
@@ -15,15 +16,17 @@ import { MediaIdSchema } from './schema.js';
  *  - A clip sits on a track at `startSec` (timeline time). Its on-screen duration
  *    is derived for media (sourceOut − sourceIn) or explicit for text/color.
  *  - Media fill the canvas by the composition's `fit` (contain = whole picture,
- *    bars where it doesn't fill; cover = fill the canvas, crop the overflow).
+ *    bars where it doesn't fill; cover = fill the canvas, crop the overflow;
+ *    blur = whole picture over a blurred copy of itself that fills the canvas).
  *  - Visual clips carry an optional `transform` (fit override, zoom, position,
  *    rotation, opacity) and an ordered, non-destructive `effects` stack.
  *  - Transitions live on a track, keyed to the clip they follow.
  *
  * Time is in seconds (floats) everywhere — the document is machine-edited, so
  * numeric seconds beat timecodes for arithmetic in the reducer and compiler.
- * Keyframed/animated parameters are intentionally OUT of v1 (a large surface the
- * design deferred); the schema leaves room to add them per-effect later.
+ * Keyframes are out of v1 (a large surface the design deferred). The one
+ * animated parameter is a transform's `motion`: a zoom from one scale to another
+ * over a stretch of the clip's source.
  */
 
 const COMPOSITION_VERSION = 1 as const;
@@ -61,26 +64,46 @@ export type TransitionKind = z.infer<typeof TransitionKindSchema>;
 
 /**
  * How a picture fills the canvas: `contain` shows all of it (bars where the
- * aspect differs), `cover` fills the canvas and crops the overflow.
+ * aspect differs), `cover` fills the canvas and crops the overflow, `blur`
+ * shows all of it over a blurred, darkened copy of itself that covers the
+ * canvas where the bars would be.
  */
-export const FitSchema = z.enum(['contain', 'cover']);
+export const FitSchema = z.enum(['contain', 'cover', 'blur']);
 export type Fit = z.infer<typeof FitSchema>;
+
+/**
+ * A zoom that moves: from the transform's `scale` at source second `fromSec`
+ * to this `scale` at `toSec`, eased in and out, holding each end outside that
+ * stretch. Its times are in the clip's SOURCE, not on the timeline, so a split,
+ * a trim or a silence cut leaves the move where it was in the footage, the way
+ * an editor's keyframes stay on their frames.
+ */
+export const MotionSchema = z
+  .object({
+    scale: z.number().positive(),
+    fromSec: z.number().nonnegative(),
+    toSec: z.number().positive(),
+  })
+  .refine((m) => m.toSec > m.fromSec, { message: 'A move must end after it starts.' });
+export type Motion = z.infer<typeof MotionSchema>;
 
 /**
  * Placement of a visual clip on the canvas. `fit` overrides the composition's
  * fit for this clip (absent = use the canvas's). `scale` multiplies the fitted
- * (contain) or covering (cover) size. `x`/`y` ALIGN the picture with the canvas,
+ * (contain, and blur's sharp picture) or covering (cover) size. `x`/`y` ALIGN the picture with the canvas,
  * as CSS `object-position` does: 0 puts the left/top edges together, 0.5
  * centers, 1 puts the right/bottom edges together — for a picture larger than
  * the canvas that picks the part that shows, for a smaller one where it sits.
- * The same values hold when the canvas changes shape. `rotationDeg` rotates
- * clockwise; `opacity` is [0,1].
+ * The same values hold when the canvas changes shape. `motion` animates the
+ * zoom from `scale` to its own. `rotationDeg` rotates clockwise; `opacity` is
+ * [0,1].
  */
 export const TransformSchema = z.object({
   fit: FitSchema.optional(),
   scale: z.number().positive().default(1),
   x: z.number().default(0.5),
   y: z.number().default(0.5),
+  motion: MotionSchema.optional(),
   rotationDeg: z.number().default(0),
   opacity: z.number().min(0).max(1).default(1),
 });
@@ -122,8 +145,58 @@ export const TextStyleSchema = z.object({
   margin: z
     .object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() })
     .optional(),
+  /** An installed font family to draw with, such as `Montserrat`. Absent, not
+   *  installed, or missing a glyph of the text, the text is drawn with a
+   *  system font. */
+  fontFamily: z
+    .string()
+    .min(1)
+    .regex(/^\P{Cc}+$/u, 'A font family name has no control characters.')
+    .optional(),
+  /** 100 (thin) to 900 (black): the family's nearest installed weight. From
+   *  600 up, a family that isn't installed falls back to the system's bold. */
+  fontWeight: z.number().int().min(100).max(900).optional(),
+  /** A border around each letter, `width` pixels thick. */
+  outline: z.object({ width: z.number().int().min(1).max(40), color: z.string() }).optional(),
+  /** A copy of the text drawn under it, `x` and `y` pixels away: right and
+   *  down are positive. */
+  shadow: z
+    .object({
+      x: z.number().int().min(-100).max(100),
+      y: z.number().int().min(-100).max(100),
+      color: z.string(),
+    })
+    .optional(),
+  /** How far, in pixels, the background box reaches past the text. Absent means 12. */
+  padding: z.number().int().nonnegative().max(200).optional(),
+  /** Draw the text in capitals; the clip keeps its text as written. */
+  uppercase: z.boolean().optional(),
+  /** How the word being spoken is drawn, on a clip with word timings: in
+   *  `color`, and/or on a `background` box reaching `padding` pixels past it
+   *  (12 when absent), drawn instead of its outline. */
+  highlight: z
+    .object({
+      color: ColorSchema.optional(),
+      background: ColorSchema.optional(),
+      padding: z.number().int().nonnegative().max(200).optional(),
+    })
+    .optional(),
+  /** Draw the text 14% larger as it appears, settling to its size over 0.1 s.
+   *  A line drawn a word at a time, for a highlight, doesn't pop. */
+  pop: z.boolean().optional(),
+  /** Pixels from the top of the frame down to the text's baseline. Set, it
+   *  places the text up and down instead of the anchor (which still places it
+   *  left, center or right), so lines sit where asked whatever letters they
+   *  hold. */
+  baselineY: z.number().int().nonnegative().optional(),
 });
 export type TextStyle = z.infer<typeof TextStyleSchema>;
+
+/** A text clip's text as it is drawn: in capitals when its style asks. */
+export function drawnText(text: string, style: Pick<TextStyle, 'uppercase'>): string {
+  // Not the locale variant, so an export doesn't depend on the machine's language.
+  return style.uppercase ? text.toUpperCase() : text;
+}
 
 /** Some of a text style, for an edit. Unlike `TextStyleSchema.partial()`, it
  *  fills in no defaults, so a stored edit replayed by redo only changes the
@@ -134,6 +207,21 @@ export const TextStylePatchSchema = z.object({
   background: z.string().nullable().optional(),
   anchor: AnchorSchema.optional(),
   margin: TextStyleSchema.shape.margin,
+  /** A family, or null to go back to the system font. */
+  fontFamily: TextStyleSchema.shape.fontFamily.unwrap().nullable().optional(),
+  /** A weight, or null to go back to regular. */
+  fontWeight: TextStyleSchema.shape.fontWeight.unwrap().nullable().optional(),
+  /** An outline, or null for none. */
+  outline: TextStyleSchema.shape.outline.unwrap().nullable().optional(),
+  /** A shadow, or null for none. */
+  shadow: TextStyleSchema.shape.shadow.unwrap().nullable().optional(),
+  padding: TextStyleSchema.shape.padding,
+  uppercase: TextStyleSchema.shape.uppercase,
+  /** A highlight, or null for none. */
+  highlight: TextStyleSchema.shape.highlight.unwrap().nullable().optional(),
+  pop: TextStyleSchema.shape.pop,
+  /** A baseline, or null to place the text by its anchor again. */
+  baselineY: TextStyleSchema.shape.baselineY.unwrap().nullable().optional(),
 });
 
 // Fields shared by every clip kind. Spread into each discriminated member.
@@ -144,6 +232,9 @@ const clipCommon = {
   effects: z.array(EffectSchema).default([]),
 };
 
+/** Longest split edit: how far a picture cut may sit from its sound cut. */
+export const MAX_SPLIT_EDIT_SEC = 10;
+
 /** A trimmed window of a source media file. Duration = sourceOut − sourceIn. */
 export const MediaClipSchema = z.object({
   kind: z.literal('media'),
@@ -151,8 +242,31 @@ export const MediaClipSchema = z.object({
   mediaId: MediaIdSchema,
   sourceInSec: z.number().nonnegative().default(0),
   sourceOutSec: z.number().positive(),
+  /**
+   * A split edit on the cut into this clip. The clip's window is what you hear:
+   * the sound cuts at `startSec`, and the picture cuts this many seconds from
+   * it. Negative: this clip's picture comes in early, over the outgoing clip's
+   * sound (an L-cut). Positive: the outgoing clip's picture holds over this
+   * clip's sound (a J-cut). Absent: a straight cut.
+   */
+  pictureOffsetSec: z.number().min(-MAX_SPLIT_EDIT_SEC).max(MAX_SPLIT_EDIT_SEC).optional(),
 });
 export type MediaClip = z.infer<typeof MediaClipSchema>;
+
+/** A word of a text clip and when it is spoken, in seconds from the clip's
+ *  start (before it, for a word spoken before a split). */
+export const TextWordSchema = z.object({ text: z.string().min(1), startSec: z.number() });
+export type TextWord = z.infer<typeof TextWordSchema>;
+
+/** A text clip's words in order; each starts no earlier than the one before. */
+export const TextWordsSchema = z
+  .array(TextWordSchema)
+  .refine(
+    (words) => words.every((w, i) => i === 0 || w.startSec >= (words[i - 1]?.startSec ?? 0)),
+    {
+      message: "A text clip's word start times must not decrease.",
+    },
+  );
 
 /** A generated text layer (title, caption, lower-third). */
 export const TextClipSchema = z.object({
@@ -160,6 +274,13 @@ export const TextClipSchema = z.object({
   ...clipCommon,
   text: z.string().min(1),
   durationSec: z.number().positive(),
+  /** The text's words in order, timed to the speech, for a style's
+   *  `highlight`. A change of text drops them. */
+  words: TextWordsSchema.optional(),
+  /** When a `pop` style's pop-in started, in seconds from the clip's start: 0
+   *  when it pops in as it appears, less on a caption that carries on from
+   *  one split before it, so the pop carries on rather than starting again. */
+  popStartSec: z.number().max(0).optional(),
   // `.default(fn)` (not `.default({})`): the default value must be the schema's
   // OUTPUT type, so materialize it by parsing an empty object through the field
   // defaults rather than handing Zod a bare `{}`.
@@ -260,6 +381,23 @@ export function clipDuration(clip: Clip): number {
 /** Timeline time at which a clip ends (exclusive). */
 export function clipEndSec(clip: Clip): number {
   return clip.startSec + clipDuration(clip);
+}
+
+/** How far a move is at source second `sourceSec`, eased in and out: 0 before
+ *  it starts, 1 once it ends. Export's frame-by-frame expression computes the
+ *  same curve. */
+export function motionProgress(motion: Motion, sourceSec: number): number {
+  const p = Math.min(
+    1,
+    Math.max(0, (sourceSec - motion.fromSec) / (motion.toSec - motion.fromSec)),
+  );
+  return p * p * (3 - 2 * p);
+}
+
+/** The zoom a clip shows at source second `sourceSec`: its transform's scale,
+ *  moved toward `motion.scale` by the move's progress. */
+export function zoomAt(scale: number, motion: Motion | undefined, sourceSec: number): number {
+  return motion ? scale + (motion.scale - scale) * motionProgress(motion, sourceSec) : scale;
 }
 
 /** Latest end time across every clip on every track — the composition length. */

@@ -22,6 +22,7 @@ import {
   CompileError,
   checkExportable,
   compileTimeline,
+  picturesPastHighlightBudget,
 } from '../timeline/compile.js';
 import { canRedo, canUndo } from '../timeline/doc-op-log.js';
 import {
@@ -504,11 +505,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         args: { timeline, rev: comp.rev },
         result: { path: result.output, durationSec: plan.durationSec, ...loudness },
       });
+      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
       return c.json({
         id: entry.id,
         output: result.output,
         durationSec: plan.durationSec,
         ...loudness,
+        ...(warnings.length > 0 ? { warnings } : {}),
       });
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) return c.json({ error: err.message }, 403);
@@ -681,9 +684,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
    */
   app.get('/api/duration/:opId', async (c) => {
     const opId = c.req.param('opId');
-    const cached = durationCache.get(opId);
-    if (cached !== undefined) return c.json({ durationSec: cached });
-
     const resolved = await resolveOpEntry(opId);
     if (resolved.kind === 'corrupt') {
       return c.json(
@@ -694,7 +694,17 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     if (resolved.kind === 'notfound') return c.json({ error: `No op ${opId}` }, 404);
     const entry = resolved.entry;
 
-    const path = playablePathOf(entry);
+    let path: string | null;
+    try {
+      path = confinedPlayablePathOf(entry);
+    } catch (err) {
+      if (err instanceof WorkspaceBoundaryError) return c.json({ error: err.message }, 403);
+      throw err;
+    }
+    // Answered from the cache only after the check, so a file swapped for a
+    // link out of the workspace after its first probe is refused too.
+    const cached = durationCache.get(opId);
+    if (cached !== undefined) return c.json({ durationSec: cached });
     if (!path || !existsSync(path)) {
       return c.json({ error: `No playable path for op ${opId}` }, 404);
     }
@@ -792,9 +802,24 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   }
 
   /**
-   * Stream the output file recorded under an op. We resolve the path from
-   * `session.json` rather than accepting it from the client so the server
-   * never serves files outside the workspace, even though it's localhost-only.
+   * The op's playable file, confined to the workspace. A CLI run can record a
+   * path outside it, and a recorded file can later be swapped for a link out of
+   * it. Checked before the file is stat'ed, so a refusal doesn't reveal whether
+   * an outside file exists. Throws `WorkspaceBoundaryError`.
+   */
+  function confinedPlayablePathOf(entry: {
+    tool: string;
+    result: Record<string, unknown>;
+  }): string | null {
+    const path = playablePathOf(entry);
+    return path === null ? null : resolveInWorkspace(path);
+  }
+
+  /**
+   * Stream the output file recorded under an op. The path comes from
+   * `session.json`, never from the client, and is re-checked against the
+   * workspace, so the server serves no file outside it, even though it's
+   * localhost-only.
    */
   app.get('/api/output/:opId', async (c) => {
     const opId = c.req.param('opId');
@@ -803,7 +828,16 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     if (resolved.kind === 'notfound') return c.text(`No op ${opId}`, 404);
     const entry = resolved.entry;
 
-    const path = playablePathOf(entry);
+    let path: string | null;
+    try {
+      path = confinedPlayablePathOf(entry);
+    } catch (err) {
+      if (err instanceof WorkspaceBoundaryError) {
+        // The op player says which reason, so it goes out as data.
+        return c.json({ error: err.message, reason: err.reason, detail: err.detail }, 403);
+      }
+      throw err;
+    }
     if (!path) return c.text(`Op ${opId} has no playable output`, 404);
     if (!existsSync(path)) return c.text(`Output file missing: ${path}`, 410);
 
@@ -865,7 +899,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     if (resolved.kind === 'notfound') return c.text(`No op ${opId}`, 404);
     const entry = resolved.entry;
 
-    const path = playablePathOf(entry);
+    let path: string | null;
+    try {
+      path = confinedPlayablePathOf(entry);
+    } catch (err) {
+      if (err instanceof WorkspaceBoundaryError) return c.text(err.message, 403);
+      throw err;
+    }
     if (!path || !existsSync(path)) return c.text(`No preview-able output for op ${opId}`, 404);
 
     const { path: jpegPath } = await preview({ input: path, atSec });

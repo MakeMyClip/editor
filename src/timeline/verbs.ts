@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { type FontChoice, fontFamilyNotes } from '../ffmpeg/font.js';
 import {
+  CaptionStyleNameSchema,
   captionSideMargin,
   DEFAULT_CAPTION_TRACK,
   DEFAULT_CAPTION_WORDS,
@@ -11,14 +13,27 @@ import {
   AnchorSchema,
   type Composition,
   clipEndSec,
+  drawnText,
   FitSchema,
+  findClip,
+  MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   makeClipId,
   TargetLufsSchema,
   type TextStyle,
+  TextStyleSchema,
   TransitionKindSchema,
 } from './composition.js';
 import { applyOps, type CompositionOp, colorClip, mediaClip, textClip, videoTrack } from './ops.js';
+import { PRESET_CATALOG, PresetNameSchema, planPreset } from './presets.js';
+import {
+  planRecipe,
+  RECIPE_CATALOG,
+  RecipeNameSchema,
+  type RecipeRangeName,
+  recipeListing,
+  recipesUsing,
+} from './recipes.js';
 import {
   AspectSchema,
   FramingFitSchema,
@@ -27,13 +42,22 @@ import {
   planFraming,
   planReframe,
 } from './reframe.js';
-import { MAIN_TIMELINE, type MediaId, TimelineIdSchema } from './schema.js';
+import { MAIN_TIMELINE, type MediaId, type MediaRef, TimelineIdSchema } from './schema.js';
 import { checkShortTimelines, planShort, type SpeechLevelsLookup } from './shorts.js';
 import { SensitivitySchema, type SilenceCut } from './silence.js';
+import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
+import {
+  needsRecordedRates,
+  planTarget,
+  recordedFrameRate,
+  TARGET_CATALOG,
+  TargetNameSchema,
+  TargetPositionSchema,
+} from './targets.js';
 import {
   clipWords,
   findRetakes,
-  planWordCut,
+  planWordCutInPauses,
   type Transcript,
   TranscriptError,
 } from './transcript.js';
@@ -52,6 +76,47 @@ import {
  * Per-field `.describe()` text is surfaced to the model by the AI SDK, so the
  * verb schema doubles as the agent's tool documentation.
  */
+const FontFamilyField = TextStyleSchema.shape.fontFamily
+  .unwrap()
+  .describe(
+    'An installed font family, such as Montserrat (`clip fonts` lists recommended ones and whether each is installed). One that is not installed falls back to a system font, and the reply warns.',
+  );
+/** A recipe's range input, described with the recipes that use it. */
+function recipeRange(range: RecipeRangeName, what: string) {
+  return z
+    .strictObject({
+      fromSec: z.number().nonnegative().describe('Timeline second it starts at.'),
+      toSec: z.number().positive().describe('Timeline second it ends at.'),
+    })
+    .optional()
+    .describe(
+      `${recipesUsing(range).join(' and ')}: ${what} Required by those, refused by the others.`,
+    );
+}
+const FontWeightField = z
+  .number()
+  .int()
+  .min(100)
+  .max(900)
+  .describe("100 (thin) to 900 (black); 700 is bold. The family's nearest installed weight.");
+const OutlineField = z
+  .object({ width: TextStyleSchema.shape.outline.unwrap().shape.width, color: ColorSchema })
+  .describe(
+    'A border around each letter, width pixels thick, such as {"width":6,"color":"black"}.',
+  );
+const ShadowField = z
+  .object({
+    x: TextStyleSchema.shape.shadow.unwrap().shape.x,
+    y: TextStyleSchema.shape.shadow.unwrap().shape.y,
+    color: ColorSchema,
+  })
+  .describe(
+    'A copy of the text drawn under it, x and y pixels away (right and down are positive), such as {"x":6,"y":6,"color":"black"}.',
+  );
+const UppercaseField = z
+  .boolean()
+  .describe('Draw the text in capitals; the clip keeps its text as written.');
+
 const EDITABLE_VERB_SCHEMAS = [
   z.object({
     verb: z.literal('add_media'),
@@ -106,6 +171,11 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Box color behind the text, or null for none.'),
     anchor: AnchorSchema.optional(),
+    fontFamily: FontFamilyField.optional(),
+    fontWeight: FontWeightField.optional(),
+    outline: OutlineField.optional(),
+    shadow: ShadowField.optional(),
+    uppercase: UppercaseField.optional(),
   }),
   z.object({
     verb: z.literal('edit_text'),
@@ -117,6 +187,17 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Box color behind the text, or null for none.'),
     anchor: AnchorSchema.optional(),
+    fontFamily: FontFamilyField.nullable()
+      .optional()
+      .describe(`${FontFamilyField.description} null goes back to the system font.`),
+    fontWeight: FontWeightField.nullable()
+      .optional()
+      .describe(`${FontWeightField.description} null goes back to regular.`),
+    outline: OutlineField.nullable()
+      .optional()
+      .describe(`${OutlineField.description} null for none.`),
+    shadow: ShadowField.nullable().optional().describe(`${ShadowField.description} null for none.`),
+    uppercase: UppercaseField.optional(),
   }),
   z.object({
     verb: z.literal('set_duration'),
@@ -217,12 +298,15 @@ const EDITABLE_VERB_SCHEMAS = [
       .max(12)
       .optional()
       .describe(
-        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}); 1 shows one word at a time. A pause or a sentence end also starts a new caption.`,
+        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}, or the style's); 1 shows one word at a time. A pause or a sentence end also starts a new caption. Words that start within a frame of each other share one.`,
       ),
     track: z
       .string()
       .optional()
       .describe(`Caption track id (default "${DEFAULT_CAPTION_TRACK}"), kept above the video.`),
+    style: CaptionStyleNameSchema.optional().describe(
+      'A caption look to start from; the fields below override it. bold-yellow: yellow, heavy, black outline and shadow, up to 3 words, no box, for short-form talking videos. clean-box: white on a dark box, up to 5 words, sentence case, for calmer or explainer videos. word-highlight: white capitals, up to 3 words, the spoken word in yellow. sentence-highlight: like word-highlight in sentence case, a little larger, so most captions hold 2 words. word-box: white capitals, up to 3 words, the spoken word on a purple box. one-word: one big word at a time that pops in. All use Montserrat where it is installed (`clip fonts`), else the system bold.',
+    ),
     fontSize: z.number().int().positive().optional(),
     color: z.string().optional().describe('Text color (default white).'),
     background: z
@@ -231,6 +315,11 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Box color behind the text (default black@0.6), or null for none.'),
     anchor: AnchorSchema.optional().describe('Where captions sit (default bottom-center).'),
+    fontFamily: FontFamilyField.optional(),
+    fontWeight: FontWeightField.optional(),
+    outline: OutlineField.optional(),
+    shadow: ShadowField.optional(),
+    uppercase: UppercaseField.optional(),
     margin: z
       .number()
       .int()
@@ -258,7 +347,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .optional()
       .describe('Exact canvas height in pixels (even), with width, instead of aspect.'),
     fit: FitSchema.optional().describe(
-      'cover (default): fill the frame and crop what overflows. contain: show the whole picture with bars.',
+      'cover (default): fill the frame and crop what overflows. contain: show the whole picture with bars. blur: show the whole picture over a blurred, darkened copy of itself that fills the frame (a landscape clip in 9:16, or a phone video in 16:9, without bars).',
     ),
     x: z
       .number()
@@ -279,14 +368,16 @@ const EDITABLE_VERB_SCHEMAS = [
     verb: z.literal('set_framing'),
     clipId: z.string().describe('Media clip to frame.'),
     fit: FramingFitSchema.optional().describe(
-      "This clip's fit: cover fills the frame, contain shows all of it, inherit follows the canvas again.",
+      "This clip's fit: cover fills the frame, contain shows all of it, blur shows all of it over a blurred copy of itself, inherit follows the canvas again.",
     ),
     scale: z
       .number()
       .min(MIN_ZOOM)
       .max(MAX_ZOOM)
       .optional()
-      .describe('Zoom: 1 = fitted size, 1.3 = a punch-in, below 1 = smaller with bars.'),
+      .describe(
+        'Zoom: 1 = fitted size, 1.3 = a punch-in, below 1 = smaller, over the blurred copy with fit blur or with bars otherwise.',
+      ),
     x: z
       .number()
       .min(0)
@@ -305,9 +396,129 @@ const EDITABLE_VERB_SCHEMAS = [
       .describe('Start from the canvas default (its fit, centered, unzoomed) before the rest.'),
   }),
   z.object({
+    verb: z.literal('apply_preset'),
+    preset: PresetNameSchema.describe(
+      `Editing preset to apply over a timeline range:\n${PRESET_CATALOG.filter(
+        (p) => p.status === 'ready',
+      )
+        .map(
+          (p) =>
+            `- ${p.name}: ${p.summary} When: ${p.when} Rule: ${p.rule}${p.defaults.scale === undefined ? '' : ` Default scale ${p.defaults.scale}.`}`,
+        )
+        .join('\n')}`,
+    ),
+    fromSec: z
+      .number()
+      .nonnegative()
+      .describe(
+        'Timeline second the preset starts at, e.g. a sentence start from timeline_transcript. A cut there moves into the nearest pause. An end-card starts where the picture ends (timeline_show durationSec).',
+      ),
+    toSec: z
+      .number()
+      .positive()
+      .describe(
+        'Timeline second it ends at. For a zoom preset the range must lie on one source: one clip, or the pieces a silence or word cut left of it; a name-tag or a hook lies over the picture.',
+      ),
+    scale: z
+      .number()
+      .gt(1)
+      .max(MAX_ZOOM)
+      .optional()
+      .describe(
+        "How tight: punch-in's zoom, push-in's end zoom, pull-back's start zoom (defaults 1.3, 1.15, 1.4).",
+      ),
+    name: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "name-tag and end-card: the name to show, such as the speaker's. Required for them.",
+      ),
+    role: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("name-tag: the second line, such as the speaker's title and company."),
+    handle: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('end-card: the second line, such as an @handle or a site.'),
+    cta: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('end-card: the third line, a short call to action such as "Follow for part 2".'),
+    text: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe(
+        "hook-title and hook-card: the hook's words, from the user; never make them up. It wraps into up to 3 balanced lines; a line break (\\n) sets where a line ends. Required for them.",
+      ),
+    fontFamily: FontFamilyField.optional().describe(
+      `name-tag, end-card and the hooks: the font for every line instead of Montserrat. ${FontFamilyField.description}`,
+    ),
+  }),
+  z.strictObject({
+    verb: z.literal('apply_recipe'),
+    recipe: RecipeNameSchema.describe(
+      `Apply a starter recipe as one edit. Give the timeline ranges for zooms and name tags. Captions use stored transcripts. The end card starts after the picture.\n${RECIPE_CATALOG.map(
+        (r) => {
+          const { summary, when, beats } = recipeListing(r);
+          return `- ${r.name}: ${summary} When: ${when} Beats, in order: ${beats.join('; ')}.`;
+        },
+      ).join('\n')}`,
+    ),
+    hook: recipeRange('hook', 'the opening line, from a sentence in timeline_transcript.'),
+    key: recipeRange('key', 'the line that matters most.'),
+    reveal: recipeRange('reveal', 'the moment that opens on a detail and widens.'),
+    tag: recipeRange('tag', 'where the name tag shows, while the speaker talks early on.'),
+    endCardSec: z
+      .number()
+      .positive()
+      .describe(
+        'How long the end card plays after the picture, in seconds (at least 0.5), such as 3. It makes the video that much longer.',
+      ),
+    name: z
+      .string()
+      .min(1)
+      .describe("The cards' name, such as the speaker's. Take it from the user; never invent it."),
+    role: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The name tag's second line, such as the speaker's title and company."),
+    handle: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The end card's second line, such as an @handle or a site."),
+    cta: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('The end card\'s third line, a short call to action such as "Follow for part 2".'),
+    fontFamily: FontFamilyField.optional().describe(
+      `The captions' and cards' font instead of Montserrat. ${FontFamilyField.description}`,
+    ),
+  }),
+  z.object({
     verb: z.literal('set_loudness'),
     targetLufs: TargetLufsSchema.nullable().describe(
       'Normalize the exported mp4 to this integrated loudness in LUFS: -14 for YouTube, Shorts, Reels and TikTok, -16 for podcasts. null turns it off. Applies to mp4 export only.',
+    ),
+  }),
+  z.strictObject({
+    verb: z.literal('set_target'),
+    target: TargetNameSchema.describe(
+      `Platform to make the timeline ready for, in one edit: canvas, fill, frame rate and the editor's -14 LUFS (no platform publishes a level). Warnings name what it can't fix, such as the length or a frame rate it had to keep; run it again after later edits to re-check.\n${TARGET_CATALOG.map(
+        (t) => `- ${t.name}: ${t.summary}`,
+      ).join('\n')}`,
+    ),
+    x: TargetPositionSchema.optional().describe(
+      'Horizontal position of the picture on every media clip now on the picture track: 0 shows the left edge of the source, 0.5 the center, 1 the right edge. Keeps the speaker in frame on a vertical target.',
     ),
   }),
   z.object({
@@ -363,7 +574,7 @@ const EDITABLE_VERB_SCHEMAS = [
       .max(12)
       .optional()
       .describe(
-        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}); 1 shows one word at a time.`,
+        `Most words per caption (default ${DEFAULT_CAPTION_WORDS}); 1 shows one word at a time. Words that start within a frame of each other share one.`,
       ),
     targetLufs: TargetLufsSchema.nullable()
       .optional()
@@ -374,6 +585,33 @@ const EDITABLE_VERB_SCHEMAS = [
       .boolean()
       .optional()
       .describe('Rebuild this timeline when it already holds a short (default: refuse).'),
+  }),
+  z.object({
+    verb: z.literal('split_edit'),
+    clipId: z.string().describe('The media clip the cut leads into: the clip right after the cut.'),
+    kind: SplitEditKindSchema.describe(
+      "L: this clip's picture comes in before the outgoing clip's voice ends, and the voice finishes over it. J: this clip's sound starts while the outgoing clip's picture holds. none: make the cut straight again.",
+    ),
+    wordIndex: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        "The picture cuts just before this word (its `index` from timeline_transcript): for L a word of the clip before the cut, for J a word of this clip. Default: L cuts before the outgoing clip's last phrase, J on the first pause in this clip's speech.",
+      ),
+    transcriptId: z
+      .string()
+      .optional()
+      .describe('The `transcriptId` the wordIndex was read from; refused if it changed.'),
+    offsetSec: z
+      .number()
+      .positive()
+      .max(MAX_SPLIT_EDIT_SEC)
+      .optional()
+      .describe(
+        'Seconds between the picture cut and the sound cut, instead of timing it from the speech.',
+      ),
   }),
   z.object({
     verb: z.literal('transition'),
@@ -431,8 +669,12 @@ export interface VerbContext {
   ) => Promise<{ clip: MediaClip; transcript: Transcript; media: Map<MediaId, MediaInfo> }>;
   /** Read another timeline of the workspace (make_short's source). */
   readTimeline: (timeline: string) => Promise<Composition>;
+  /** The registered media, for source lengths (split_edit). */
+  media?: (comp: Composition) => Promise<Map<MediaId, MediaInfo>>;
+  /** The registered media's probed streams, for recorded frame rates (set_target). */
+  mediaRefs?: () => Promise<Map<MediaId, MediaRef>>;
   /** A media clip's source audio levels around a time (runs FFmpeg), for
-   *  placing a short's edges in pauses; null when the source has no sound. */
+   *  placing cut and short edges in pauses; null when the source has no sound. */
   speechLevels: SpeechLevelsLookup;
   /** Track a clip is placed on when the verb doesn't say. */
   defaultTrack: string;
@@ -466,6 +708,11 @@ export function ensureTrack(comp: Composition, trackId: string): CompositionOp[]
  * caller applies the returned ops through `mutateComposition` so the edit is
  * validated, recorded, and undoable.
  */
+/** Tell the caller when a text's family isn't installed and a system font stands in. */
+function warnFont(ctx: VerbContext, face: FontChoice, text: string): void {
+  for (const note of fontFamilyNotes(face, [text])) ctx.warn?.(note);
+}
+
 export async function lowerVerb(
   comp: Composition,
   verb: CompositionVerb,
@@ -491,6 +738,16 @@ export async function lowerVerb(
       if (verb.color !== undefined) style.color = verb.color;
       if (verb.background !== undefined) style.background = verb.background;
       if (verb.anchor !== undefined) style.anchor = verb.anchor;
+      if (verb.fontFamily !== undefined) style.fontFamily = verb.fontFamily;
+      if (verb.fontWeight !== undefined) style.fontWeight = verb.fontWeight;
+      if (verb.outline !== undefined) style.outline = verb.outline;
+      if (verb.shadow !== undefined) style.shadow = verb.shadow;
+      if (verb.uppercase !== undefined) style.uppercase = verb.uppercase;
+      warnFont(
+        ctx,
+        { family: verb.fontFamily, weight: verb.fontWeight },
+        drawnText(verb.text, { uppercase: verb.uppercase }),
+      );
       const clip = textClip({
         id: verb.id ?? makeClipId(),
         text: verb.text,
@@ -508,6 +765,47 @@ export async function lowerVerb(
       );
       const hasStyle = Object.keys(style).length > 0;
       if (text === undefined && !hasStyle) return [];
+      const edited = findClip(comp, clipId)?.clip;
+      // An anchor asked for places the text up and down again, not its baseline.
+      if (
+        fields.anchor !== undefined &&
+        edited?.kind === 'text' &&
+        edited.style.baselineY !== undefined
+      ) {
+        style.baselineY = null;
+      }
+      const isFontTouched = [text, fields.fontFamily, fields.fontWeight, fields.uppercase].some(
+        (v) => v !== undefined,
+      );
+      if (edited?.kind === 'text' && isFontTouched) {
+        // null takes the field off; undefined keeps the clip's.
+        const face: FontChoice = {
+          family:
+            fields.fontFamily === undefined
+              ? edited.style.fontFamily
+              : (fields.fontFamily ?? undefined),
+          weight:
+            fields.fontWeight === undefined
+              ? edited.style.fontWeight
+              : (fields.fontWeight ?? undefined),
+        };
+        const uppercase = fields.uppercase ?? edited.style.uppercase;
+        warnFont(ctx, face, drawnText(text ?? edited.text, { uppercase }));
+      }
+      if (edited?.kind === 'text' && edited.words && text !== undefined && text !== edited.text) {
+        ctx.warn?.(
+          `Text clip "${clipId}" drops its word timings with the new text, so its highlight no longer follows the speech. Run timeline captions again to time it.`,
+        );
+      } else if (
+        edited?.kind === 'text' &&
+        edited.words &&
+        edited.style.highlight &&
+        fields.background
+      ) {
+        ctx.warn?.(
+          `Text clip "${clipId}" on a box of its own is drawn whole, without the word highlight, since FFmpeg sizes the box to the whole line and a word could fall outside it; take the box off (background: null) to keep the highlight.`,
+        );
+      }
       return [
         {
           op: 'setText',
@@ -568,12 +866,12 @@ export async function lowerVerb(
         verb.clipId,
         verb.transcriptId,
       );
-      const op = planWordCut(
+      const op = await planWordCutInPauses(
         comp,
         clip,
         transcript,
         [{ fromIndex: verb.fromIndex, toIndex: verb.toIndex }],
-        { media },
+        { media, levels: (atSec) => ctx.speechLevels(comp, clip.id, atSec), warn: ctx.warn },
       );
       if (!op) {
         throw new TranscriptError(
@@ -588,9 +886,13 @@ export async function lowerVerb(
         verb.clipId,
         verb.transcriptId,
       );
-      const op = planWordCut(comp, clip, transcript, findRetakes(clipWords(transcript, clip)), {
-        media,
-      });
+      const op = await planWordCutInPauses(
+        comp,
+        clip,
+        transcript,
+        findRetakes(clipWords(transcript, clip)),
+        { media, levels: (atSec) => ctx.speechLevels(comp, clip.id, atSec), warn: ctx.warn },
+      );
       return op ? [op] : [];
     }
     case 'caption_speech': {
@@ -600,6 +902,11 @@ export async function lowerVerb(
       if (verb.background !== undefined) style.background = verb.background;
       if (verb.anchor !== undefined) style.anchor = verb.anchor;
       if (verb.margin !== undefined) style.margin = { x: captionSideMargin(comp), y: verb.margin };
+      if (verb.fontFamily !== undefined) style.fontFamily = verb.fontFamily;
+      if (verb.fontWeight !== undefined) style.fontWeight = verb.fontWeight;
+      if (verb.outline !== undefined) style.outline = verb.outline;
+      if (verb.shadow !== undefined) style.shadow = verb.shadow;
+      if (verb.uppercase !== undefined) style.uppercase = verb.uppercase;
       const plan = await planCaptions(
         comp,
         {
@@ -607,20 +914,42 @@ export async function lowerVerb(
           transcriptId: verb.transcriptId,
           maxWords: verb.maxWords,
           track: verb.track,
+          preset: verb.style,
           style,
         },
         (clipId, transcriptId) => ctx.transcript(comp, clipId, transcriptId),
       );
+      for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;
     }
     case 'reframe':
       return planReframe(comp, verb).ops;
     case 'set_framing':
       return planFraming(comp, verb);
+    case 'apply_preset': {
+      const plan = await planPreset(comp, verb, ctx.speechLevels);
+      for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
+    case 'apply_recipe': {
+      const { verb: _verb, ...request } = verb;
+      const plan = await planRecipe(comp, request, {
+        transcript: ctx.transcript,
+        levels: ctx.speechLevels,
+      });
+      for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
     case 'set_loudness':
       return (comp.loudness?.targetLufs ?? null) === verb.targetLufs
         ? []
         : [{ op: 'setLoudness', targetLufs: verb.targetLufs }];
+    case 'set_target': {
+      const refs = needsRecordedRates(comp, verb.target) ? await ctx.mediaRefs?.() : undefined;
+      const plan = planTarget(comp, verb, (mediaId) => recordedFrameRate(refs?.get(mediaId)));
+      for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
     case 'make_short': {
       const sourceId = verb.source ?? MAIN_TIMELINE;
       checkShortTimelines(ctx.timeline ?? MAIN_TIMELINE, sourceId);
@@ -640,6 +969,21 @@ export async function lowerVerb(
         { transcript: ctx.transcript, levels: ctx.speechLevels },
       );
       for (const warning of plan.warnings) ctx.warn?.(warning);
+      return plan.ops;
+    }
+    case 'split_edit': {
+      const plan = await planSplitEdit(
+        comp,
+        {
+          clipId: verb.clipId,
+          kind: verb.kind,
+          wordIndex: verb.wordIndex,
+          transcriptId: verb.transcriptId,
+          offsetSec: verb.offsetSec,
+        },
+        { transcript: ctx.transcript, media: ctx.media },
+      );
+      for (const note of plan.notes) ctx.warn?.(note);
       return plan.ops;
     }
     case 'transition':

@@ -12,8 +12,10 @@ import {
   EffectSchema,
   type Fit,
   FitSchema,
+  MAX_SPLIT_EDIT_SEC,
   type MediaClip,
   MediaClipSchema,
+  MotionSchema,
   makeClipId,
   makeTrackId,
   TargetLufsSchema,
@@ -22,6 +24,8 @@ import {
   type TextStyle,
   TextStylePatchSchema,
   TextStyleSchema,
+  type TextWord,
+  TextWordsSchema,
   type Track,
   TrackSchema,
   type Transform,
@@ -67,7 +71,13 @@ export type CompositionOp =
       op: 'setText';
       clipId: string;
       text?: string;
-      style?: Partial<TextStyle>;
+      /** The words' timings, or null to drop them; a text change without them
+       *  drops them too, since they spell the old text. */
+      words?: TextWord[] | null;
+      /** When its pop-in started (see `TextClip.popStartSec`). Null or a text
+       *  change without a new origin drops the previous origin. */
+      popStartSec?: number | null;
+      style?: z.input<typeof TextStylePatchSchema>;
       /** Replace the whole style instead of merging (how undo restores it). */
       replaceStyle?: boolean;
     }
@@ -79,6 +89,13 @@ export type CompositionOp =
   | { op: 'clearTransform'; clipId: string }
   | { op: 'addTransition'; trackId: string; transition: Transition }
   | { op: 'removeTransition'; trackId: string; afterClipId: string }
+  | {
+      op: 'setSplitEdit';
+      /** The incoming media clip: the split edit is on the cut into it. */
+      clipId: string;
+      /** See `MediaClip.pictureOffsetSec`; null (or 0) makes the cut straight again. */
+      pictureOffsetSec: number | null;
+    }
   | { op: 'setLoudness'; targetLufs: number | null };
 
 export type CompositionOpKind = CompositionOp['op'];
@@ -94,6 +111,7 @@ const PartialTransformSchema = z.object({
   scale: z.number().positive().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
+  motion: MotionSchema.optional(),
   rotationDeg: z.number().optional(),
   opacity: z.number().min(0).max(1).optional(),
 });
@@ -138,6 +156,8 @@ export const CompositionOpSchema = z.discriminatedUnion('op', [
     op: z.literal('setText'),
     clipId: z.string(),
     text: z.string().min(1).optional(),
+    words: TextWordsSchema.nullable().optional(),
+    popStartSec: z.number().max(0).nullable().optional(),
     style: TextStylePatchSchema.optional(),
     replaceStyle: z.boolean().optional(),
   }),
@@ -172,6 +192,11 @@ export const CompositionOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('clearTransform'), clipId: z.string() }),
   z.object({ op: z.literal('addTransition'), trackId: z.string(), transition: TransitionSchema }),
   z.object({ op: z.literal('removeTransition'), trackId: z.string(), afterClipId: z.string() }),
+  z.object({
+    op: z.literal('setSplitEdit'),
+    clipId: z.string(),
+    pictureOffsetSec: z.number().min(-MAX_SPLIT_EDIT_SEC).max(MAX_SPLIT_EDIT_SEC).nullable(),
+  }),
   z.object({ op: z.literal('setLoudness'), targetLufs: TargetLufsSchema.nullable() }),
 ]);
 
@@ -312,7 +337,17 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
       if (clip.kind !== 'text') {
         throw new CompositionOpError(`setText only applies to text clips, not "${clip.kind}".`);
       }
+      const isTextChanged = op.text !== undefined && op.text !== clip.text;
+      if (op.words !== undefined) {
+        if (op.words === null) delete clip.words;
+        else clip.words = op.words;
+      } else if (isTextChanged) {
+        delete clip.words;
+      }
       if (op.text !== undefined) clip.text = op.text;
+      if (op.popStartSec === null) delete clip.popStartSec;
+      else if (op.popStartSec !== undefined) clip.popStartSec = op.popStartSec;
+      else if (isTextChanged) delete clip.popStartSec;
       if (op.style) {
         // Skip keys present but undefined, as setTransform does: the op log's
         // JSON drops them, so a redo after a reload wouldn't apply them either.
@@ -320,7 +355,20 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
         const set = Object.fromEntries(
           Object.entries(op.style).filter(([, value]) => value !== undefined),
         );
-        clip.style = TextStyleSchema.parse(op.replaceStyle ? set : { ...clip.style, ...set });
+        const style: Record<string, unknown> = op.replaceStyle ? set : { ...clip.style, ...set };
+        // A font, outline or shadow set to null goes back to the default, which
+        // the stored style leaves out.
+        for (const key of [
+          'fontFamily',
+          'fontWeight',
+          'outline',
+          'shadow',
+          'highlight',
+          'baselineY',
+        ]) {
+          if (style[key] === null) delete style[key];
+        }
+        clip.style = TextStyleSchema.parse(style);
       }
       break;
     }
@@ -382,6 +430,18 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
     case 'removeTransition': {
       const track = requireTrack(draft, op.trackId);
       track.transitions = track.transitions.filter((t) => t.afterClipId !== op.afterClipId);
+      break;
+    }
+    case 'setSplitEdit': {
+      const { clip } = locateClip(draft, op.clipId);
+      if (clip.kind !== 'media') {
+        throw new CompositionOpError(
+          `A split edit needs a media clip on each side of the cut; "${op.clipId}" is a ${clip.kind} clip.`,
+        );
+      }
+      // Absent, not 0, for a straight cut: undo must give back the same document.
+      if (op.pictureOffsetSec === null || op.pictureOffsetSec === 0) delete clip.pictureOffsetSec;
+      else clip.pictureOffsetSec = op.pictureOffsetSec;
       break;
     }
     case 'setLoudness':
@@ -516,6 +576,12 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
           op: 'setText',
           clipId: op.clipId,
           ...(op.text !== undefined ? { text: clip.text } : {}),
+          ...(op.text !== undefined || op.words !== undefined
+            ? { words: clip.words ? structuredClone(clip.words) : null }
+            : {}),
+          ...(op.popStartSec !== undefined || (op.text !== undefined && op.text !== clip.text)
+            ? { popStartSec: clip.popStartSec ?? null }
+            : {}),
           ...(op.style ? { style: structuredClone(clip.style), replaceStyle: true } : {}),
         },
       ];
@@ -617,6 +683,13 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
       if (!removed) return []; // removed nothing — no-op.
       return [{ op: 'addTransition', trackId: op.trackId, transition: structuredClone(removed) }];
     }
+    case 'setSplitEdit': {
+      const { clip } = locateClip(comp, op.clipId);
+      if (clip.kind !== 'media') return []; // applyOp will reject.
+      return [
+        { op: 'setSplitEdit', clipId: op.clipId, pictureOffsetSec: clip.pictureOffsetSec ?? null },
+      ];
+    }
     case 'setLoudness':
       return [{ op: 'setLoudness', targetLufs: comp.loudness?.targetLufs ?? null }];
     default: {
@@ -693,6 +766,8 @@ function splitClipInDraft(
   const second: Clip = structuredClone(clip);
   second.id = newClipId;
   second.startSec = atSec;
+  // The cut between the halves is straight; a split edit stays on the first.
+  if (second.kind === 'media') delete second.pictureOffsetSec;
 
   if (clip.kind === 'media' && second.kind === 'media') {
     const splitPoint = clip.sourceInSec + offset;
@@ -701,6 +776,15 @@ function splitClipInDraft(
   } else if (clip.kind !== 'media' && second.kind !== 'media') {
     clip.durationSec = offset;
     second.durationSec = duration - offset;
+    // The second half shows the same words, timed from its own start.
+    if (second.kind === 'text' && second.words) {
+      // Unrounded, so a word changes on the same frame as before the split.
+      second.words = second.words.map((w) => ({ ...w, startSec: w.startSec - offset }));
+    }
+    // A pop-in under way carries on into the second half, or stays over.
+    if (second.kind === 'text' && second.style.pop) {
+      second.popStartSec = (second.popStartSec ?? 0) - offset;
+    }
   }
 
   // A transition that fired after the original clip now belongs after the new
@@ -729,8 +813,9 @@ function clipsAfter(track: Track, clip: Clip): Clip[] {
  * Replace a media clip with one sub-clip per kept source window, packed back to
  * back from the clip's start, and ripple the rest of the track left by the time
  * removed so it still abuts. The first sub-clip keeps the original id. The clip's
- * transform and effects carry over, except a fadeIn stays on the first sub-clip
- * and a fadeOut on the last, and a transition after the clip moves to the last.
+ * transform and effects carry over, except a fadeIn and a split edit stay on the
+ * first sub-clip and a fadeOut on the last, and a transition after the clip moves
+ * to the last.
  * Other tracks are not shifted.
  */
 function silenceCutInDraft(
@@ -788,6 +873,7 @@ function silenceCutInDraft(
     sub.effects = sub.effects.filter(
       (e) => !(e.type === 'fadeIn' && i > 0) && !(e.type === 'fadeOut' && i < last),
     );
+    if (i > 0) delete sub.pictureOffsetSec;
     cursor += r.sourceOutSec - r.sourceInSec;
     return sub;
   });
@@ -840,11 +926,15 @@ export function textClip(params: {
   style?: Partial<TextStyle>;
   transform?: Partial<Transform>;
   effects?: Effect[];
+  words?: TextWord[];
+  popStartSec?: number;
 }): TextClip {
   return TextClipSchema.parse({
     kind: 'text',
     id: params.id ?? makeClipId(),
     text: params.text,
+    ...(params.words && { words: params.words }),
+    ...(params.popStartSec !== undefined && { popStartSec: params.popStartSec }),
     durationSec: params.durationSec,
     startSec: params.startSec,
     style: params.style,

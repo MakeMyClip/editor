@@ -151,11 +151,43 @@ describe('buildFrameAtPlan', () => {
     const segOut = (tag?: string) =>
       buildFrameAtPlan(card, { ...CTX('/ws/frame.jpg'), tag }, 3).steps[0]?.output;
     // Untagged keeps the deterministic name export also uses.
-    expect(segOut()).toBe('/ws/tl-seg-0-c1.mp4');
+    expect(segOut()).toMatch(/^\/ws\/tl-seg-0-[0-9a-f]{16}\.mp4$/);
+    expect(segOut()).toBe(segOut());
     // A tag is mixed in, so a preview can't overwrite/unlink an export's segment…
-    expect(segOut('frame-abc123')).toBe('/ws/tl-seg-frame-abc123-0-c1.mp4');
+    expect(segOut('frame-abc123')).toMatch(/^\/ws\/tl-seg-frame-abc123-0-[0-9a-f]{16}\.mp4$/);
     // …and two different preview requests never share a segment path.
     expect(segOut('frame-aaa')).not.toBe(segOut('frame-bbb'));
+  });
+
+  it('keeps every intermediate file in the folder, whatever the clip ids say', () => {
+    const doc = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      { op: 'addTrack', track: videoTrack({ id: 'v1' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: '../../out/seg', mediaId: M, sourceOutSec: 5, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: textClip({ id: 'q/../../out/line', text: 'hi', durationSec: 2, startSec: 5 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v1',
+        clip: textClip({ id: '/abs/overlay', text: 'over', durationSec: 3, startSec: 0 }),
+      },
+    ]);
+    const files = (plan: { steps: { output: string; textFiles: { path: string }[] }[] }) =>
+      plan.steps.flatMap((s) => [s.output, ...s.textFiles.map((f) => f.path)]);
+    const paths = [
+      ...files(compileTimeline(doc, CTX('/ws/out.mp4'))),
+      ...files(buildFrameAtPlan(doc, CTX('/ws/f.jpg'), 1)),
+      ...files(buildFrameAtPlan(doc, CTX('/ws/f.jpg'), 6)),
+    ].filter((p) => p !== '/ws/out.mp4' && p !== '/ws/f.jpg');
+    expect(paths.filter((p) => p.endsWith('.txt')).length).toBeGreaterThanOrEqual(2);
+    for (const p of paths) expect(p).toMatch(/^\/ws\/tl-[a-z]+-[^/]+$/);
   });
 
   it('takes the first frame at or after a time between frames, as export would', () => {

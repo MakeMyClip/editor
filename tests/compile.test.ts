@@ -1,16 +1,28 @@
-import { describe, expect, it } from 'vitest';
-import { MissingFontError } from '../src/ffmpeg/font.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { type FontChoice, MissingFontError } from '../src/ffmpeg/font.js';
 import {
   buildFrameAtPlan,
   type CompileContext,
   CompileError,
   clipFraming,
   compileTimeline,
+  isDrawnByAdvances,
+  MAX_HIGHLIGHTED_WORDS,
+  picturesPastHighlightBudget,
 } from '../src/timeline/compile.js';
-import { type Composition, emptyComposition } from '../src/timeline/composition.js';
+import {
+  type Composition,
+  emptyComposition,
+  type TextStyle,
+  type TextWord,
+} from '../src/timeline/composition.js';
 import { applyOps, colorClip, mediaClip, textClip, videoTrack } from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
 import { parseFilter } from './ffmpeg-parse.js';
+import { metricFont } from './font-fixtures.js';
 
 const M1 = 'm_aaaaaaaaaaaa' as MediaId;
 const M2 = 'm_bbbbbbbbbbbb' as MediaId;
@@ -163,6 +175,18 @@ describe('compileTimeline — text margins', () => {
     expect(placed({ anchor: 'bottom-center' })).toEqual({ x: '(w-text_w)/2', y: 'h-text_h-40' });
     expect(placed({ anchor: 'top-left' })).toEqual({ x: '40', y: '40' });
   });
+
+  it('puts the baseline at baselineY whatever the anchor, which still places the text across', () => {
+    const margin = { x: 163, y: 480 };
+    expect(placed({ anchor: 'top-left', margin, baselineY: 1180 })).toEqual({
+      x: '163',
+      y: '1180-ascent',
+    });
+    expect(placed({ anchor: 'bottom-center', margin, baselineY: 900 })).toEqual({
+      x: '(w-text_w)/2',
+      y: '900-ascent',
+    });
+  });
 });
 
 describe('compileTimeline — effects', () => {
@@ -218,7 +242,83 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     expect(plan.steps.at(-1)?.output).toBe('/ws/out.mp4');
     expect(plan.durationSec).toBe(6);
     const cut = plan.steps.find((s) => s.label === 'fold:cut:1')?.args ?? [];
-    expect(cut.join(' ')).toContain('concat=n=2:v=1:a=1');
+    expect(cut.join(' ')).toContain(
+      '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
+    );
+  });
+
+  it('cuts each side of a join to the frame nearest its timeline end, carrying the rounding', () => {
+    // Three 1.01 s clips at 30 fps end at 30.3, 60.6 and 90.9 frames. Joined as
+    // encoded (31 frames each, plus AAC padding) they would run 2 frames long.
+    const clip = (id: string, startSec: number) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M1, sourceOutSec: 1.01, startSec }),
+    });
+    const plan = compileTimeline(oneTrack(clip('a', 0), clip('b', 1.01), clip('c', 2.02)), ctx());
+    const graphs = plan.steps
+      .filter((s) => s.label.startsWith('fold:'))
+      .map((s) => s.args[s.args.indexOf('-filter_complex') + 1]);
+    const side = (input: number, frames: number, samples: number): string =>
+      `[${input}:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}];` +
+      `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
+    const join =
+      '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]';
+    expect(graphs).toEqual([
+      `${side(0, 30, 48480)};${side(1, 31, 48480)};${join}`,
+      `${side(0, 61, 96960)};${side(1, 30, 48480)};${join}`,
+    ]);
+  });
+
+  it('joins the sound of a clip too short for a frame of its own, but no picture', () => {
+    // At 30 fps a 0.985 s clip and a 0.02 s one both end on frame 30.
+    const plan = compileTimeline(
+      oneTrack(
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 0.985, startSec: 0 }),
+        },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'b', mediaId: M2, sourceOutSec: 0.02, startSec: 0.985 }),
+        },
+      ),
+      ctx(),
+    );
+    const fold = plan.steps.at(-1)?.args ?? [];
+    const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain('trim=end_frame=30[v0]');
+    expect(fc).not.toContain('[1:v]');
+    expect(fc).toContain('[v0]setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
+  });
+
+  it('starts the picture with the second clip when the first is too short for a frame', () => {
+    // At 30 fps a 0.01 s clip ends on frame 0, so the 1 s clip after it fills
+    // frames 0-29.
+    const plan = compileTimeline(
+      oneTrack(
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 0.01, startSec: 0 }),
+        },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'b', mediaId: M2, sourceOutSec: 1, startSec: 0.01 }),
+        },
+      ),
+      ctx(),
+    );
+    const fold = plan.steps.at(-1)?.args ?? [];
+    const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).not.toContain('[0:v]');
+    expect(fc).toContain(
+      '[1:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[v1]',
+    );
+    expect(fc).toContain('[v1]setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
   });
 
   it('xfades where a transition follows a clip and accounts for overlap in duration', () => {
@@ -242,10 +342,91 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const plan = compileTimeline(comp, ctx());
     const fold = plan.steps.find((s) => s.label === 'fold:xfade:1')?.args ?? [];
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
-    expect(fc).toContain('xfade=transition=dissolve:duration=1:offset=3'); // offset = accDur(4) − 1
-    expect(fc).toContain('acrossfade=d=1');
+    expect(fc).toContain('xfade=transition=dissolve:duration=1:offset=3,trim=end_frame=210[v]'); // offset = accDur(4) − 1
+    expect(fc).toContain('acrossfade=ns=48000');
+    // Each side is cut to its stretch of the timeline first: a ends at 4 s,
+    // b runs from the blend's start (3 s) to 7 s.
+    expect(fc).toContain(
+      'trim=end_frame=120[v0];[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a0]',
+    );
+    expect(fc).toContain(
+      'trim=end_frame=120[v1];[1:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a1]',
+    );
     // 4 + 4 − 1 overlap = 7s
     expect(plan.durationSec).toBe(7);
+  });
+
+  it('ends a blend that outlasts the incoming picture on the timeline end', () => {
+    // A 0.51 s blend into a 0.516 s clip starts on frame 15 and needs 16
+    // frames, but the timeline ends on frame 30.
+    const comp = oneTrack(
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 1, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M2, sourceOutSec: 0.516, startSec: 1 }),
+      },
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 0.51 },
+      },
+    );
+    const fold = compileTimeline(comp, ctx()).steps.at(-1)?.args ?? [];
+    const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain('trim=end_frame=16[v1]');
+    expect(fc).toContain('xfade=transition=fade:duration=0.51:offset=0.5,trim=end_frame=30[v]');
+  });
+
+  it('keeps a frame of a blend whose timeline ends before the first frame', () => {
+    // At 1 fps two 0.2 s clips with a 0.1 s fade end at 0.3 s, frame 0.
+    const clip = (id: string, startSec: number) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M1, sourceOutSec: 0.2, startSec }),
+    });
+    const comp = applyOps(emptyComposition({ fps: 1 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      clip('a', 0),
+      clip('b', 0.2),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 0.1 },
+      },
+    ]);
+    const fold = compileTimeline(comp, ctx()).steps.at(-1)?.args ?? [];
+    const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain(',trim=end_frame=1[v]');
+  });
+
+  it('cuts the sound where a blend is too short to share a sample', () => {
+    // Both ends of a 0.00002 s blend after 1.00001 s round to sample 48000.
+    const comp = oneTrack(
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 1.00001, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M2, sourceOutSec: 1, startSec: 1.00001 }),
+      },
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 0.00002 },
+      },
+    );
+    const fold = compileTimeline(comp, ctx()).steps.at(-1)?.args ?? [];
+    const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).not.toContain('acrossfade');
+    expect(fc).toContain('[a0][a1]concat=n=2:v=0:a=1[a]');
   });
 
   it('drops a per-clip fade on a transition boundary but keeps outer fades', () => {
@@ -587,6 +768,601 @@ describe('compileTimeline — text over the picture (captions)', () => {
     expect(drawtexts(plan.steps[0]?.args)[0]?.fontfile).toBe('/fonts/Sans.ttf');
   });
 
+  it('asks for the font by the family and weight the style names', () => {
+    const styled = textClip({
+      id: 'c1',
+      text: 'Bold',
+      startSec: 0,
+      durationSec: 1,
+      style: { anchor: 'bottom-center', fontFamily: 'Montserrat', fontWeight: 900 },
+    });
+    const asked: FontChoice[] = [];
+    const fontFor = (_text: string, _always: boolean, face: FontChoice) => {
+      asked.push(face);
+      return face.family === 'Montserrat' ? '/fonts/Montserrat-Black.ttf' : undefined;
+    };
+    const comp = captioned([styled, caption('c2', 'plain', 1, 1)]);
+    const [bold, plain] = drawtexts(compileTimeline(comp, ctx({ fontFor })).steps[0]?.args);
+    expect(asked).toEqual([{ family: 'Montserrat', weight: 900 }, {}]);
+    expect(bold?.fontfile).toBe('/fonts/Montserrat-Black.ttf');
+    expect(plain?.fontfile).toBeUndefined();
+  });
+
+  it('draws an outline, a shadow, a padded box and capitals when the style asks', () => {
+    const styled = textClip({
+      id: 'c1',
+      text: 'Big news',
+      startSec: 0,
+      durationSec: 1,
+      style: {
+        anchor: 'bottom-center',
+        background: 'black@0.6',
+        padding: 18,
+        outline: { width: 6, color: 'black' },
+        shadow: { x: 6, y: -4, color: 'black@0.5' },
+        uppercase: true,
+      },
+    });
+    const asked: string[] = [];
+    const fontFor = (text: string) => {
+      asked.push(text);
+      return undefined;
+    };
+    const plan = compileTimeline(
+      captioned([styled, caption('c2', 'plain', 1, 1)]),
+      ctx({ fontFor }),
+    );
+    const [big, plain] = drawtexts(plan.steps[0]?.args);
+    expect(big).toMatchObject({
+      borderw: '6',
+      bordercolor: 'black',
+      shadowx: '6',
+      shadowy: '-4',
+      shadowcolor: 'black@0.5',
+      boxborderw: '18',
+    });
+    expect(plain).not.toHaveProperty('borderw');
+    expect(plain).not.toHaveProperty('shadowx');
+    expect(plain?.boxborderw).toBeUndefined();
+    // The clip keeps its text as written; the drawn text and its font are in capitals.
+    expect(plan.steps[0]?.textFiles.map((f) => f.content)).toEqual(['BIG NEWS', 'plain']);
+    expect(asked).toEqual(['BIG NEWS', 'plain']);
+  });
+
+  describe('a caption timed word by word', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'word-font-'));
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+    const font = join(dir, 'words.ttf');
+    // A space 0.25 em wide, capitals 0.6 em, and ascender and descender lines
+    // 0.8 em above and 0.2 em below the baseline.
+    writeFileSync(
+      font,
+      metricFont(
+        [
+          [0x20, 0x20, 0.25],
+          [0x41, 0x5a, 0.6],
+          [0xad, 0xad, 0.39],
+          [0x5d0, 0x5ea, 0.5],
+          [0x900, 0x97f, 0.5],
+          [0x2661, 0x2661, 0.8],
+        ],
+        { ascender: 0.8, descender: 0.2 },
+      ),
+    );
+    const fontFor = () => font;
+    const spoken: TextWord[] = [
+      { text: 'one', startSec: 0 },
+      { text: 'big', startSec: 0.3 },
+      { text: 'trick', startSec: 0.5 },
+    ];
+    const timed = (
+      style: Partial<TextStyle>,
+      words = spoken,
+      over: { text?: string; startSec?: number } = {},
+    ) =>
+      textClip({
+        id: 'c1',
+        text: over.text ?? 'one big trick',
+        startSec: over.startSec ?? 1,
+        durationSec: 1,
+        words,
+        style: {
+          anchor: 'bottom-center',
+          fontSize: 100,
+          margin: { x: 100, y: 200 },
+          uppercase: true,
+          outline: { width: 6, color: 'black' },
+          ...style,
+        },
+      });
+    const drawn = (clip: ReturnType<typeof timed>, font = fontFor) =>
+      compileTimeline(captioned([clip]), ctx({ fontFor: font })).steps;
+
+    it('draws each word in its place, and the spoken one in the highlight color', () => {
+      const [step] = drawn(timed({ highlight: { color: '#FFE600' } }));
+      expect(step?.textFiles.map((f) => f.content)).toEqual(['ONE', 'BIG', 'TRICK']);
+      // "ONE BIG TRICK" is 7.1 em, 710 px, centered; each word starts after
+      // the ones before it, and all sit on one baseline above the descender.
+      const line = '(w-710)/2';
+      const y = 'h-200-20-ascent';
+      const filters = drawtexts(step?.args);
+      // The words not being spoken are drawn last, over any highlight box.
+      expect(filters.map((f) => [f.x, f.y, f.fontcolor, f.enable])).toEqual([
+        [`${line}+0`, y, '#FFE600', 'gte(t,1)*lt(t,1.3)'],
+        [`${line}+205`, y, '#FFE600', 'gte(t,1.3)*lt(t,1.5)'],
+        [`${line}+410`, y, '#FFE600', 'gte(t,1.5)*lt(t,2)'],
+        [`${line}+0`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1)*lt(t,1.3))'],
+        [`${line}+205`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.3)*lt(t,1.5))'],
+        [`${line}+410`, y, 'white', 'gte(t,1)*lt(t,2)*not(gte(t,1.5)*lt(t,2))'],
+      ]);
+      expect(filters.every((f) => f.borderw === '6' && f.fontsize === '100')).toBe(true);
+    });
+
+    it('puts the spoken word on the highlight box, without its outline, and spreads the words to clear it', () => {
+      const filters = drawtexts(
+        drawn(timed({ highlight: { background: '#7C3AED', padding: 10 } }))[0]?.args,
+      );
+      const line = '(w-730)/2';
+      expect(filters.map((f) => f.x)).toEqual(
+        [0, 215, 430, 0, 215, 430].map((x) => `${line}+${x}`),
+      );
+      const [said, , , word] = filters;
+      expect(word).not.toHaveProperty('box');
+      expect(word?.borderw).toBe('6');
+      expect(said).toMatchObject({
+        box: '1',
+        boxcolor: '#7C3AED',
+        boxborderw: '10',
+        fontcolor: 'white',
+      });
+      expect(said).not.toHaveProperty('borderw');
+    });
+
+    it('draws a line on a box of its own whole, since FFmpeg sizes the box to its shaped line', () => {
+      const [step] = drawn(
+        timed({ background: 'black@0.6', highlight: { background: '#7C3AED', padding: 10 } }),
+      );
+      const filters = drawtexts(step?.args);
+      expect(filters).toHaveLength(1);
+      expect(filters[0]).toMatchObject({ box: '1', boxcolor: 'black@0.6', fontcolor: 'white' });
+      expect(step?.textFiles.map((f) => f.content)).toEqual(['ONE BIG TRICK']);
+    });
+
+    it('lines the words up from the anchor', () => {
+      const at = (anchor: TextStyle['anchor']) =>
+        drawtexts(drawn(timed({ anchor, highlight: { color: 'yellow' } }))[0]?.args)
+          .slice(0, 2)
+          .map((f) => [f.x, f.y]);
+      // Each word's top sits its own ascent above the line's one baseline.
+      expect(at('top-left')).toEqual([
+        ['100+0', '200+80-ascent'],
+        ['100+205', '200+80-ascent'],
+      ]);
+      expect(at('center-right')).toEqual([
+        ['w-100-710+0', '(h+80-20)/2-ascent'],
+        ['w-100-710+205', '(h+80-20)/2-ascent'],
+      ]);
+    });
+
+    it('lines the words up on baselineY when the style sets one', () => {
+      const filters = drawtexts(
+        drawn(timed({ anchor: 'top-left', baselineY: 1262, highlight: { color: 'yellow' } }))[0]
+          ?.args,
+      );
+      expect(filters.slice(0, 2).map((f) => [f.x, f.y])).toEqual([
+        ['100+0', '1262-ascent'],
+        ['100+205', '1262-ascent'],
+      ]);
+    });
+
+    it('keeps each word inside the part of the caption a segment shows', () => {
+      // Over the cut at 4 s: "big" is spoken across it, "trick" only after it.
+      const steps = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: 'one', startSec: 0 },
+            { text: 'big', startSec: 0.3 },
+            { text: 'trick', startSec: 0.6 },
+          ],
+          { startSec: 3.5 },
+        ),
+      );
+      expect(drawtexts(steps[0]?.args).map((f) => f.enable)).toEqual([
+        'gte(t,3.5)*lt(t,3.8)',
+        'gte(t,3.8)*lt(t,4)',
+        'gte(t,3.5)*lt(t,4)*not(gte(t,3.5)*lt(t,3.8))',
+        'gte(t,3.5)*lt(t,4)*not(gte(t,3.8)*lt(t,4))',
+        'gte(t,3.5)*lt(t,4)',
+      ]);
+      expect(drawtexts(steps[1]?.args).map((f) => f.enable)).toEqual([
+        'gte(t,0)*lt(t,0.1)',
+        'gte(t,0.1)*lt(t,0.5)',
+        'gte(t,0)*lt(t,0.5)',
+        'gte(t,0)*lt(t,0.5)*not(gte(t,0)*lt(t,0.1))',
+        'gte(t,0)*lt(t,0.5)*not(gte(t,0.1)*lt(t,0.5))',
+      ]);
+    });
+
+    it('preserves tab spacing by drawing the line whole', () => {
+      const clip = timed(
+        { highlight: { color: 'yellow' } },
+        [
+          { text: 'one', startSec: 0 },
+          { text: 'big', startSec: 0.5 },
+        ],
+        { text: 'one\tbig' },
+      );
+      expect(drawn(clip)[0]?.textFiles.map((f) => f.content)).toEqual(['ONE\tBIG']);
+    });
+
+    it('preserves a space missing from the font by drawing the line whole', () => {
+      const text = 'BONJOUR\u202fMONDE';
+      const [step] = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: 'BONJOUR', startSec: 0 },
+            { text: 'MONDE', startSec: 0.5 },
+          ],
+          { text },
+        ),
+      );
+      expect(drawtexts(step?.args)).toHaveLength(1);
+      expect(step?.textFiles.map((f) => f.content)).toEqual([text]);
+    });
+
+    it('lets FFmpeg shape a soft hyphen even when its glyph has an advance', () => {
+      const text = 'CAP\u00adTION WORDS';
+      const [step] = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: 'CAP\u00adTION', startSec: 0 },
+            { text: 'WORDS', startSec: 0.5 },
+          ],
+          { text },
+        ),
+      );
+      expect(drawtexts(step?.args)).toHaveLength(1);
+      expect(step?.textFiles.map((f) => f.content)).toEqual([text]);
+    });
+
+    it('draws the line whole when a timed word is just a space', () => {
+      const [step] = drawn(
+        timed(
+          { highlight: { background: '#7C3AED' } },
+          [
+            { text: 'one', startSec: 0 },
+            { text: ' ', startSec: 0.3 },
+            { text: 'big', startSec: 0.5 },
+          ],
+          { text: 'one big' },
+        ),
+      );
+      expect(drawtexts(step?.args)).toHaveLength(1);
+      expect(step?.textFiles.map((f) => f.content)).toEqual(['ONE BIG']);
+    });
+
+    it('asks for a font file it can measure for timed text on the main track too', () => {
+      const asked: boolean[] = [];
+      const recording = (_text: string, always: boolean) => {
+        asked.push(always);
+        return always ? font : undefined;
+      };
+      const title = (style: Partial<TextStyle>) =>
+        applyOps(emptyComposition(), [
+          { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+          { op: 'addClip', trackId: 'v0', clip: timed(style, spoken, { startSec: 0 }) },
+        ]);
+      const plan = compileTimeline(
+        title({ highlight: { color: 'yellow' } }),
+        ctx({ fontFor: recording }),
+      );
+      expect(drawtexts(plan.steps[0]?.args)).toHaveLength(6);
+      compileTimeline(title({}), ctx({ fontFor: recording }));
+      expect(asked).toEqual([true, false]);
+    });
+
+    it("draws a clip's captions whole past the most words it highlights", () => {
+      const many = (words: number) => {
+        const text = Array(words).fill('A').join(' ');
+        return timed(
+          { highlight: { color: 'yellow' } },
+          Array.from({ length: words }, (_, i) => ({ text: 'A', startSec: i / words })),
+          { text },
+        );
+      };
+      const count = (clip: ReturnType<typeof timed>) => drawtexts(drawn(clip)[0]?.args).length;
+      expect(count(many(MAX_HIGHLIGHTED_WORDS))).toBe(2 * MAX_HIGHLIGHTED_WORDS);
+      expect(count(many(MAX_HIGHLIGHTED_WORDS + 1))).toBe(1);
+      // Counted over all the clip's captions, not each one.
+      const half = Math.ceil((MAX_HIGHLIGHTED_WORDS + 1) / 2);
+      const two = compileTimeline(
+        captioned([
+          { ...many(half), id: 'c1', startSec: 0.5, durationSec: 0.5 },
+          { ...many(half), id: 'c2', startSec: 1.5, durationSec: 0.5 },
+        ]),
+        ctx({ fontFor }),
+      );
+      expect(drawtexts(two.steps[0]?.args)).toHaveLength(2);
+      // A caption on a box of its own is drawn whole, so its words don't count.
+      const first = { ...many(half), id: 'c1', startSec: 0.5, durationSec: 0.5 };
+      const boxed = many(half);
+      const byWord = drawtexts(
+        compileTimeline(captioned([first]), ctx({ fontFor })).steps[0]?.args,
+      );
+      expect(byWord.length).toBeGreaterThan(half);
+      const withBox = compileTimeline(
+        captioned([
+          first,
+          {
+            ...boxed,
+            id: 'c2',
+            startSec: 1.5,
+            durationSec: 0.5,
+            style: { ...boxed.style, background: 'black' },
+          },
+        ]),
+        ctx({ fontFor }),
+      );
+      expect(drawtexts(withBox.steps[0]?.args)).toHaveLength(byWord.length + 1);
+      // Nor do the words of a caption they don't spell, which is drawn whole too.
+      const misspelled = compileTimeline(
+        captioned([first, { ...many(half), id: 'c2', startSec: 1.5, durationSec: 0.5, text: 'B' }]),
+        ctx({ fontFor }),
+      );
+      expect(drawtexts(misspelled.steps[0]?.args)).toHaveLength(byWord.length + 1);
+    });
+
+    it.each(['unmeasurable font', 'empty highlight'])(
+      'excludes a whole line with %s from the highlight cap',
+      (reason) => {
+        const text = Array(MAX_HIGHLIGHTED_WORDS).fill('A').join(' ');
+        const long = timed(
+          reason === 'empty highlight' ? { highlight: {} } : { highlight: { color: 'yellow' } },
+          Array.from({ length: MAX_HIGHLIGHTED_WORDS }, (_, i) => ({
+            text: 'A',
+            startSec: i / MAX_HIGHLIGHTED_WORDS,
+          })),
+          { text, startSec: 2 },
+        );
+        const comp = captioned([
+          timed({ highlight: { color: 'yellow' } }),
+          { ...long, id: 'long' },
+        ]);
+        const context = ctx({
+          fontFor: (line) => (reason === 'unmeasurable font' && line === text ? undefined : font),
+        });
+        const filters = drawtexts(compileTimeline(comp, context).steps[0]?.args);
+        expect(filters.filter((f) => f.fontcolor === 'yellow')).toHaveLength(3);
+        expect(picturesPastHighlightBudget(comp, context)).toEqual([]);
+      },
+    );
+
+    it('changes the highlight on the same frame after a split of its caption', () => {
+      const caption = timed(
+        { highlight: { color: 'yellow' } },
+        [
+          { text: 'one', startSec: 0 },
+          { text: 'big', startSec: 0.2 },
+        ],
+        { text: 'one big', startSec: 0 },
+      );
+      const split = applyOps(captioned([caption]), [
+        { op: 'splitClip', clipId: 'c1', atSec: 0.0625, newClipId: 'c1b' },
+      ]);
+      const enables = drawtexts(compileTimeline(split, ctx({ fontFor })).steps[0]?.args).map(
+        (f) => f.enable,
+      );
+      // "big" is lit from 0.2 s in both halves' filters, not a rounded 0.201.
+      expect(enables).toContain('gte(t,0.2)*lt(t,1)');
+      expect(enables.join(' ')).not.toContain('0.201');
+    });
+
+    it('draws the whole line with its variation selector even without a glyph for it', () => {
+      const first = '♡\uFE0F';
+      const text = `${first} ONE`;
+      const [step] = drawn(
+        timed(
+          { highlight: { color: 'yellow' } },
+          [
+            { text: first, startSec: 0 },
+            { text: 'ONE', startSec: 0.5 },
+          ],
+          { text },
+        ),
+      );
+      expect(step?.textFiles.map((f) => f.content)).toEqual([text]);
+      expect(drawtexts(step?.args)).toHaveLength(1);
+    });
+
+    it('names word files apart from the line files, for the caption and the picture under it', () => {
+      const doc = captioned([
+        timed({ highlight: { color: 'yellow' } }, spoken, { startSec: 0.5 }),
+        textClip({
+          id: 'c1-w0',
+          text: 'other',
+          startSec: 2,
+          durationSec: 1,
+          style: { anchor: 'top-center' },
+        }),
+      ]);
+      const wordFiles = (comp: Composition) =>
+        (compileTimeline(comp, ctx({ fontFor })).steps[0]?.textFiles ?? [])
+          .map((f) => f.path)
+          .filter((p) => p.includes('tl-word-'));
+      const paths = compileTimeline(doc, ctx({ fontFor })).steps[0]?.textFiles.map((f) => f.path);
+      expect(paths).toHaveLength(4);
+      expect(new Set(paths).size).toBe(4);
+      const words = wordFiles(doc);
+      expect(words).toHaveLength(3);
+      for (const [i, path] of words.entries()) {
+        expect(dirname(path)).toBe(resolve('/ws'));
+        expect(basename(path)).toMatch(new RegExp(`^tl-word-0-1-[0-9a-f]{16}-${i}\\.txt$`));
+      }
+      // Another timeline rendered at once, with another picture under the
+      // same caption, writes files of its own.
+      const repictured = structuredClone(doc);
+      const picture = repictured.tracks[0]?.clips[0];
+      if (picture) picture.id = 'b';
+      expect(wordFiles(repictured).some((p) => words.includes(p))).toBe(false);
+    });
+
+    it('keeps word files in the folder, and their names short, whatever the clip id', () => {
+      const named = (id: string) =>
+        compileTimeline(
+          captioned([{ ...timed({ highlight: { color: 'yellow' } }), id }]),
+          ctx({ fontFor }),
+        )
+          .steps[0]?.textFiles.map((f) => f.path)
+          .filter((p) => p.includes('tl-word-')) ?? [];
+      const seen = new Set<string>();
+      for (const id of ['/..', '../../x', 'a/b', 'a\\b', '..', 'a_b', 'é'.repeat(200)]) {
+        const paths = named(id);
+        expect(paths, id).toHaveLength(3);
+        for (const path of paths) {
+          expect(dirname(path), id).toBe(resolve('/ws'));
+          expect(basename(path).length, id).toBeLessThan(40);
+          expect(seen.has(path), id).toBe(false);
+          seen.add(path);
+        }
+      }
+    });
+
+    it('knows the scripts FFmpeg draws letter after letter at their advances', () => {
+      for (const text of [
+        'hello',
+        'ONE BIG TRICK!',
+        'Привет',
+        'Γειά',
+        '你好，世界',
+        'こんにちは',
+        '안녕',
+        'café',
+        '♡\uFE0E',
+      ]) {
+        expect(isDrawnByAdvances(text), text).toBe(true);
+      }
+      // Right-to-left scripts, in and past the Basic Multilingual Plane, the
+      // scripts FFmpeg shapes, a combining mark and a bidi control.
+      for (const text of [
+        'שלום',
+        'مرحبا',
+        '\u{1E900}\u{1E901}',
+        '\u{10D00}\u{10D01}',
+        'नमस्ते',
+        'สวัสดี',
+        'cafe\u0301',
+        'a\u202Eb',
+      ]) {
+        expect(isDrawnByAdvances(text), text).toBe(false);
+      }
+    });
+
+    it('draws the line whole when it cannot lay it out word by word', () => {
+      const highlight = { highlight: { color: 'yellow' } };
+      const count = (clip: ReturnType<typeof timed>, font = fontFor) =>
+        drawtexts(drawn(clip, font)[0]?.args).length;
+      expect(count(timed(highlight))).toBe(6);
+      // No highlight, no font file to measure, a glyph the font lacks, or
+      // words that don't spell the text.
+      expect(count(timed({}))).toBe(1);
+      expect(count(timed(highlight), () => undefined)).toBe(1);
+      expect(
+        count(
+          timed(
+            highlight,
+            [
+              { text: 'one', startSec: 0 },
+              { text: 'b1g', startSec: 0.3 },
+            ],
+            { text: 'one b1g' },
+          ),
+        ),
+      ).toBe(1);
+      expect(
+        count(
+          timed(highlight, [
+            { text: 'one', startSec: 0 },
+            { text: 'trick', startSec: 0.5 },
+          ]),
+        ),
+      ).toBe(1);
+      // A line break, which one baseline can't hold.
+      expect(count(timed(highlight, spoken, { text: 'one big\ntrick' }))).toBe(1);
+      // A line FFmpeg shapes itself: alone, each word would be drawn at the
+      // width of its letters unjoined.
+      expect(
+        count(
+          timed(
+            highlight,
+            [
+              { text: 'नमस्ते', startSec: 0 },
+              { text: 'दुनिया', startSec: 0.5 },
+            ],
+            { text: 'नमस्ते दुनिया' },
+          ),
+        ),
+      ).toBe(1);
+      // A right-to-left line, whose words FFmpeg orders itself.
+      expect(
+        count(
+          timed(
+            highlight,
+            [
+              { text: 'שלום', startSec: 0 },
+              { text: 'עולם', startSec: 0.5 },
+            ],
+            { text: 'שלום עולם' },
+          ),
+        ),
+      ).toBe(1);
+    });
+  });
+
+  it('pops text in from its own start, scaled with speed, and not again after a cut', () => {
+    const popped = (startSec: number) =>
+      textClip({
+        id: 'c1',
+        text: 'wow',
+        startSec,
+        durationSec: 1,
+        style: { anchor: 'center', fontSize: 100, pop: true },
+      });
+    const steps = compileTimeline(
+      captioned([popped(3.5)]),
+      ctx({ fontFor: () => undefined }),
+    ).steps;
+    expect(drawtexts(steps[0]?.args)[0]?.fontsize).toBe('100*(1+0.14*clip(1-(t-(3.5))/0.1,0,1))');
+    // The second segment starts after the pop is over.
+    expect(drawtexts(steps[1]?.args)[0]?.fontsize).toBe('100*(1+0.14*clip(1-(t-(-0.5))/0.1,0,1))');
+    const fast = compileTimeline(captioned([popped(1)], 2), ctx({ fontFor: () => undefined }));
+    expect(drawtexts(fast.steps[0]?.args)[0]?.fontsize).toBe(
+      '100*(1+0.14*clip(1-(t-(0.5))/0.05,0,1))',
+    );
+    // A caption split from one carries on the pop that started before it.
+    const carried = compileTimeline(
+      captioned([{ ...popped(1), popStartSec: -0.05 }]),
+      ctx({ fontFor: () => undefined }),
+    );
+    expect(drawtexts(carried.steps[0]?.args)[0]?.fontsize).toBe(
+      '100*(1+0.14*clip(1-(t-(0.95))/0.1,0,1))',
+    );
+  });
+
+  it('keeps a nonzero pop duration at high playback speeds', () => {
+    const clip = caption('c1', 'fast', 0, 1);
+    clip.style.pop = true;
+    const comp = captioned([clip], 250);
+    const [first, second] = comp.tracks[0]?.clips ?? [];
+    if (first?.kind !== 'media' || !second) throw new Error('expected two picture clips');
+    first.sourceOutSec = 1010;
+    second.startSec = 1000;
+    const plan = compileTimeline(comp, ctx({ fontFor: () => undefined }));
+    expect(drawtexts(plan.steps[0]?.args)[0]?.fontsize).toContain('/0.0004,');
+  });
+
   it('reports a missing font as a blocker on the text clip', () => {
     const comp = captioned([caption('c1', '你好', 0, 1)]);
     const fontFor = () => {
@@ -709,6 +1485,244 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     // The graph parser stops at the comma AFTER the quoted crop, not inside it.
     expect(crop.rest.startsWith(',pad=1080:1080:')).toBe(true);
     expect(fc).toContain("pad=1080:1080:x='(ow-iw)*0':y='(oh-ih)*1':color=black");
+  });
+
+  it('draws a moving zoom with perspective, from the picture cropped to its widest frame', () => {
+    const { fc } = framed(
+      { fit: 'cover' },
+      { x: 0.25, motion: { scale: 1.5, fromSec: 0.5, toSec: 1.5 } },
+    );
+    // Covered once at the tightest zoom, cropped to what the widest (1) shows.
+    expect(fc).toContain(
+      '[0:v]scale=2880:1620:force_original_aspect_ratio=increase:force_divisible_by=2,',
+    );
+    const crop = parseFilter(fc.slice(fc.indexOf('crop=')));
+    expect(crop.options).toMatchObject({
+      w: 'min(iw,2880)',
+      h: 'min(ih,1620)',
+      x: '(iw-ow)*0.25',
+      y: '(ih-oh)*0.5',
+    });
+    expect(crop.rest.startsWith(',fps=30,perspective=')).toBe(true);
+    // Each frame's window, eased from zoom 1 to 1.5 over source 0.5–1.5 s;
+    // `in` counts from 1 at the in-point.
+    const share = 'st(0,clip((0+(in-1)/30-0.5)/1,0,1));st(1,1/(1+0.5*ld(0)*ld(0)*(3-2*ld(0))));';
+    const persp = parseFilter(fc.slice(fc.indexOf('perspective=')));
+    expect(persp.options).toMatchObject({
+      x0: `${share}W*(1-ld(1))*0.25`,
+      y0: `${share}H*(1-ld(1))*0.5`,
+      x3: `${share}W*(1-ld(1))*0.25+W*ld(1)`,
+      y3: `${share}H*(1-ld(1))*0.5+H*ld(1)`,
+      interpolation: 'linear',
+      eval: 'frame',
+    });
+    expect(persp.rest.startsWith(',scale=1920:1080,setsar=1,fps=30,format=yuv420p[v]')).toBe(true);
+  });
+
+  it('crops a zoom-out to its widest frame and reads the move from the clip in-point', () => {
+    const comp = applyOps(emptyComposition({ fit: 'cover' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceInSec: 2, sourceOutSec: 5, startSec: 0 }),
+      },
+      {
+        op: 'setTransform',
+        clipId: 'a',
+        transform: { scale: 1.4, motion: { scale: 1.2, fromSec: 2.5, toSec: 4.5 } },
+      },
+    ]);
+    const args = compileTimeline(comp, ctx()).steps[0]?.args ?? [];
+    const fc = args[args.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain('scale=2688:1512:force_original_aspect_ratio=increase');
+    expect(parseFilter(fc.slice(fc.indexOf('crop='))).options).toMatchObject({
+      w: 'min(iw,2240)',
+      h: 'min(ih,1260)',
+    });
+    expect(parseFilter(fc.slice(fc.indexOf('perspective='))).options.x0).toBe(
+      'st(0,clip((2+(in-1)/30-2.5)/2,0,1));st(1,1.2/(1.4+-0.2*ld(0)*ld(0)*(3-2*ld(0))));W*(1-ld(1))*0.5',
+    );
+  });
+
+  it('reads a move on a split-edited clip from where its picture starts', () => {
+    // b's picture starts 0.5 s before its sound (an L-cut from a), at source 4.5.
+    const comp = applyOps(emptyComposition({ fit: 'cover' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 4, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M2, sourceInSec: 5, sourceOutSec: 9, startSec: 4 }),
+      },
+      {
+        op: 'setTransform',
+        clipId: 'b',
+        transform: { motion: { scale: 1.5, fromSec: 5, toSec: 7 } },
+      },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -0.5 },
+    ]);
+    const args = compileTimeline(comp, ctx()).steps[1]?.args ?? [];
+    const fc = args[args.indexOf('-filter_complex') + 1] ?? '';
+    expect(parseFilter(fc.slice(fc.indexOf('perspective='))).options.x0).toMatch(
+      /^st\(0,clip\(\(4\.5\+\(in-1\)\/30-5\)\/2,0,1\)\)/,
+    );
+    const still = (atSec: number): string => {
+      const frame = buildFrameAtPlan(comp, ctx({ output: '/ws/f.jpg' }), atSec).steps[0]?.args;
+      return frame?.[frame.indexOf('-filter_complex') + 1] ?? '';
+    };
+    // Timeline 5 s is source 6 s, halfway through the move: eased zoom 1.25.
+    expect(still(5)).toContain('scale=2400:1350:force_original_aspect_ratio=increase');
+    expect(still(3.6)).toContain('scale=1920:1080:force_original_aspect_ratio=increase');
+  });
+
+  it('frames a preview of a moving zoom at the zoom its frame shows', () => {
+    const comp = applyOps(emptyComposition({ fit: 'cover' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceInSec: 1, sourceOutSec: 5, startSec: 0 }),
+      },
+      {
+        op: 'setTransform',
+        clipId: 'a',
+        transform: { motion: { scale: 2, fromSec: 1, toSec: 5 } },
+      },
+    ]);
+    const graph = (atSec: number): string => {
+      const args = buildFrameAtPlan(comp, ctx({ output: '/ws/f.jpg' }), atSec).steps[0]?.args ?? [];
+      return args[args.indexOf('-filter_complex') + 1] ?? '';
+    };
+    // Halfway through the move (source 3 s) the eased zoom is 1.5: a still
+    // frame at that zoom, not the moving chain.
+    expect(graph(2)).toContain('scale=2880:1620:force_original_aspect_ratio=increase');
+    expect(graph(2)).not.toContain('perspective');
+    expect(graph(0)).toContain('scale=1920:1080:force_original_aspect_ratio=increase');
+    expect(graph(3.99)).toContain('scale=3840:2160:force_original_aspect_ratio=increase');
+  });
+
+  it('refuses a moving zoom that would show bars, and one on a text clip', () => {
+    const moving = (canvas: Partial<Composition>, transform: Record<string, unknown>) => () =>
+      framed(canvas, transform);
+    expect(moving({}, { motion: { scale: 1.2, fromSec: 0, toSec: 1 } })).toThrow(
+      /zooms over time but shows the whole picture \(fit contain\).*--fit cover/,
+    );
+    expect(moving({ fit: 'blur' }, { motion: { scale: 1.2, fromSec: 0, toSec: 1 } })).toThrow(
+      /zooms over time but shows the whole picture \(fit blur\).*--fit cover/,
+    );
+    expect(
+      moving({ fit: 'cover' }, { scale: 0.8, motion: { scale: 1.2, fromSec: 0, toSec: 1 } }),
+    ).toThrow(/down to 0\.8, below the frame-filling size 1/);
+    const text = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      { op: 'addClip', trackId: 'v0', clip: colorClip({ id: 'k', durationSec: 2, startSec: 0 }) },
+      {
+        op: 'setTransform',
+        clipId: 'k',
+        transform: { motion: { scale: 2, fromSec: 0, toSec: 1 } },
+      },
+    ]);
+    expect(() => compileTimeline(text, ctx())).toThrow(CompileError);
+  });
+
+  it('lays the whole picture over a blurred, dimmed copy of itself on a blur canvas', () => {
+    const { fc } = framed({ width: 1080, height: 1920, fit: 'blur' });
+    expect(fc).toBe(
+      '[0:v]split=2[blurbg][blurfg];' +
+        // The background covers the canvas at a quarter size, centered, goes
+        // to limited-range 8-bit for the dimming's black and gray points, and is
+        // blurred, dimmed to 75% and scaled back up.
+        '[blurbg]scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,format=yuv420p,' +
+        "gblur=sigma=10,lutyuv=y='16+(val-16)*0.75':u='128+(val-128)*0.75':v='128+(val-128)*0.75'," +
+        'scale=1080:1920,' +
+        // Each branch goes on the canvas rate after its scaling and blur, and
+        // gets cloned frames, the sharp one fewer. The overlay ends with that
+        // shorter input, leaving its clone out: every source frame, on FFmpeg 6
+        // and 7 alike.
+        'fps=30,tpad=stop_mode=clone:stop=2[blurred];' +
+        // The picture is fitted as contain fits it, to even sides of at least
+        // 2 px, then laid over it.
+        "[blurfg]scale=w='max(2,round(min(1080,1920*iw/ih)/2)*2)':h='max(2,round(min(1920,1080*ih/iw)/2)*2)':out_range=tv," +
+        "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5'," +
+        'fps=30,tpad=stop_mode=clone:stop=1[sharp];' +
+        "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5':shortest=1,setsar=1,fps=30,format=yuv420p[v];" +
+        '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
+    );
+    expect(fc).not.toMatch(/(^|[,;\]])pad=/);
+  });
+
+  it('blurs at a quarter of any canvas, even-sized, with the sigma following its short side', () => {
+    const background = (canvas: Partial<Composition>): string => {
+      const { fc } = framed({ ...canvas, fit: 'blur' });
+      return fc.slice(fc.indexOf('[blurbg]'), fc.indexOf('[blurred]'));
+    };
+    expect(background({ width: 1920, height: 1080 })).toContain(
+      'scale=480:270:force_original_aspect_ratio=increase:out_range=tv,crop=480:270,format=yuv420p,gblur=sigma=10,',
+    );
+    // 4:5 at a quarter is 270x337.5, rounded to even sides.
+    expect(background({ width: 1080, height: 1350 })).toContain('crop=270:338,');
+    expect(background({ width: 720, height: 1280 })).toContain('gblur=sigma=6.666667,');
+    expect(background({ width: 720, height: 1280 })).toContain(',scale=720:1280,fps=30,');
+  });
+
+  it('rounds an odd canvas side down to even, as pad does for the other fits', () => {
+    const { fc } = framed({ width: 360, height: 641, fit: 'blur' });
+    expect(fc).toContain(',scale=360:640,fps=30,');
+    expect(fc).toContain("crop=w='min(iw,360)':h='min(ih,640)'");
+    expect(framed({ width: 360, height: 641 }).fc).toContain('pad=360:641:');
+  });
+
+  it("zooms and positions blur's sharp picture as contain does, over a centered background", () => {
+    const { fc } = framed({ width: 1080, height: 1920, fit: 'blur' }, { scale: 1.3, x: 0.2 });
+    expect(fc).toContain(
+      '[blurbg]scale=270:480:force_original_aspect_ratio=increase:out_range=tv,crop=270:480,',
+    );
+    expect(fc).toContain(
+      "[blurfg]scale=w='max(2,round(min(1404,2496*iw/ih)/2)*2)':h='max(2,round(min(2496,1404*ih/iw)/2)*2)':out_range=tv,",
+    );
+    const crop = parseFilter(fc.slice(fc.indexOf('crop=w=')));
+    expect(crop.options).toMatchObject({ x: '(iw-ow)*0.2', y: '(ih-oh)*0.5' });
+    const overlay = parseFilter(fc.slice(fc.indexOf('overlay=')));
+    expect(overlay.options).toMatchObject({ x: '(W-w)*0.2', y: '(H-h)*0.5' });
+    expect(overlay.rest.startsWith(',setsar=1,fps=30,format=yuv420p[v]')).toBe(true);
+  });
+
+  it('lets a clip take or leave blurred fill whatever the canvas fit', () => {
+    const { fc: own } = framed({ width: 1080, height: 1920, fit: 'cover' }, { fit: 'blur' });
+    expect(own).toContain('[0:v]split=2[blurbg][blurfg];');
+    const { fc: whole } = framed({ width: 1080, height: 1920, fit: 'blur' }, { fit: 'contain' });
+    expect(whole).not.toContain('split=');
+    expect(whole).toContain('force_original_aspect_ratio=decrease,pad=1080:1920:');
+  });
+
+  it('draws blurred fill in the frame preview and at a split edit, as export does', () => {
+    const comp = applyOps(emptyComposition({ width: 1080, height: 1920, fit: 'blur' }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M1, sourceOutSec: 4, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M2, sourceInSec: 5, sourceOutSec: 9, startSec: 4 }),
+      },
+      { op: 'setSplitEdit', clipId: 'b', pictureOffsetSec: -0.5 },
+    ]);
+    const graph = (args: string[] | undefined): string =>
+      args?.[args.indexOf('-filter_complex') + 1] ?? '';
+    const preview = graph(buildFrameAtPlan(comp, ctx({ output: '/ws/f.jpg' }), 1).steps[0]?.args);
+    expect(preview).toContain(',trim=start=0,split=2[blurbg][blurfg];[blurbg]scale=270:480:');
+    expect(preview).toMatch(/\[blurred\]\[sharp\]overlay=[^;]*,trim=start=1\[v\]$/);
+    const atSplitEdit = graph(compileTimeline(comp, ctx()).steps[1]?.args);
+    expect(atSplitEdit).toContain('[0:v]split=2[blurbg][blurfg];');
+    expect(atSplitEdit).toMatch(/\[blurred\]\[sharp\]overlay=[^;]*,trim=duration=4\.5\[v\];/);
   });
 
   it('keeps captions and title cards at canvas size on a cover canvas', () => {

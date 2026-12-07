@@ -82,6 +82,39 @@ describe('planReframe', () => {
     expect(planReframe(portrait, { aspect: '9:16' }).ops).toEqual([]);
   });
 
+  it('lets cover repair inherited moves alongside a saved move pinned to contain', () => {
+    const motion = { scale: 1.3, fromSec: 0, toSec: 3 };
+    const saved = doc([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'contain', motion } },
+      { op: 'setTransform', clipId: 'b', transform: { motion } },
+    ]);
+    expect(planReframe(saved, { aspect: '16:9', fit: 'cover' }).ops).toEqual([
+      { op: 'setCanvas', fit: 'cover' },
+    ]);
+    expect(planReframe(saved, { aspect: '1:1', fit: 'contain' }).ops).toEqual([
+      { op: 'setCanvas', width: 1080 },
+    ]);
+  });
+
+  it('sets a blurred fill, and refuses it under an inherited move as it refuses contain', () => {
+    expect(planReframe(doc(), { aspect: '9:16', fit: 'blur' }).ops).toEqual([
+      { op: 'setCanvas', width: 1080, height: 1920, fit: 'blur' },
+    ]);
+    const moving = doc(
+      [
+        {
+          op: 'setTransform',
+          clipId: 'b',
+          transform: { motion: { scale: 1.3, fromSec: 0, toSec: 3 } },
+        },
+      ],
+      { fit: 'cover' },
+    );
+    expect(() => planReframe(moving, { aspect: '9:16', fit: 'blur' })).toThrow(
+      /Clip "b" zooms over time but shows the whole picture \(fit blur\).*--fit cover/,
+    );
+  });
+
   it('positions every media clip on the picture track, skipping ones already there', () => {
     const plan = planReframe(doc([{ op: 'setTransform', clipId: 'b', transform: { x: 0.3 } }]), {
       aspect: '9:16',
@@ -146,6 +179,60 @@ describe('planFraming', () => {
       { op: 'setTransform', clipId: 'a', transform: { y: 0 } },
     ]);
     expect(planFraming(doc(), { clipId: 'a', reset: true })).toEqual([]);
+  });
+
+  it('gives one repair for a saved move that needs both cover and a larger starting zoom', () => {
+    const motion = { scale: 1.3, fromSec: 0, toSec: 3 };
+    const saved = doc([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'contain', scale: 0.8, motion } },
+    ]);
+    const request = { clipId: 'a' };
+    for (const patch of [{ x: 0 }, { fit: 'cover' as const }, { scale: 1 }]) {
+      expect(() => planFraming(saved, { ...request, ...patch })).toThrow(
+        /clip timeline framing a --fit cover --scale 1.*--reset/,
+      );
+    }
+    expect(planFraming(saved, { ...request, fit: 'cover', scale: 1 })).toEqual([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'cover', scale: 1 } },
+    ]);
+    expect(planFraming(saved, { ...request, reset: true })).toEqual([
+      { op: 'clearTransform', clipId: 'a' },
+    ]);
+  });
+
+  it('points to reset when the saved move ends below the frame-filling zoom', () => {
+    const saved = doc([
+      {
+        op: 'setTransform',
+        clipId: 'a',
+        transform: { fit: 'cover', motion: { scale: 0.8, fromSec: 0, toSec: 3 } },
+      },
+    ]);
+    expect(() => planFraming(saved, { clipId: 'a', scale: 1.3 })).toThrow(
+      /ends at zoom 0\.8.*clip timeline framing a --reset/,
+    );
+    expect(planFraming(saved, { clipId: 'a', reset: true })).toEqual([
+      { op: 'clearTransform', clipId: 'a' },
+    ]);
+  });
+
+  it("sets a clip to blurred fill, and refuses it under the clip's move", () => {
+    expect(planFraming(doc(), { clipId: 'a', fit: 'blur', scale: 1.2 })).toEqual([
+      { op: 'setTransform', clipId: 'a', transform: { fit: 'blur', scale: 1.2 } },
+    ]);
+    const moving = doc(
+      [
+        {
+          op: 'setTransform',
+          clipId: 'a',
+          transform: { motion: { scale: 1.3, fromSec: 0, toSec: 3 } },
+        },
+      ],
+      { fit: 'cover' },
+    );
+    expect(() => planFraming(moving, { clipId: 'a', fit: 'blur' })).toThrow(
+      /\(fit blur\).*--fit cover/,
+    );
   });
 
   it('refuses text, color and missing clips, and an out-of-range zoom', () => {

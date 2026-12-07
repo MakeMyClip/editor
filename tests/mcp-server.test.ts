@@ -63,6 +63,7 @@ describe('MCP server', () => {
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual([
         'doctor',
+        'fonts',
         'timeline_check',
         'timeline_edit',
         'timeline_export',
@@ -198,6 +199,27 @@ describe('MCP server', () => {
         }),
       );
       expect((loud.document as { loudness: unknown }).loudness).toEqual({ targetLufs: -14 });
+
+      const youtube = payload(
+        await client.callTool({
+          name: 'timeline_edit',
+          arguments: { verbs: [{ verb: 'set_target', target: 'youtube' }] },
+        }),
+      );
+      expect((youtube.document as { canvas: unknown }).canvas).toEqual({
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        fit: 'blur',
+      });
+
+      const beforeInvalidTarget = await readComposition();
+      const invalidTarget = await client.callTool({
+        name: 'timeline_edit',
+        arguments: { verbs: [{ verb: 'set_target', target: 'tiktok', y: 0.2 }] },
+      });
+      expect.soft(invalidTarget.isError).toBe(true);
+      expect.soft(await readComposition()).toEqual(beforeInvalidTarget);
     } finally {
       await close();
     }
@@ -243,6 +265,24 @@ describe('MCP server', () => {
         await client.callTool({ name: 'timeline_export', arguments: { format: 'xmeml' } }),
       );
       expect(String(empty.error)).toMatch(/Nothing to export/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("says an export target it couldn't check couldn't be checked, and why", async () => {
+    const { client, close } = await connect();
+    try {
+      // A link to itself: the check can't follow it to a file.
+      await symlink('loop.fcpxml', join(workspace, 'loop.fcpxml'));
+      const reply = payload(
+        await client.callTool({
+          name: 'timeline_export',
+          arguments: { format: 'fcpxml', output: 'loop.fcpxml' },
+        }),
+      );
+      expect(String(reply.error)).toMatch(/couldn't be checked against the workspace/);
+      expect(String(reply.error)).toMatch(/too many links/);
     } finally {
       await close();
     }

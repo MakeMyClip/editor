@@ -1,13 +1,13 @@
 import {
+  captionFonts,
+  captionFrameMs,
   captionWidthBudget,
   DEFAULT_CAPTION_TRACK,
   DEFAULT_CAPTION_WORDS,
   defaultCaptionStyle,
-  endsSentence,
   fitCaptionStyle,
-  glyphWidthsFor,
   groupCaptions,
-  PAUSE_SEC,
+  midSentence,
 } from './captions.js';
 import { speedFactor, videoLayers } from './compile.js';
 import {
@@ -225,6 +225,7 @@ export async function planShort(
     );
   }
   const joined = joinContinuous(pieces);
+  warnings.push(...splitEditWarnings(picture.clips, pieces));
 
   const ops: CompositionOp[] = target.tracks.map(
     (t): CompositionOp => ({ op: 'removeTrack', trackId: t.id }),
@@ -282,15 +283,7 @@ export async function planShort(
     const built = applyOps(target, ops);
     const style = defaultCaptionStyle(built);
     const maxWidth = captionWidthBudget(built, style);
-    const widths = glyphWidthsFor(
-      placed
-        .flatMap(({ piece }) =>
-          piece.asked.flatMap((r) =>
-            piece.transcript.words.slice(r.fromIndex, r.toIndex + 1).map((w) => w.text),
-          ),
-        )
-        .join(' '),
-    );
+    const widthsFor = captionFonts();
     const cues = placed.flatMap(({ piece, clip }) => {
       const words = piece.asked.flatMap((r) =>
         wordsInside(piece.transcript.words.slice(r.fromIndex, r.toIndex + 1), r.start, r.end),
@@ -300,7 +293,8 @@ export async function planShort(
         clipEndSec(clip),
         request.maxWords ?? DEFAULT_CAPTION_WORDS,
         maxWidth,
-        widths,
+        widthsFor,
+        captionFrameMs(built.fps),
       );
     });
     if (cues.length > 0) {
@@ -314,7 +308,7 @@ export async function planShort(
             text: cue.text,
             startSec: cue.startSec,
             durationSec: roundMs(cue.endSec - cue.startSec),
-            style: fitCaptionStyle(cue.text, style, built, widths),
+            style: fitCaptionStyle(cue.text, style, built, widthsFor(cue.text) ?? undefined),
           }),
         });
       }
@@ -467,12 +461,6 @@ function wordsInside<W extends { startSec: number; endSec: number }>(
   });
 }
 
-/** Whether two neighboring words belong to one sentence: no sentence end and
- *  no real pause between them. */
-function midSentence(a: { text: string; endSec: number }, b: { startSec: number }): boolean {
-  return !endsSentence(a.text) && b.startSec - a.endSec < PAUSE_SEC;
-}
-
 /**
  * Where a range starts or ends inside a sentence: right after a word that
  * doesn't end one (with no real pause between), or right before the next word
@@ -515,6 +503,20 @@ function withoutReplay(window: WordWindow, before: WordWindow | undefined): Word
     return window;
   }
   return { ...window, start: Math.min(before.end, window.speechStart) };
+}
+
+/** The source's split edits the short keeps both sides of: it plays them straight. */
+function splitEditWarnings(clips: readonly Clip[], pieces: Piece[]): string[] {
+  const used = new Set(pieces.map((p) => p.sourceClipId));
+  return clips.flatMap((clip) => {
+    if (clip.kind !== 'media' || !clip.pictureOffsetSec || !used.has(clip.id)) return [];
+    const before = clips.find((c) => Math.abs(clipEndSec(c) - clip.startSec) < 1e-4);
+    if (!before || !used.has(before.id)) return [];
+    const kind = clip.pictureOffsetSec < 0 ? 'L' : 'J';
+    return [
+      `The ${kind}-cut into "${clip.id}" on the source timeline plays as a straight cut in the short; make it again on the short (split_edit) to keep it.`,
+    ];
+  });
 }
 
 /**

@@ -1,19 +1,32 @@
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { buildPreviewFrameArgs } from '../ffmpeg/args/preview.js';
-import { buildTransitionArgs } from '../ffmpeg/args/transition.js';
 import { quoteFilterArg } from '../ffmpeg/escape.js';
-import { fontFileFor, MissingFontError } from '../ffmpeg/font.js';
+import {
+  type FontChoice,
+  fontFileFor,
+  fontLineMetricsOf,
+  glyphWidthsOf,
+  isInvisible,
+  MissingFontError,
+} from '../ffmpeg/font.js';
 import { invalidColorMessage, isColor } from './color.js';
 import {
   type Clip,
   type Composition,
   clipDuration,
   clipEndSec,
+  drawnText,
   type Effect,
   type EffectType,
   type Fit,
+  type MediaClip,
+  type Motion,
   type TextClip,
+  type TextStyle,
   type Track,
+  type Transition,
+  zoomAt,
 } from './composition.js';
 import type { MediaId } from './schema.js';
 
@@ -52,6 +65,11 @@ import type { MediaId } from './schema.js';
  * A hard cut between two clips also gets a few milliseconds of audio fade on
  * each side (see `Joins`), so the waveform meets the cut at zero instead of
  * jumping, which is what makes a cut click.
+ *
+ * A split edit (J- or L-cut) moves a cut's picture away from its sound. A
+ * clip's segment then holds its sound window and its picture window (see
+ * `pictureClips`), which differ in length, and the fold joins the picture and
+ * the sound of the segments separately, so each cut lands where it belongs.
  */
 
 export interface MediaInfo {
@@ -59,6 +77,8 @@ export interface MediaInfo {
   hasAudio: boolean;
   /** Whether the source has a video stream; unknown (undefined) counts as yes. */
   hasVideo?: boolean;
+  /** Source length in seconds; unknown (undefined) skips the checks that need it. */
+  durationSec?: number;
 }
 
 export interface CompileContext {
@@ -70,7 +90,7 @@ export interface CompileContext {
   output: string;
   /**
    * Optional token mixed into intermediate (segment / text / fold) filenames.
-   * Those names are otherwise deterministic (`tl-seg-<index>-<clip>`), so a
+   * Those names are otherwise deterministic (`tl-seg-<index>-<clip key>`), so a
    * preview render and a concurrent export would write and `-y`-overwrite the
    * SAME files and unlink each other's. A per-request tag (the `clip ui` sets
    * one per frame request) gives the preview its own collision-free paths.
@@ -78,8 +98,9 @@ export interface CompileContext {
   tag?: string;
   /** Font file for a text, or undefined for FFmpeg's default font; throws
    *  `MissingFontError` when none has its glyphs. `always` asks for a file for
-   *  Latin text too (captions). Defaults to `fontFileFor`. */
-  fontFor?: (text: string, always: boolean) => string | undefined;
+   *  Latin text too (captions); `face` is the family and weight the style
+   *  asks for. Defaults to `fontFileFor`. */
+  fontFor?: (text: string, always: boolean, face: FontChoice) => string | undefined;
 }
 
 /** A side file (concat list / drawtext text) the runner must write before
@@ -135,6 +156,8 @@ export interface Framing {
   /** Alignment in [0,1]: 0 = left/top edges together, 1 = right/bottom. */
   x: number;
   y: number;
+  /** A zoom from `scale` to the move's own, over a stretch of the source. */
+  motion?: Motion;
 }
 
 /**
@@ -145,17 +168,21 @@ export interface Framing {
  */
 export function clipFraming(comp: Composition, clip: Clip): Framing {
   const t = clip.transform;
-  return {
+  const framing: Framing = {
     fit: clip.kind === 'media' ? (t?.fit ?? comp.fit) : 'contain',
     scale: t?.scale ?? 1,
     x: t?.x ?? 0.5,
     y: t?.y ?? 0.5,
   };
+  if (t?.motion) framing.motion = t.motion;
+  return framing;
 }
 
 /** Whole picture, centered, unzoomed: the plain fit-and-pad export has always used. */
 export function isDefaultFraming(f: Framing): boolean {
-  return f.fit === 'contain' && f.scale === 1 && f.x === 0.5 && f.y === 0.5;
+  return (
+    f.fit === 'contain' && f.scale === 1 && f.x === 0.5 && f.y === 0.5 && f.motion === undefined
+  );
 }
 
 /** Net speed multiplier from the effect stack (1 when none). */
@@ -246,6 +273,118 @@ function selectLayers(comp: Composition): { track: Track; overlays: TextClip[] }
   return { track, overlays: clips };
 }
 
+/**
+ * The picture each clip shows, as a clip of its own: the clip moved to where its
+ * picture plays. A clip's window is what you hear. A split edit on the cut into
+ * it moves where its picture starts, and one on the cut into the next clip
+ * moves where its picture ends (see `MediaClip.pictureOffsetSec`). A clip with
+ * neither comes back as it is. `clips` are one track's, sorted by start.
+ */
+export function pictureClips(clips: Clip[]): Clip[] {
+  const abuts = (a: Clip | undefined, b: Clip | undefined): boolean =>
+    a !== undefined && b !== undefined && Math.abs(b.startSec - clipEndSec(a)) <= ABUT_EPSILON;
+  return clips.map((clip, i) => {
+    if (clip.kind !== 'media') return clip;
+    const next = clips[i + 1];
+    const head = abuts(clips[i - 1], clip) ? (clip.pictureOffsetSec ?? 0) : 0;
+    const tail = next?.kind === 'media' && abuts(clip, next) ? (next.pictureOffsetSec ?? 0) : 0;
+    if (head === 0 && tail === 0) return clip;
+    const { pictureOffsetSec: _own, ...rest } = clip;
+    // To the microsecond: a seek like 0.3 - 0.3 is 5.55e-17, which FFmpeg won't parse.
+    const time = (value: number): number => Math.round(value * 1e6) / 1e6;
+    return {
+      ...rest,
+      startSec: time(clip.startSec + head),
+      sourceInSec: time(clip.sourceInSec + head),
+      sourceOutSec: time(clip.sourceOutSec + tail),
+    };
+  });
+}
+
+export function isPictureShorterThanFrame(picture: Clip, fps: number): boolean {
+  return clipDuration(picture) < 1 / fps - ABUT_EPSILON;
+}
+
+/** Whether a clip's picture plays somewhere other than its sound. */
+function isMoved(clip: Clip, picture: Clip): boolean {
+  return clip.startSec !== picture.startSec || clipEndSec(clip) !== clipEndSec(picture);
+}
+
+/** Seconds, for a message: to the millisecond, no trailing zeros. */
+function sec(value: number): string {
+  return `${Math.round(value * 1000) / 1000}s`;
+}
+
+/**
+ * Refuse a split edit export can't render: one with no clip right before it,
+ * one next to a transition or a speed change, or one that needs picture its
+ * source doesn't have. `clips` are the picture track's, sorted and abutting.
+ */
+function assertSplitEdits(
+  clips: Clip[],
+  transitionAfter: Map<string, unknown>,
+  media: Map<MediaId, MediaInfo>,
+  fps: number,
+): void {
+  const pictures = pictureClips(clips);
+  clips.forEach((clip, i) => {
+    if (clip.kind !== 'media' || !clip.pictureOffsetSec) return;
+    const offset = clip.pictureOffsetSec;
+    const prev = clips[i - 1];
+    if (!prev) {
+      throw new CompileError(
+        `Clip "${clip.id}" has a split edit, but no clip comes before it. ` +
+          `Remove it (split_edit on "${clip.id}" with kind none).`,
+      );
+    }
+    if (prev.kind !== 'media') {
+      throw new CompileError(
+        `The split edit into "${clip.id}" needs a media clip before it, but "${prev.id}" is a ${prev.kind} clip. ` +
+          `Remove the split edit (split_edit on "${clip.id}" with kind none).`,
+      );
+    }
+    if (transitionAfter.has(prev.id)) {
+      throw new CompileError(
+        `The cut into "${clip.id}" has both a transition and a split edit. Remove one of them.`,
+      );
+    }
+    const sped = [prev, clip].find((c) => speedFactor(c.effects) !== 1);
+    if (sped) {
+      throw new CompileError(
+        `Clip "${sped.id}" has a speed effect, which export can't combine with the split edit into "${clip.id}" yet. ` +
+          'Remove the speed effect or the split edit.',
+      );
+    }
+    const prevPicture = pictures[i - 1] as Clip;
+    const picture = pictures[i] as Clip;
+    const empty = [prevPicture, picture].find((p) => isPictureShorterThanFrame(p, fps));
+    if (empty) {
+      throw new CompileError(
+        `The split edits at "${empty.id}" leave it less than a frame of picture. Shorten them.`,
+      );
+    }
+    if (picture.kind === 'media' && picture.sourceInSec < -ABUT_EPSILON) {
+      throw new CompileError(
+        `The L-cut into "${clip.id}" shows its picture ${sec(-offset)} early, but "${clip.id}" starts ` +
+          `${sec(clip.sourceInSec)} into its source, so there is no picture that early. ` +
+          `Shorten the L-cut to ${sec(clip.sourceInSec)}, or trim the start of "${clip.id}" later.`,
+      );
+    }
+    const source = media.get(prev.mediaId)?.durationSec;
+    if (
+      prevPicture.kind === 'media' &&
+      source !== undefined &&
+      prevPicture.sourceOutSec > source + ABUT_EPSILON
+    ) {
+      const room = Math.max(0, source - prev.sourceOutSec);
+      throw new CompileError(
+        `The J-cut into "${clip.id}" holds "${prev.id}"'s picture ${sec(offset)} past its end, but its source ` +
+          `ends ${sec(room)} later. Shorten the J-cut to ${sec(room)}, or trim the end of "${prev.id}" earlier.`,
+      );
+    }
+  });
+}
+
 function assertCompilable(clip: Clip): void {
   const t = clip.transform;
   if (t && (t.rotationDeg !== 0 || t.opacity !== 1)) {
@@ -258,7 +397,11 @@ function assertCompilable(clip: Clip): void {
       `Clip "${clip.id}" has position x=${t.x}, y=${t.y}; both must be between 0 and 1 (0 = left/top, 0.5 = center, 1 = right/bottom).`,
     );
   }
-  if (clip.kind !== 'media' && t && (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5)) {
+  if (
+    clip.kind !== 'media' &&
+    t &&
+    (t.scale !== 1 || t.x !== 0.5 || t.y !== 0.5 || t.motion !== undefined)
+  ) {
     throw new CompileError(
       `${clip.kind === 'text' ? 'Text' : 'Color'} clip "${clip.id}" has a zoom or position — export frames media clips only. ` +
         'Place text with its anchor.',
@@ -393,6 +536,15 @@ function atempoChain(factor: number): string {
 const SEG_PREFIX = 'tl-seg';
 const FOLD_PREFIX = 'tl-fold';
 const TEXT_PREFIX = 'tl-text';
+/** Text files of single words, named apart from the line files, so no clip
+ *  id can match one. */
+const WORD_PREFIX = 'tl-word';
+
+/** A file-name key for clip ids: hex, so no id leads out of the folder, and
+ *  as short for a long id as for a short one. */
+function clipKey(...ids: string[]): string {
+  return createHash('sha256').update(JSON.stringify(ids)).digest('hex').slice(0, 16);
+}
 
 /** A disambiguating infix for intermediate filenames — `<tag>-` when a tag is
  *  set (a preview's collision-free paths), empty otherwise (export's stable ones). */
@@ -401,14 +553,15 @@ function tagInfix(tag: string | undefined): string {
 }
 
 function segPath(dir: string, index: number, clipId: string, tag?: string): string {
-  return resolve(dir, `${SEG_PREFIX}-${tagInfix(tag)}${index}-${clipId}.mp4`);
+  return resolve(dir, `${SEG_PREFIX}-${tagInfix(tag)}${index}-${clipKey(clipId)}.mp4`);
 }
 
 /**
  * A clip's segment filters after its input: the video chain (framing onto the
  * canvas, a text clip's own text, effects, then the text over it) and the audio
  * effects. Shared by export and the frame preview, so a preview can't drift
- * from what export draws.
+ * from what export draws. The preview passes `stillAtSourceSec`, the source
+ * second of its one frame, to frame a moving zoom as it stands then.
  */
 function clipChains(
   comp: Composition,
@@ -417,39 +570,76 @@ function clipChains(
   ctx: CompileContext,
   overlays: TextClip[],
   fadeSuppress: FadeSuppression = { in: false, out: false },
+  stillAtSourceSec?: number,
 ): { chain: string; audio: string[]; textFiles: StepSideFile[] } {
   const outDur = outputDuration(clip);
-  const { width, height, fps, background } = comp;
+  const { fps } = comp;
   const { video: fx, audio } = effectFilters(clip, outDur, fps, fadeSuppress);
   const textFiles: StepSideFile[] = [];
-
-  if (clip.kind === 'text') {
-    const textfile = resolve(ctx.dir, `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}.txt`);
-    textFiles.push({ path: textfile, content: clip.text });
-    fx.unshift(drawtextFilter(textfile, clip, fontFor(ctx, clip, false)));
-  }
 
   // Overlay times are timeline seconds; the segment runs in output time, which
   // a speed effect scales.
   const ratio = clipDuration(clip) > 0 ? outDur / clipDuration(clip) : 1;
   const end = clipEndSec(clip);
-  for (const overlay of overlays) {
+  const segment = { startSec: clip.startSec, ratio };
+
+  const wordFiles = (n: number, id: string): string =>
+    resolve(ctx.dir, `${WORD_PREFIX}-${tagInfix(ctx.tag)}${index}-${n}-${clipKey(clip.id, id)}`);
+
+  const measured = new Map<TextClip, { file: string | undefined; words: WordLayout | null }>();
+  const isWordByWord =
+    highlightedWordsOver(clip, overlays, (text) => {
+      const file = fontFor(ctx, text, true);
+      const words = wordLayout(text, file);
+      measured.set(text, { file, words });
+      return words?.pieces.length ?? 0;
+    }) <= MAX_HIGHLIGHTED_WORDS;
+
+  if (clip.kind === 'text') {
+    const line = resolve(
+      ctx.dir,
+      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clipKey(clip.id)}.txt`,
+    );
+    // Words drawn one at a time are placed by the font's measurements, so
+    // they need its file even in Latin.
+    const isTimed = Boolean(clip.style.highlight && clip.words?.length);
+    const layout = measured.get(clip);
+    const drawn = textDrawing(
+      clip,
+      layout ? layout.file : fontFor(ctx, clip, isTimed),
+      { line, words: wordFiles(0, clip.id) },
+      segment,
+      isWordByWord ? layout?.words : null,
+    );
+    textFiles.push(...drawn.files);
+    fx.unshift(...drawn.filters);
+  }
+
+  for (const [n, overlay] of overlays.entries()) {
     const from = Math.max(overlay.startSec, clip.startSec);
     const to = Math.min(clipEndSec(overlay), end);
     if (to - from <= ABUT_EPSILON) continue;
-    const textfile = resolve(
+    const line = resolve(
       ctx.dir,
-      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clip.id}-${overlay.id}.txt`,
+      `${TEXT_PREFIX}-${tagInfix(ctx.tag)}${index}-${clipKey(clip.id, overlay.id)}.txt`,
     );
-    textFiles.push({ path: textfile, content: overlay.text });
-    const window = `gte(t,${seconds((from - clip.startSec) * ratio)})*lt(t,${seconds((to - clip.startSec) * ratio)})`;
-    fx.push(drawtextFilter(textfile, overlay, fontFor(ctx, overlay, true), window));
+    const layout = measured.get(overlay);
+    const drawn = textDrawing(
+      overlay,
+      layout ? layout.file : fontFor(ctx, overlay, true),
+      { line, words: wordFiles(n + 1, overlay.id) },
+      segment,
+      isWordByWord ? layout?.words : null,
+      { from, to },
+    );
+    textFiles.push(...drawn.files);
+    fx.push(...drawn.filters);
   }
 
   // Geometry first: frame onto the canvas, square pixels, lock fps. (No-op-ish
   // for generated sources that are already canvas-sized, but keeps the chain uniform.)
   const geometry = [
-    ...framingFilters(clipFraming(comp, clip), width, height, background),
+    ...clipFramingFilters(comp, clip, stillAtSourceSec),
     'setsar=1',
     `fps=${fps}`,
     'format=yuv420p',
@@ -472,8 +662,12 @@ function buildSegmentStep(
   overlays: TextClip[],
   fadeSuppress: FadeSuppression = { in: false, out: false },
   joins: Joins = { head: false, tail: false },
+  picture: Clip = clip,
 ): FfmpegStep {
   assertCompilable(clip);
+  if (clip.kind === 'media' && picture.kind === 'media' && isMoved(clip, picture)) {
+    return buildSplitSegmentStep(comp, clip, picture, index, ctx, overlays, fadeSuppress, joins);
+  }
   const outDur = outputDuration(clip);
   const { width, height, fps, background } = comp;
   const out = segPath(ctx.dir, index, clip.id, ctx.tag);
@@ -573,20 +767,174 @@ function buildSegmentStep(
   return { label: `segment:${clip.id}`, args, output: out, textFiles };
 }
 
+/** A clip's framing filters: a still frame, or a zoom that moves over the
+ *  source unless `stillAtSourceSec` asks for the frame at one source second. */
+function clipFramingFilters(comp: Composition, clip: Clip, stillAtSourceSec?: number): string[] {
+  const { width, height, fps, background } = comp;
+  const { motion, ...still } = clipFraming(comp, clip);
+  if (!motion || clip.kind !== 'media') {
+    return framingFilters(still, width, height, background, fps);
+  }
+  assertMotionFills(clip.id, still, motion);
+  if (stillAtSourceSec !== undefined) {
+    const scale = zoomAt(still.scale, motion, stillAtSourceSec);
+    return framingFilters({ ...still, scale }, width, height, background, fps);
+  }
+  return motionFramingFilters(still, motion, clip.sourceInSec, width, height, fps);
+}
+
+/** A moving zoom is drawn by picking a window out of a picture that covers the
+ *  frame, so it can't show bars or a blurred fill: refuse one that would, with
+ *  the fix. */
+export function assertMotionFills(
+  clipId: string,
+  framing: Pick<Framing, 'fit' | 'scale'>,
+  motion: Motion,
+): void {
+  if (framing.fit !== 'cover') {
+    throw new CompileError(
+      `Clip "${clipId}" zooms over time but shows the whole picture (fit ${framing.fit}), and a moving zoom needs the picture to fill the frame. ` +
+        `Set it to cover (clip timeline framing ${clipId} --fit cover) or remove the move (--reset).`,
+    );
+  }
+  const wide = Math.min(framing.scale, motion.scale);
+  if (wide < 1) {
+    throw new CompileError(
+      `Clip "${clipId}" zooms over time down to ${wide}, below the frame-filling size 1, which a moving zoom can't show. ` +
+        `Start and end the move at 1 or tighter (clip timeline framing ${clipId} --scale 1).`,
+    );
+  }
+}
+
+/**
+ * A zoom that moves from `framing.scale` to `motion.scale`, eased in and out
+ * over the move's source seconds. The picture is scaled once to cover the
+ * canvas at the move's tightest zoom and cropped to what its widest frame
+ * shows; `perspective` then picks each frame's window out of that, at the
+ * alignment, and the window is scaled to the canvas. `perspective` keeps
+ * sub-pixel positions, so a slow push doesn't step a pixel at a time, and keeps
+ * the frames' timestamps. Its `in` counts frames from 1 at the clip's
+ * in-point, at the canvas rate (hence the `fps` before it), so a frame's source
+ * second is the in-point plus (in-1)/fps; the curve is `motionProgress`'s.
+ */
+function motionFramingFilters(
+  framing: Framing,
+  motion: Motion,
+  sourceInSec: number,
+  width: number,
+  height: number,
+  fps: number,
+): string[] {
+  const { x, y } = framing;
+  const from = framing.scale;
+  const tight = Math.max(from, motion.scale);
+  const wide = Math.min(from, motion.scale);
+  const span = motion.toSec - motion.fromSec;
+  const progress = `clip((${seconds(sourceInSec)}+(in-1)/${fps}-${seconds(motion.fromSec)})/${seconds(span)},0,1)`;
+  // Register 0 holds the progress, register 1 the window's share of the
+  // cropped picture (1 at the widest zoom); each corner expression sets both.
+  const share =
+    `st(0,${progress});` +
+    `st(1,${wide}/(${from}+${decimal(motion.scale - from)}*ld(0)*ld(0)*(3-2*ld(0))));`;
+  const left = `W*(1-ld(1))*${x}`;
+  const top = `H*(1-ld(1))*${y}`;
+  const right = `${left}+W*ld(1)`;
+  const bottom = `${top}+H*ld(1)`;
+  const corner = (expr: string): string => quoteFilterArg(share + expr);
+  return [
+    `scale=${even(width * tight)}:${even(height * tight)}:force_original_aspect_ratio=increase:force_divisible_by=2`,
+    `crop=w=${quoteFilterArg(`min(iw,${even((width * tight) / wide)})`)}` +
+      `:h=${quoteFilterArg(`min(ih,${even((height * tight) / wide)})`)}` +
+      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
+    `fps=${fps}`,
+    `perspective=x0=${corner(left)}:y0=${corner(top)}:x1=${corner(right)}:y1=${corner(top)}` +
+      `:x2=${corner(left)}:y2=${corner(bottom)}:x3=${corner(right)}:y3=${corner(bottom)}` +
+      ':interpolation=linear:eval=frame',
+    `scale=${width}:${height}`,
+  ];
+}
+
+/**
+ * A segment whose picture and sound cover different stretches of the timeline
+ * (a clip at a split edit): its sound window, and the picture `picture` covers,
+ * each read from its own seek into the source and each cut to its own length.
+ * Speed is refused at split edits, so both run at the source rate.
+ */
+function buildSplitSegmentStep(
+  comp: Composition,
+  clip: MediaClip,
+  picture: MediaClip,
+  index: number,
+  ctx: CompileContext,
+  overlays: TextClip[],
+  fadeSuppress: FadeSuppression,
+  joins: Joins,
+): FfmpegStep {
+  const info = ctx.media.get(clip.mediaId);
+  if (!info)
+    throw new CompileError(`No media registered for "${clip.mediaId}" (clip "${clip.id}").`);
+  const soundSec = clipDuration(clip);
+  const pictureSec = clipDuration(picture);
+  const out = segPath(ctx.dir, index, clip.id, ctx.tag);
+  const { chain, textFiles } = clipChains(comp, picture, index, ctx, overlays, fadeSuppress);
+  const { audio: afx } = effectFilters(clip, soundSec, comp.fps, fadeSuppress);
+
+  const inputArgs = ['-ss', String(picture.sourceInSec), '-i', info.path];
+  let audioSource = '0:a';
+  if (!info.hasAudio) {
+    inputArgs.push(
+      '-f',
+      'lavfi',
+      '-i',
+      `anullsrc=channel_layout=stereo:sample_rate=${SAMPLE_RATE}`,
+    );
+    audioSource = '1:a';
+  } else if (picture.sourceInSec !== clip.sourceInSec) {
+    inputArgs.push('-ss', String(clip.sourceInSec), '-i', info.path);
+    audioSource = '1:a';
+  }
+  const audioChain = [
+    'aformat=sample_rates=48000:channel_layouts=stereo',
+    ...afx,
+    ...(info.hasAudio ? joinFades(clip, soundSec, joins) : []),
+    `atrim=duration=${soundSec}`,
+  ].join(',');
+
+  const args = [
+    '-y',
+    ...inputArgs,
+    '-filter_complex',
+    `[0:v]${chain},trim=duration=${pictureSec}[v];[${audioSource}]${audioChain}[a]`,
+    '-map',
+    '[v]',
+    '-map',
+    '[a]',
+    '-t',
+    String(Math.max(soundSec, pictureSec)),
+    ...VIDEO_ENCODE,
+    ...AUDIO_ENCODE,
+    out,
+  ];
+  return { label: `segment:${clip.id}`, args, output: out, textFiles };
+}
+
 /**
  * Scale, crop and pad a picture onto a `width`x`height` canvas. The default
  * framing keeps the plain fit-and-center chain. Otherwise: scale to fit
  * (contain) or cover the canvas times the zoom, crop whatever overflows at the
  * alignment, then pad whatever falls short at the same alignment — so one chain
- * handles crop and bars on either axis.
+ * handles crop and bars on either axis. Blurred fill lays the contained picture
+ * over a blurred copy instead of padding (`blurredFillFilters`).
  */
 function framingFilters(
   framing: Framing,
   width: number,
   height: number,
   background: string,
+  fps: number,
 ): string[] {
   const pad = `color=${quoteColor(background, CANVAS_BACKGROUND)}`;
+  if (framing.fit === 'blur') return blurredFillFilters(framing, width, height, fps);
   if (isDefaultFraming(framing)) {
     return [
       `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
@@ -603,9 +951,85 @@ function framingFilters(
   ];
 }
 
+/** Blurred fill's background is blurred at this fraction of the canvas size,
+ *  then scaled back up: the same look as blurring at full size, far cheaper. */
+const BLUR_DOWNSCALE = 4;
+/** The background's blur sigma, as a share of the downscaled short side
+ *  (10 at 270 px, so about 3.7% of the frame). */
+const BLUR_SIGMA_SHARE = 1 / 27;
+/** The background is dimmed to this much of its brightness, so the sharp
+ *  picture stands out. */
+const BLUR_DIM = 0.75;
+
+/**
+ * Blurred fill: the picture framed as `contain` frames it (zoom, then crop
+ * what overflows at the alignment), laid at the alignment over a copy of
+ * itself that covers the canvas, centered, blurred and dimmed. One labelled
+ * subgraph that ends in the overlay, so the rest of the clip's chain carries on
+ * after it with a comma. Both overlay inputs use limited range so they share
+ * a black point. The dimming assumes 8-bit luma black at 16 and chroma gray at 128.
+ * How `overlay` ends differs between FFmpeg versions: 6 ends its output at
+ * its last frame's timestamp, so the canvas-rate `fps` after it drops that
+ * frame, and 7 doesn't. Ending with its shorter input (`shortest`) it leaves
+ * out that input's last frame in both, so each branch is put on the canvas
+ * rate (after its scaling and blur, so a sparse source isn't blurred once per
+ * repeated frame), the sharp branch gets one cloned frame and the background
+ * two, and the overlay ends on the sharp clone: every frame of the source, no
+ * more. An odd canvas side is rounded down to even, as `pad` rounds it for
+ * the other fits. The sharp picture is fitted to even sides, so `overlay`,
+ * which places it on even pixels, can lay it against the frame's edge, and to
+ * at least 2 px, where `force_divisible_by` would round a thinner side to 0.
+ */
+function blurredFillFilters(
+  framing: Framing,
+  canvasWidth: number,
+  canvasHeight: number,
+  fps: number,
+): string[] {
+  const { x, y } = framing;
+  const width = Math.max(2, canvasWidth - (canvasWidth % 2));
+  const height = Math.max(2, canvasHeight - (canvasHeight % 2));
+  const smallW = even(width / BLUR_DOWNSCALE);
+  const smallH = even(height / BLUR_DOWNSCALE);
+  const sigma = decimal(Math.min(smallW, smallH) * BLUR_SIGMA_SHARE);
+  const dim = (neutral: number): string => `${neutral}+(val-${neutral})*${BLUR_DIM}`;
+  const boxW = even(width * framing.scale);
+  const boxH = even(height * framing.scale);
+  const fitted = (box: number, across: number, along: string, other: string): string =>
+    quoteFilterArg(`max(2,round(min(${box},${across}*${along}/${other})/2)*2)`);
+  const background = [
+    `scale=${smallW}:${smallH}:force_original_aspect_ratio=increase:out_range=tv`,
+    `crop=${smallW}:${smallH}`,
+    'format=yuv420p',
+    `gblur=sigma=${sigma}`,
+    `lutyuv=y=${quoteFilterArg(dim(16))}:u=${quoteFilterArg(dim(128))}:v=${quoteFilterArg(dim(128))}`,
+    `scale=${width}:${height}`,
+    `fps=${fps}`,
+    'tpad=stop_mode=clone:stop=2',
+  ];
+  const picture = [
+    `scale=w=${fitted(boxW, boxH, 'iw', 'ih')}:h=${fitted(boxH, boxW, 'ih', 'iw')}:out_range=tv`,
+    `crop=w=${quoteFilterArg(`min(iw,${width})`)}:h=${quoteFilterArg(`min(ih,${height})`)}` +
+      `:x=${quoteFilterArg(`(iw-ow)*${x}`)}:y=${quoteFilterArg(`(ih-oh)*${y}`)}`,
+    `fps=${fps}`,
+    'tpad=stop_mode=clone:stop=1',
+  ];
+  return [
+    'split=2[blurbg][blurfg];' +
+      `[blurbg]${background.join(',')}[blurred];` +
+      `[blurfg]${picture.join(',')}[sharp];` +
+      `[blurred][sharp]overlay=x=${quoteFilterArg(`(W-w)*${x}`)}:y=${quoteFilterArg(`(H-h)*${y}`)}:shortest=1`,
+  ];
+}
+
 /** Nearest even size of at least 2: x264 needs even sides, and scale=0 means "keep". */
 function even(size: number): number {
   return Math.max(2, Math.round(size / 2) * 2);
+}
+
+/** A number for a filter expression, without float noise (0.2, not 0.19999999999999996). */
+function decimal(value: number): string {
+  return String(Math.round(value * 1e6) / 1e6);
 }
 
 /** Seconds for a filter expression: millisecond precision, no float noise. */
@@ -622,9 +1046,15 @@ function floorUs(sec: number): number {
 
 /** The font file for a text clip, with a missing font reported against the clip.
  *  Text over the picture always gets a file: see `ffmpeg/font.ts`. */
-function fontFor(ctx: CompileContext, clip: TextClip, always: boolean): string | undefined {
+function fontFor(
+  ctx: Pick<CompileContext, 'fontFor'>,
+  clip: TextClip,
+  always: boolean,
+): string | undefined {
+  const face: FontChoice = { family: clip.style.fontFamily, weight: clip.style.fontWeight };
+  const text = drawnText(clip.text, clip.style);
   try {
-    return ctx.fontFor ? ctx.fontFor(clip.text, always) : fontFileFor(clip.text, { always });
+    return ctx.fontFor ? ctx.fontFor(text, always, face) : fontFileFor(text, { always, ...face });
   } catch (err) {
     if (err instanceof MissingFontError)
       throw new CompileError(`Text clip "${clip.id}": ${err.message}`);
@@ -632,51 +1062,378 @@ function fontFor(ctx: CompileContext, clip: TextClip, always: boolean): string |
   }
 }
 
-/** drawtext for a text clip; `enable` limits it to a window of the segment.
- *  `expansion=none`: spoken text like "50%" must not read as a % sequence. */
+/** How a pop grows text as it appears: by this much, settling over `POP_SEC`. */
+export const POP_SCALE = 0.14;
+const POP_SEC = 0.1;
+
+/**
+ * The drawtext filters, and the text files they read, for a text clip over a
+ * segment that starts at `segment.startSec` on the timeline and plays
+ * `segment.ratio` times as long; `window` is the part of the clip inside it,
+ * when the clip isn't the segment itself. Supplying a word layout draws each
+ * word separately; otherwise the line is drawn whole.
+ * `paths` are the line's text file and the start of its words' file names.
+ */
+function textDrawing(
+  clip: TextClip,
+  fontFile: string | undefined,
+  paths: { line: string; words: string },
+  segment: { startSec: number; ratio: number },
+  words: WordLayout | null | undefined,
+  window?: { from: number; to: number },
+): { filters: string[]; files: StepSideFile[] } {
+  const at = (sec: number): string => seconds((sec - segment.startSec) * segment.ratio);
+  const during = (from: number, to: number): string => `gte(t,${at(from)})*lt(t,${at(to)})`;
+  if (!words) {
+    // The pop starts where the clip's pop began (its start, or before it on a
+    // caption split from one), so a clip over a cut doesn't pop again.
+    const pop = clip.style.pop
+      ? {
+          atSec: at(clip.startSec + (clip.popStartSec ?? 0)),
+          sec: String(POP_SEC * segment.ratio),
+        }
+      : undefined;
+    const path = paths.line;
+    return {
+      filters: [
+        drawtextFilter(path, clip, fontFile, {
+          enable: window && during(window.from, window.to),
+          pop,
+        }),
+      ],
+      files: [{ path, content: drawnText(clip.text, clip.style) }],
+    };
+  }
+  const from = window?.from ?? clip.startSec;
+  const to = window?.to ?? clipEndSec(clip);
+  const filters: string[] = [];
+  const unspoken: string[] = [];
+  const files: StepSideFile[] = [];
+  words.pieces.forEach((piece, i) => {
+    const path = `${paths.words}-${i}.txt`;
+    files.push({ path, content: piece.text });
+    const next = words.pieces[i + 1];
+    const start = Math.max(from, clip.startSec + piece.startSec);
+    const end = Math.min(to, next ? clip.startSec + next.startSec : clipEndSec(clip));
+    const isSpoken = end - start > ABUT_EPSILON;
+    if (isSpoken) {
+      filters.push(
+        drawtextFilter(path, clip, fontFile, {
+          enable: during(start, end),
+          place: { x: piece.x, y: words.y, look: 'highlight' },
+        }),
+      );
+    }
+    unspoken.push(
+      drawtextFilter(path, clip, fontFile, {
+        enable: isSpoken ? `${during(from, to)}*not(${during(start, end)})` : during(from, to),
+        place: { x: piece.x, y: words.y, look: 'word' },
+      }),
+    );
+  });
+  // The words not being spoken go on top, so a highlight box wider than the
+  // space beside its word never covers their letters.
+  return { filters: [...filters, ...unspoken], files };
+}
+
+/** Whether a text clip's words, style and script let it be drawn a word at a
+ *  time, before its font has a say. */
+function isLaidOutByWord(clip: TextClip): boolean {
+  const { style, words } = clip;
+  const { highlight } = style;
+  // FFmpeg sizes a line's box from the line as it shapes it, which can kern
+  // it narrower than the words placed by their advances, leaving a word
+  // outside the box.
+  return (
+    Boolean(words?.length && (highlight?.color || highlight?.background) && !style.background) &&
+    wordLayoutTextIssue(drawnText(clip.text, style)) === undefined
+  );
+}
+
+export function wordLayoutTextIssue(text: string): 'script' | 'spacing' | undefined {
+  if (!isDrawnByAdvances(text)) return 'script';
+  // The layout has one baseline and places words by advances, so it can't
+  // follow a line break or a tab stop.
+  if (/[\t\n\r\v\f\u2028\u2029]/u.test(text)) return 'spacing';
+}
+
+/** Where each of a text clip's words sits in its drawn line, or null when the
+ *  words don't spell the line with only spaces between them, since a part of
+ *  the line would then go undrawn. */
+function spelledWords(clip: TextClip): { text: string; at: number; startSec: number }[] | null {
+  const line = drawnText(clip.text, clip.style);
+  const found: { text: string; at: number; startSec: number }[] = [];
+  let cursor = 0;
+  for (const word of clip.words ?? []) {
+    const text = drawnText(word.text, clip.style);
+    if (text.trim() === '') return null;
+    const at = line.indexOf(text, cursor);
+    if (at < 0 || line.slice(cursor, at).trim() !== '') return null;
+    found.push({ text, at, startSec: word.startSec });
+    cursor = at + text.length;
+  }
+  return line.slice(cursor).trim() === '' ? found : null;
+}
+
+/**
+ * Where each word of a clip with word timings and a highlight is drawn: its
+ * text as drawn, its drawtext x (from the line's left edge, set by the
+ * anchor), and the line's drawtext y, which puts every word on one baseline.
+ * Null when the line can't be laid out a word at a time: no font file, or
+ * one whose metrics can't be read or lack a glyph of the text, words that
+ * don't spell the text, or a box of the line's own.
+ */
+function wordLayout(clip: TextClip, fontFile: string | undefined): WordLayout | null {
+  const { style } = clip;
+  if (!fontFile) return null;
+  const line = drawnText(clip.text, style);
+  // A variation selector can change the preceding glyph's advance in shaping.
+  if (/\p{Variation_Selector}/u.test(line)) return null;
+  const formatCharacter = /\p{Cf}/u;
+  const widths = glyphWidthsOf(fontFile);
+  const metrics = fontLineMetricsOf(fontFile);
+  if (!widths || !metrics) return null;
+  const em = (text: string): number | null => {
+    let sum = 0;
+    for (const ch of text) {
+      const cp = ch.codePointAt(0) ?? 0;
+      const width = widths(cp);
+      // FFmpeg can give a missing space an advance when it shapes the line.
+      if (width === undefined && (!isInvisible(cp) || /\p{White_Space}/u.test(ch))) return null;
+      // A mapped format character can still lose its advance in shaping.
+      if (width && formatCharacter.test(ch)) return null;
+      sum += width ?? 0;
+    }
+    return sum;
+  };
+  const found = spelledWords(clip);
+  if (!found) return null;
+  const gap = wordGapPx(style);
+  const lineEm = em(line);
+  if (lineEm === null) return null;
+  const width = lineEm * style.fontSize + (found.length - 1) * gap;
+  // FFmpeg 6 can draw a missing format character's glyph box over the next word.
+  const shown = (text: string): string =>
+    [...text]
+      .filter((ch) => !formatCharacter.test(ch) || widths(ch.codePointAt(0) ?? 0) !== undefined)
+      .join('');
+  const pieces: { text: string; x: string; startSec: number }[] = [];
+  let before = 0;
+  let previousAt = 0;
+  for (const [i, word] of found.entries()) {
+    const advance = em(line.slice(previousAt, word.at));
+    const text = shown(word.text);
+    if (advance === null || text === '') return null;
+    before += advance;
+    previousAt = word.at;
+    pieces.push({ text, startSec: word.startSec, x: px(before * style.fontSize + i * gap) });
+  }
+  const margin = style.margin ?? { x: TEXT_EDGE_PX, y: TEXT_EDGE_PX };
+  const lineX = style.anchor.endsWith('left')
+    ? `${margin.x}`
+    : style.anchor.endsWith('right')
+      ? `w-${margin.x}-${px(width)}`
+      : `(w-${px(width)})/2`;
+  // One baseline for the line, from the font's ascender and descender lines,
+  // so words of different heights line up; drawtext places a word by its top,
+  // `ascent` above its baseline.
+  const above = px(metrics.ascent * style.fontSize);
+  const below = px(metrics.descent * style.fontSize);
+  const baseline =
+    style.baselineY !== undefined
+      ? `${style.baselineY}`
+      : style.anchor.startsWith('top')
+        ? `${margin.y}+${above}`
+        : style.anchor.startsWith('bottom')
+          ? `h-${margin.y}-${below}`
+          : `(h+${above}-${below})/2`;
+  const y = `${baseline}-ascent`;
+  return { pieces: pieces.map((p) => ({ ...p, x: `${lineX}+${p.x}` })), y };
+}
+
+interface WordLayout {
+  pieces: { text: string; x: string; startSec: number }[];
+  y: string;
+}
+
+/** Whether FFmpeg draws text letter after letter at their advances, so its
+ *  words can be placed one at a time: Latin, Greek, Cyrillic, Armenian,
+ *  Georgian, Chinese, Japanese and Korean, with no combining mark or bidi
+ *  control. Arabic, Hebrew, Devanagari, Thai and the like it shapes or orders
+ *  itself, and export draws them without a word highlight. */
+export function isDrawnByAdvances(text: string): boolean {
+  return (
+    /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Georgian}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\p{Script=Common}\p{Variation_Selector}]*$/u.test(
+      text,
+    ) && !/\p{Bidi_Control}/u.test(text)
+  );
+}
+
+/** A pixel length for a filter expression, to a hundredth. */
+function px(value: number): string {
+  return String(Math.round(value * 100) / 100);
+}
+
+/**
+ * drawtext for a text clip. `enable` limits it to a window of the segment;
+ * `pop` grows it as it appears, from `atSec` (segment time) over `sec`.
+ * `place` draws a piece of a line laid out a word at a time, at its x and y:
+ * a `word` in the style's look, a spoken word in the `highlight`'s, or the
+ * line's `box` alone. `expansion=none`: spoken text like "50%" must not read
+ * as a % sequence.
+ */
 function drawtextFilter(
   textfile: string,
   clip: TextClip,
   fontFile: string | undefined,
-  enable?: string,
+  opts: {
+    enable?: string;
+    pop?: { atSec: string; sec: string };
+    place?: { x: string; y: string; look: 'word' | 'highlight' };
+  } = {},
 ): string {
   const { style } = clip;
-  const pos = anchorPosition(style.anchor, style.margin);
-  const opts = [`textfile=${quoteFilterArg(textfile)}`];
-  if (fontFile) opts.push(`fontfile=${quoteFilterArg(fontFile)}`);
-  opts.push(
+  const { enable, pop, place } = opts;
+  const pos = place ?? anchorPosition(style.anchor, style.margin, style.baselineY);
+  const highlight = place?.look === 'highlight' ? style.highlight : undefined;
+  const size = pop
+    ? // Clamped both ways, so a caption not yet on screen isn't sized huge.
+      `${style.fontSize}*(1+${POP_SCALE}*clip(1-(t-(${pop.atSec}))/${pop.sec},0,1))`
+    : `${style.fontSize}`;
+  const color = highlight?.color ?? style.color;
+  const filterOpts = [`textfile=${quoteFilterArg(textfile)}`];
+  if (fontFile) filterOpts.push(`fontfile=${quoteFilterArg(fontFile)}`);
+  filterOpts.push(
     'expansion=none',
-    `fontsize=${style.fontSize}`,
-    `fontcolor=${quoteFilterArg(style.color)}`,
+    `fontsize=${quoteFilterArg(size)}`,
+    `fontcolor=${quoteFilterArg(color)}`,
     `x=${quoteFilterArg(pos.x)}`,
     `y=${quoteFilterArg(pos.y)}`,
   );
-  if (style.background) {
-    opts.push('box=1', `boxcolor=${quoteFilterArg(style.background)}`, 'boxborderw=12');
+  const box =
+    place?.look === 'word'
+      ? undefined
+      : place?.look === 'highlight'
+        ? highlight?.background && {
+            color: highlight.background,
+            padding: highlight.padding ?? BOX_PADDING_PX,
+          }
+        : style.background && { color: style.background, padding: style.padding ?? BOX_PADDING_PX };
+  if (style.outline && !highlight?.background) {
+    filterOpts.push(
+      `borderw=${style.outline.width}`,
+      `bordercolor=${quoteFilterArg(style.outline.color)}`,
+    );
   }
-  if (enable) opts.push(`enable=${quoteFilterArg(enable)}`);
-  return `drawtext=${opts.join(':')}`;
+  if (style.shadow) {
+    filterOpts.push(
+      `shadowx=${style.shadow.x}`,
+      `shadowy=${style.shadow.y}`,
+      `shadowcolor=${quoteFilterArg(style.shadow.color)}`,
+    );
+  }
+  if (box) {
+    filterOpts.push('box=1', `boxcolor=${quoteFilterArg(box.color)}`, `boxborderw=${box.padding}`);
+  }
+  if (enable) filterOpts.push(`enable=${quoteFilterArg(enable)}`);
+  return `drawtext=${filterOpts.join(':')}`;
+}
+
+/** The most words the captions over one clip (one exported segment) are
+ *  highlighted for, a word at a time; FFmpeg slows with every filter in a
+ *  segment, and past this the captions are drawn whole. */
+export const MAX_HIGHLIGHTED_WORDS = 300;
+
+/**
+ * How many words the text over a picture clip would highlight a word at a
+ * time: a text clip's own, and those of the text clips drawn over it. Each
+ * adds two filters, which FFmpeg runs on every frame of the clip.
+ */
+function highlightedWordsOver(
+  clip: Clip,
+  overlays: readonly TextClip[],
+  count: (text: TextClip) => number,
+): number {
+  const end = clipEndSec(clip);
+  const over = overlays.filter(
+    (o) => Math.min(clipEndSec(o), end) - Math.max(o.startSec, clip.startSec) > ABUT_EPSILON,
+  );
+  return [...(clip.kind === 'text' ? [clip] : []), ...over].reduce(
+    (sum, text) => sum + (isLaidOutByWord(text) ? count(text) : 0),
+    0,
+  );
+}
+
+/**
+ * The picture clips whose captions export draws whole, since more words over
+ * them would be highlighted a word at a time than `MAX_HIGHLIGHTED_WORDS`:
+ * each with the window its picture plays in, that word count and a warning
+ * that says so.
+ */
+export function picturesPastHighlightBudget(
+  comp: Composition,
+  ctx: Pick<CompileContext, 'fontFor'> = {},
+): { clip: Clip; words: number; warning: string }[] {
+  const { picture, overlays } = videoLayers(comp);
+  if (!picture) return [];
+  const text = overlays.flatMap((t) => t.clips).filter((c): c is TextClip => c.kind === 'text');
+  const sorted = [...picture.clips].sort((a, b) => a.startSec - b.startSec);
+  const counts = new Map<TextClip, number>();
+  return pictureClips(sorted).flatMap((clip) => {
+    const words = highlightedWordsOver(clip, text, (caption) => {
+      const cached = counts.get(caption);
+      if (cached !== undefined) return cached;
+      let count = 0;
+      try {
+        count = wordLayout(caption, fontFor(ctx, caption, true))?.pieces.length ?? 0;
+      } catch (err) {
+        // Export reports missing glyphs against the clip itself.
+        if (!(err instanceof CompileError)) throw err;
+      }
+      counts.set(caption, count);
+      return count;
+    });
+    const warning = `Captions over clip "${clip.id}" have ${words} highlighted words, more than the ${MAX_HIGHLIGHTED_WORDS} export highlights over one clip, since every highlighted word slows it down; they're drawn whole, without the highlight. Split the clip (timeline split) into parts of up to ${MAX_HIGHLIGHTED_WORDS} words to keep it.`;
+    return words > MAX_HIGHLIGHTED_WORDS ? [{ clip, words, warning }] : [];
+  });
 }
 
 /** Inset of anchored text from the frame edges when its style sets none. */
 export const TEXT_EDGE_PX = 40;
 
+/** How far a text box reaches past its text when its style sets no padding. */
+export const BOX_PADDING_PX = 12;
+
+/** How much wider than a space the gap between highlighted words is: the
+ *  highlight box's padding, so the box clears the words beside it. None on a
+ *  line with a box of its own, which is drawn whole. */
+export function wordGapPx(style: TextStyle): number {
+  return style.highlight?.background && !style.background
+    ? (style.highlight.padding ?? BOX_PADDING_PX)
+    : 0;
+}
+
 /** drawtext x/y for an anchor, kept `margin` pixels in from the edges it is
- *  anchored to. */
+ *  anchored to; with a `baselineY`, y puts the baseline there instead, since
+ *  drawtext places text by its tallest letter's top, `ascent` above it. */
 function anchorPosition(
   anchor: string,
   margin: { x: number; y: number } = { x: TEXT_EDGE_PX, y: TEXT_EDGE_PX },
+  baselineY?: number,
 ): { x: string; y: string } {
   const x = anchor.endsWith('left')
     ? `${margin.x}`
     : anchor.endsWith('right')
       ? `w-text_w-${margin.x}`
       : '(w-text_w)/2';
-  const y = anchor.startsWith('top')
-    ? `${margin.y}`
-    : anchor.startsWith('bottom')
-      ? `h-text_h-${margin.y}`
-      : '(h-text_h)/2';
+  const y =
+    baselineY !== undefined
+      ? `${baselineY}-ascent`
+      : anchor.startsWith('top')
+        ? `${margin.y}`
+        : anchor.startsWith('bottom')
+          ? `h-text_h-${margin.y}`
+          : '(h-text_h)/2';
   return { x, y };
 }
 
@@ -690,9 +1447,91 @@ function quoteColor(color: string, what: string): string {
   return color.startsWith('#') ? `0x${color.slice(1)}` : color;
 }
 
-/** Hard-cut concat of two normalized segments via the concat filter (both have
- *  v+a in the same format, so n=2:v=1:a=1 is safe). */
-function buildHardCutArgs(a: string, b: string, output: string): string[] {
+/** A point on the timeline for each stream, in timeline seconds: where the
+ *  picture and the sound start or end. They differ only at a split edit. */
+interface StreamTimes {
+  pictureSec: number;
+  soundSec: number;
+}
+
+/**
+ * Join the part folded so far (`a`, which ends at `aEnd`) and the next segment
+ * (`b`, which runs from `bStart` to `bEnd`) with a cut, or with `transition`
+ * over the stretch where they overlap: picture to picture, sound to sound.
+ * A segment's picture comes out up to a frame longer than its clip and its AAC
+ * sound up to a 1024-sample block longer, and joined as they come those
+ * round-ups add up, about 20 ms a cut. So each side is first cut to its stretch
+ * of the timeline: the picture at the nearest frame, which carries the rounding
+ * into the next segment instead of adding it up, and the sound at the exact
+ * sample. A side that comes up short holds its last frame or adds silence.
+ */
+function buildFoldArgs(
+  a: string,
+  b: string,
+  output: string,
+  span: { aEnd: StreamTimes; bStart: StreamTimes; bEnd: StreamTimes },
+  fps: number,
+  transition?: Transition,
+): string[] {
+  const frame = (sec: number): number => Math.round(sec * fps);
+  const sample = (sec: number): number => Math.round(sec * SAMPLE_RATE);
+  // A picture that starts late (FFmpeg 7 keeps a source's late video start in
+  // the segment) holds its first frame from zero first, so that frames count
+  // time; the same goes for the sound, whose late start or gap becomes silence.
+  // aresample closes a gap under 0.1 s by default, which would put the sound
+  // after it early, so it fills anything over a millisecond.
+  const picture = (input: number, frames: number): string =>
+    `[${input}:v]fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
+  const sound = (input: number, samples: number): string =>
+    `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
+  const { aEnd, bStart, bEnd } = span;
+  const start = frame(bStart.pictureSec);
+  const end = frame(bEnd.pictureSec);
+  let aFrames = frame(aEnd.pictureSec);
+  let bFrames = end - start;
+  // At least a sample, so a first clip shorter than half a sample still joins.
+  const aSamples = Math.max(1, sample(aEnd.soundSec));
+  const bSamples = Math.max(1, sample(bEnd.soundSec) - sample(bStart.soundSec));
+  const soundCut = '[a0][a1]concat=n=2:v=0:a=1[a]';
+  let graph: string[];
+  if (transition) {
+    // The blend starts on a frame, and each side keeps enough picture to last
+    // through it (the blend drops the rest of `a`); what it adds past the
+    // timeline end comes off again. The sound overlaps by exactly the samples
+    // the two sides share, if any.
+    const blendFrames = Math.ceil(transition.durationSec * fps);
+    aFrames = Math.max(aFrames, start + blendFrames);
+    bFrames = Math.max(bFrames, blendFrames);
+    const overlap = aSamples - sample(bStart.soundSec);
+    graph = [
+      picture(0, aFrames),
+      sound(0, aSamples),
+      picture(1, bFrames),
+      sound(1, bSamples),
+      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps},trim=end_frame=${Math.max(1, end)}[v]`,
+      overlap > 0 ? `[a0][a1]acrossfade=ns=${overlap}[a]` : soundCut,
+    ];
+  } else {
+    // A side shorter than half a frame gets no frame of its own; its sound
+    // still joins. When neither side has a frame, one stays, so there is a
+    // picture, and the next join's count from the timeline start corrects it.
+    const hasA = aFrames > 0 || bFrames < 1;
+    const hasB = bFrames > 0;
+    const pictures = hasA && hasB ? '[v0][v1]concat=n=2:v=1:a=0,' : hasA ? '[v0]' : '[v1]';
+    // Frame-numbered timestamps, so a one-frame side can't leave two frames on
+    // one time. Rounded, because at some fractional rates the time base is a
+    // hair over 1/fps and truncating puts a frame on the tick before. `fps`
+    // then gives each frame its length, without which FFmpeg 7 ends the file
+    // at the last frame's start and players drop that frame.
+    graph = [
+      ...(hasA ? [picture(0, Math.max(1, aFrames))] : []),
+      sound(0, aSamples),
+      ...(hasB ? [picture(1, bFrames)] : []),
+      sound(1, bSamples),
+      `${pictures}setpts=round(N/(${fps}*TB)),fps=${fps}[v]`,
+      soundCut,
+    ];
+  }
   return [
     '-y',
     '-i',
@@ -700,7 +1539,7 @@ function buildHardCutArgs(a: string, b: string, output: string): string[] {
     '-i',
     b,
     '-filter_complex',
-    '[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][a]',
+    graph.join(';'),
     '-map',
     '[v]',
     '-map',
@@ -762,10 +1601,18 @@ export function buildFrameAtPlan(
 ): FfmpegPlan {
   if (atSec < 0) throw new CompileError(`Frame time ${atSec}s is before the timeline start.`);
   const { track, overlays } = selectLayers(comp);
-  const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
+  const sorted = [...track.clips].sort((a, b) => a.startSec - b.startSec);
   // Fail the way export does on an unexportable doc, so the preview tells the
   // truth instead of silently picking one of several overlapping clips.
-  assertAbutting(clips);
+  assertAbutting(sorted);
+  assertSplitEdits(
+    sorted,
+    new Map(track.transitions.map((t) => [t.afterClipId, t])),
+    ctx.media,
+    comp.fps,
+  );
+  // Frames come from where each clip's picture plays, which a split edit moves.
+  const clips = pictureClips(sorted);
   const index = clips.findIndex((c) => atSec >= c.startSec && atSec < clipEndSec(c));
   const clip = clips[index];
   if (!clip) {
@@ -813,7 +1660,22 @@ export function buildFrameAtPlan(
     // keeps round(length x fps) frames.
     const lastIndex = Math.max(0, Math.round(outDur * comp.fps) - 1);
     const firstFrame = Math.min(Math.ceil(clamped * comp.fps - 1e-6), lastIndex) / comp.fps;
-    const { chain, textFiles } = clipChains(comp, clip, index, ctx, overlays);
+    const { chain, textFiles } = clipChains(
+      comp,
+      clip,
+      index,
+      ctx,
+      overlays,
+      undefined,
+      // A moving zoom is framed as it stands on the source frame export shows
+      // at `firstFrame`: the chain locks the source to the canvas rate before
+      // the speed change, whose `setpts` truncates each frame's retimed
+      // timestamp to a whole frame and whose `fps` keeps the last frame on it.
+      clip.sourceInSec +
+        (Math.ceil((Math.round(firstFrame * comp.fps) + 1) * speedFactor(clip.effects) - 1e-9) -
+          1) /
+          comp.fps,
+    );
     const frameStep: FfmpegStep = {
       label,
       args: [
@@ -875,6 +1737,8 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
   const transitionAfter = new Map(track.transitions.map((t) => [t.afterClipId, t]));
 
   assertAbutting(clips);
+  assertSplitEdits(clips, transitionAfter, ctx.media, comp.fps);
+  const pictures = pictureClips(clips);
 
   const steps: FfmpegStep[] = [];
 
@@ -895,9 +1759,19 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
       head: prevClip !== undefined && !transitionAfter.has(prevClip.id),
       tail: i < clips.length - 1 && !transitionAfter.has(clip.id),
     };
-    const step = buildSegmentStep(comp, clip, i, ctx, overlays, fadeSuppress, joins);
+    const picture = pictures[i] as Clip;
+    const step = buildSegmentStep(comp, clip, i, ctx, overlays, fadeSuppress, joins, picture);
     steps.push(step);
-    return { clip, output: step.output, durationSec: outputDuration(clip) };
+    // Picture and sound differ in length only at split edits (no speed there).
+    const durationSec = outputDuration(clip);
+    const shortestSec = Math.min(
+      durationSec,
+      isMoved(clip, picture) ? clipDuration(picture) : durationSec,
+    );
+    // How far this clip's picture runs past its sound (negative: stops short).
+    const pictureTailSec =
+      picture.startSec + clipDuration(picture) - (clip.startSec + clipDuration(clip));
+    return { clip, output: step.output, durationSec, shortestSec, pictureTailSec };
   });
 
   // Single clip: the segment IS the result — re-target it to the final output.
@@ -928,39 +1802,54 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
       ? ctx.output
       : resolve(ctx.dir, `${FOLD_PREFIX}-${tagInfix(ctx.tag)}${i}.mp4`);
 
+    const aEnd = { pictureSec: accDur + (segments[i - 1]?.pictureTailSec ?? 0), soundSec: accDur };
+    // Where the segment ends on the timeline when it starts at `startSec`.
+    const ends = (startSec: number): StreamTimes => ({
+      pictureSec: startSec + seg.durationSec + seg.pictureTailSec,
+      soundSec: startSec + seg.durationSec,
+    });
+
     if (transition) {
       // A transition must fit inside BOTH sides: the accumulated A (offset ≥ 0)
       // and the next segment B. An over-long xfade/acrossfade otherwise produces
       // a degenerate blend or an intermediate with no audio stream that fails the
       // next fold — so reject it explicitly (the standalone transition tool does
       // the same).
-      if (transition.durationSec >= accDur || transition.durationSec >= seg.durationSec) {
+      // Split edits never share a cut with a transition, so the picture and
+      // sound folded so far end together here; the next segment's may not.
+      if (transition.durationSec >= accDur || transition.durationSec >= seg.shortestSec) {
         throw new CompileError(
           `Transition after "${prevClip?.id}" is ${transition.durationSec}s but must be shorter than ` +
             `both adjacent clips (${accDur.toFixed(3)}s before it, ${seg.durationSec}s after). ` +
             `Shorten the transition or lengthen the clips.`,
         );
       }
-      const offset = accDur - transition.durationSec; // > 0 by the guard above
+      const startSec = accDur - transition.durationSec; // > 0 by the guard above
+      const bStart = { pictureSec: startSec, soundSec: startSec };
       steps.push({
         label: `fold:xfade:${i}`,
-        args: buildTransitionArgs({
-          inputA: accPath,
-          inputB: seg.output,
-          output: out,
-          kind: transition.kind,
-          durationSec: transition.durationSec,
-          offsetSec: offset,
-          hasAudio: true,
-        }),
+        args: buildFoldArgs(
+          accPath,
+          seg.output,
+          out,
+          { aEnd, bStart, bEnd: ends(startSec) },
+          comp.fps,
+          transition,
+        ),
         output: out,
         textFiles: [],
       });
-      accDur = accDur + seg.durationSec - transition.durationSec;
+      accDur = startSec + seg.durationSec;
     } else {
       steps.push({
         label: `fold:cut:${i}`,
-        args: buildHardCutArgs(accPath, seg.output, out),
+        args: buildFoldArgs(
+          accPath,
+          seg.output,
+          out,
+          { aEnd, bStart: aEnd, bEnd: ends(accDur) },
+          comp.fps,
+        ),
         output: out,
         textFiles: [],
       });
