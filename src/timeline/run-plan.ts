@@ -161,11 +161,12 @@ function lastReads(plan: FfmpegPlan): Map<string, number> {
 
 /**
  * Measure the mix (`input`), then write it to `output` at the target loudness,
- * with its sound encoded for delivery. A mix in place of the export is
- * rewritten through a temp file beside it (same folder and extension, so the
- * rename stays on one device and the container doesn't change). If this pass
- * fails the export is removed too, so a file at the original levels is never
- * left looking done.
+ * with its sound encoded for delivery. The result goes to a temp file beside
+ * the export (same folder and extension, so the rename stays on one device and
+ * the container doesn't change) and replaces it only once written. A mix's
+ * failed pass leaves the export path as it was. A plan with no mix has already
+ * written the export at its original levels, so a failed pass removes it, and
+ * such a file is never left looking done.
  */
 async function normalizeLoudness(
   input: string,
@@ -173,11 +174,20 @@ async function normalizeLoudness(
   targetLufs: number,
   cleanup: string[],
 ): Promise<LoudnessResult> {
+  const inPlace = input === output;
+  const temp = join(
+    dirname(output),
+    `.loudnorm-${randomBytes(4).toString('hex')}${extname(output)}`,
+  );
   try {
     const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }));
     const measured = parseLoudnormJson(measure.stderr);
     if (!measured || measured.inputI < NEAR_SILENT_LUFS) {
-      if (input !== output) await runFfmpeg(buildExportSoundArgs({ input, output }));
+      if (!inPlace) {
+        cleanup.push(temp);
+        await runFfmpeg(buildExportSoundArgs({ input, output: temp }));
+        await rename(temp, output);
+      }
       return {
         targetLufs,
         inputLufs: measured?.inputI ?? null,
@@ -186,15 +196,11 @@ async function normalizeLoudness(
         mode: 'skipped',
       };
     }
-    const inPlace = input === output;
-    const target = inPlace
-      ? join(dirname(output), `.loudnorm-${randomBytes(4).toString('hex')}${extname(output)}`)
-      : output;
-    if (inPlace) cleanup.push(target);
+    cleanup.push(temp);
     const applied = await runFfmpeg(
-      buildLoudnormApplyArgs({ input, output: target, targetLufs, measured }),
+      buildLoudnormApplyArgs({ input, output: temp, targetLufs, measured }),
     );
-    if (inPlace) await rename(target, output);
+    await rename(temp, output);
     const after = parseLoudnormJson(applied.stderr);
     return {
       targetLufs,
@@ -204,7 +210,7 @@ async function normalizeLoudness(
       mode: after?.mode ?? measured.mode,
     };
   } catch (err) {
-    await unlink(output).catch(() => undefined);
+    if (inPlace) await unlink(output).catch(() => undefined);
     throw err;
   }
 }

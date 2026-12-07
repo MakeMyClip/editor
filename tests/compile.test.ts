@@ -1876,7 +1876,7 @@ describe('compileTimeline — loudness', () => {
     const loud = oneTrack(clip, { op: 'setLoudness', targetLufs: -16 });
     expect(compileTimeline(loud, ctx()).loudness).toEqual({
       targetLufs: -16,
-      input: '/ws/tl-fold-mix.mov',
+      input: expect.stringMatching(/^\/ws\/tl-fold-mix-[0-9a-f]{16}\.mov$/),
     });
     const two = oneTrack(
       clip,
@@ -1888,16 +1888,24 @@ describe('compileTimeline — loudness', () => {
       { op: 'setLoudness', targetLufs: -14 },
     );
     const plan = compileTimeline(two, ctx());
-    expect(plan.loudness).toEqual({ targetLufs: -14, input: '/ws/tl-fold-mix.mov' });
+    expect(plan.loudness).toEqual({
+      targetLufs: -14,
+      input: expect.stringMatching(/^\/ws\/tl-fold-mix-[0-9a-f]{16}\.mov$/),
+    });
     expect(plan.output).toBe('/ws/out.mp4');
     // The last step writes the mix the pass reads: the export's picture, and
     // its sound still lossless, so the pass encodes it once.
     const last = plan.steps.at(-1)?.args ?? [];
-    expect(last.at(-1)).toBe('/ws/tl-fold-mix.mov');
+    expect(last.at(-1)).toBe(plan.loudness?.input);
     expect(last).toContain('-crf');
     expect(last[last.indexOf('-c:a') + 1]).toBe('pcm_f32le');
     const tagged = compileTimeline(two, ctx({ tag: 'run1' }));
-    expect(tagged.loudness?.input).toBe('/ws/tl-fold-run1-mix.mov');
+    expect(tagged.loudness?.input).toMatch(/^\/ws\/tl-fold-run1-mix-[0-9a-f]{16}\.mov$/);
+    // Exports to different files never share a mix.
+    const elsewhere = compileTimeline(two, ctx({ output: '/ws/other.mp4' }));
+    expect(elsewhere.loudness?.input).not.toBe(plan.loudness?.input);
+    const lone = compileTimeline(loud, ctx({ output: '/ws/other.mp4' }));
+    expect(lone.loudness?.input).not.toBe(compileTimeline(loud, ctx()).loudness?.input);
   });
 
   it('never sets it on a frame plan', () => {

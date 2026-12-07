@@ -142,8 +142,10 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     const [, measure, apply] = await calls();
     expect(measure?.slice(2, 4)).toEqual(['-i', join(dir, 'mix.mov')]);
     expect(apply?.slice(3, 5)).toEqual(['-i', join(dir, 'mix.mov')]);
-    expect(apply?.at(-1)).toBe(join(dir, 'out.mp4'));
+    // Written beside the export, then moved over it.
+    expect(apply?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
+    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
   });
 
   it('still encodes a silent mix into the export, unchanged', async () => {
@@ -151,20 +153,24 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     expect(result.loudness).toMatchObject({ mode: 'skipped' });
     const [, , sound] = await calls();
     expect(sound?.some((a) => a.startsWith('loudnorm='))).toBe(false);
-    expect(sound?.slice(-9)).toEqual([
+    expect(sound?.slice(-9, -1)).toEqual([
       ...['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000'],
-      join(dir, 'out.mp4'),
     ]);
     expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('rendered');
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
+    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
   });
 
-  it('leaves no export when normalizing a mix fails', async () => {
-    await writeFile(join(dir, 'out.mp4'), 'an earlier export');
+  it('leaves the export path as it was when normalizing a mix fails', async () => {
     await writeFile(join(dir, 'fail-apply'), '');
     await expect(run('-26.44', mixPlan)).rejects.toThrow();
     expect(existsSync(join(dir, 'out.mp4'))).toBe(false);
+    // A file already there, which the failed pass never wrote, stays.
+    await writeFile(join(dir, 'out.mp4'), 'an earlier export');
+    await expect(run('-26.44', mixPlan)).rejects.toThrow();
+    expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('an earlier export');
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
+    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
   });
 
   it('deletes each intermediate once the last step that reads it has run', async () => {

@@ -1899,8 +1899,13 @@ function finish(
   durationSec: number,
 ): FfmpegPlan {
   const last = steps[steps.length - 1] as FfmpegStep;
+  // Named for its export, so exports to different files never share a mix
+  // (a lone clip's export uses no other intermediate).
   const mix = comp.loudness
-    ? resolve(ctx.dir, `${FOLD_PREFIX}-${tagInfix(ctx.tag)}mix.${INTERMEDIATE_EXT}`)
+    ? resolve(
+        ctx.dir,
+        `${FOLD_PREFIX}-${tagInfix(ctx.tag)}mix-${clipKey(resolve(ctx.output))}.${INTERMEDIATE_EXT}`,
+      )
     : undefined;
   const output = mix ?? ctx.output;
   last.args = [
