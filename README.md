@@ -35,7 +35,7 @@ https://github.com/user-attachments/assets/1e572561-58d0-49f6-8556-2b02a163c4a7
 
 Tools used: `remove-retakes` and `silence` for the cuts, then the `talking-head` recipe (hook push-in, name tag, punch-in, end card), `sentence-highlight` captions and a second `punch-in`.
 
-https://github.com/user-attachments/assets/cc771126-f065-4870-a56e-1823e6419c90
+https://github.com/user-attachments/assets/9f38389b-8983-43d6-aa87-ddbf21011fcf
 
 > *"Put the call together: her answer starts under his question (a J-cut), and his reaction comes in while she finishes her line (an L-cut)."*
 
