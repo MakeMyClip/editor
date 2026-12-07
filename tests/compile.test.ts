@@ -101,7 +101,9 @@ describe('compileTimeline — single clip', () => {
     const plan = compileTimeline(comp, ctx());
     const args = plan.steps[0]?.args ?? [];
     const fc = args[args.indexOf('-filter_complex') + 1] ?? '';
-    expect(fc).toContain('[0:a]aformat=sample_rates=48000:channel_layouts=stereo');
+    expect(fc).toContain(
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo',
+    );
     const mapIdxs = args.map((a, i) => (a === '-map' ? i : -1)).filter((i) => i >= 0);
     expect(args[(mapIdxs[1] ?? -2) + 1]).toBe('[a]');
   });
@@ -1444,7 +1446,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
     expect(fc).toBe(
       '[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,' +
         'pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p[v];' +
-        '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
+        '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a]',
     );
   });
 
@@ -1651,7 +1653,7 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
         "crop=w='min(iw,1080)':h='min(ih,1920)':x='(iw-ow)*0.5':y='(ih-oh)*0.5'," +
         'fps=30,tpad=stop_mode=clone:stop=1[sharp];' +
         "[blurred][sharp]overlay=x='(W-w)*0.5':y='(H-h)*0.5':shortest=1,setsar=1,fps=30,format=yuv420p[v];" +
-        '[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a]',
+        '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a]',
     );
     expect(fc).not.toMatch(/(^|[,;\]])pad=/);
   });
@@ -1753,6 +1755,161 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
   });
 });
 
+describe('compileTimeline — one lossy encode', () => {
+  const codecs = (args: string[]) => ({
+    video: args[args.indexOf('-c:v') + 1],
+    audio: args[args.indexOf('-c:a') + 1],
+    crf: args.includes('-crf') ? args[args.indexOf('-crf') + 1] : undefined,
+    qp: args.includes('-qp') ? args[args.indexOf('-qp') + 1] : undefined,
+    bitrate: args.includes('-b:a') ? args[args.indexOf('-b:a') + 1] : undefined,
+  });
+  const lossless = {
+    video: 'libx264',
+    audio: 'pcm_f32le',
+    crf: undefined,
+    qp: '0',
+    bitrate: undefined,
+  };
+  const delivery = { video: 'libx264', audio: 'aac', crf: '23', qp: undefined, bitrate: '192k' };
+  const at = (id: string, mediaId: MediaId, startSec: number, sourceInSec = 0) => ({
+    op: 'addClip' as const,
+    trackId: 'v0',
+    clip: mediaClip({ id, mediaId, sourceInSec, sourceOutSec: sourceInSec + 2, startSec }),
+  });
+
+  it('keeps every segment and fold lossless and encodes only the export', () => {
+    // Each fold re-encodes all joined before it: a lossy codec there encoded
+    // the first clip's sound and picture once per cut.
+    const comp = oneTrack(
+      at('a', M1, 0),
+      at('b', M2, 2),
+      at('c', M1, 4),
+      // Starts 1 s into its source, so its L-cut has picture to show early.
+      at('d', M2, 6, 1),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'b', kind: 'fade', durationSec: 0.5 },
+      },
+      { op: 'setSplitEdit', clipId: 'd', pictureOffsetSec: -0.5 },
+    );
+    const plan = compileTimeline(comp, ctx());
+    expect(plan.steps.map((s) => s.label)).toEqual([
+      'segment:a',
+      'segment:b',
+      'segment:c',
+      'segment:d',
+      'fold:cut:1',
+      'fold:xfade:2',
+      'fold:cut:3',
+    ]);
+    for (const step of plan.steps.slice(0, -1)) {
+      expect(codecs(step.args), step.label).toEqual(lossless);
+      expect(step.output, step.label).toMatch(/\/ws\/tl-(seg|fold)-.*\.mov$/);
+    }
+    const last = plan.steps.at(-1);
+    expect(codecs(last?.args ?? [])).toEqual(delivery);
+    expect(last?.args.at(-1)).toBe('/ws/out.mp4');
+    expect(last?.output).toBe('/ws/out.mp4');
+  });
+
+  it('encodes a lone clip once, straight to the export', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0)), ctx());
+    expect(plan.steps).toHaveLength(1);
+    expect(codecs(plan.steps[0]?.args ?? [])).toEqual(delivery);
+    expect(plan.steps[0]?.args.at(-1)).toBe('/ws/out.mp4');
+  });
+
+  it('releases each segment and fold after the last step that reads it', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4)), ctx());
+    const [a, b, c, ab, abc] = plan.steps.map((step) => step.output);
+    expect(plan.steps.map((step) => step.releases)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      [a, b],
+      [ab, c],
+    ]);
+    expect(abc).toBe('/ws/out.mp4');
+  });
+
+  it('releases nothing for a lone clip, whose one step writes the export', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0)), ctx());
+    expect(plan.steps[0]?.releases).toBeUndefined();
+  });
+});
+
+describe('compileTimeline — chroma through dissolves', () => {
+  const at = (id: string, mediaId: MediaId, startSec: number) => ({
+    op: 'addClip' as const,
+    trackId: 'v0',
+    clip: mediaClip({ id, mediaId, sourceInSec: 0, sourceOutSec: 2, startSec }),
+  });
+  const fade = (afterClipId: string) => ({
+    op: 'addTransition' as const,
+    trackId: 'v0',
+    transition: { afterClipId, kind: 'fade' as const, durationSec: 0.5 },
+  });
+
+  it('keeps joins at 4:4:4 from the first dissolve to the last, so the chroma is converted back once', () => {
+    const comp = oneTrack(
+      at('a', M1, 0),
+      at('b', M2, 2),
+      at('c', M1, 4),
+      at('d', M2, 6),
+      at('e', M1, 8),
+      fade('a'),
+      fade('d'),
+    );
+    const plan = compileTimeline(comp, ctx());
+    const pixelFormat = ({ args }: (typeof plan.steps)[number]) =>
+      args[args.indexOf('-pix_fmt') + 1];
+    // Five segments, then the joins: a dissolve, two cuts, the export.
+    expect(plan.steps.map(pixelFormat)).toEqual([
+      ...Array(5).fill('yuv420p'),
+      'yuv444p',
+      'yuv444p',
+      'yuv444p',
+      'yuv420p',
+    ]);
+  });
+
+  it('writes the last dissolve at 4:2:0, so the clips after it are never converted', () => {
+    const comp = oneTrack(
+      at('a', M1, 0),
+      at('b', M2, 2),
+      at('c', M1, 4),
+      at('d', M2, 6),
+      at('e', M1, 8),
+      fade('a'),
+      fade('b'),
+    );
+    const plan = compileTimeline(comp, ctx());
+    const pixelFormat = ({ args }: (typeof plan.steps)[number]) =>
+      args[args.indexOf('-pix_fmt') + 1];
+    // Joins: a dissolve, the last dissolve, two cuts (the last one the export).
+    expect(plan.steps.map(pixelFormat)).toEqual([
+      ...Array(5).fill('yuv420p'),
+      'yuv444p',
+      'yuv420p',
+      'yuv420p',
+      'yuv420p',
+    ]);
+    const lone = compileTimeline(
+      oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4), fade('a')),
+      ctx(),
+    );
+    expect(lone.steps.map(pixelFormat)).toEqual(Array(5).fill('yuv420p'));
+  });
+
+  it('keeps joins at 4:2:0 on a timeline with no dissolve', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4)), ctx());
+    expect(plan.steps.every(({ args }) => args[args.indexOf('-pix_fmt') + 1] === 'yuv420p')).toBe(
+      true,
+    );
+  });
+});
+
 describe('compileTimeline — loudness', () => {
   const clip = {
     op: 'addClip' as const,
@@ -1763,7 +1920,10 @@ describe('compileTimeline — loudness', () => {
   it('carries the target on the export plan, single clip or folded', () => {
     expect(compileTimeline(oneTrack(clip), ctx()).loudness).toBeUndefined();
     const loud = oneTrack(clip, { op: 'setLoudness', targetLufs: -16 });
-    expect(compileTimeline(loud, ctx()).loudness).toEqual({ targetLufs: -16 });
+    expect(compileTimeline(loud, ctx()).loudness).toEqual({
+      targetLufs: -16,
+      input: expect.stringMatching(/^\/ws\/tl-fold-mix-[0-9a-f]{16}\.mov$/),
+    });
     const two = oneTrack(
       clip,
       {
@@ -1774,9 +1934,24 @@ describe('compileTimeline — loudness', () => {
       { op: 'setLoudness', targetLufs: -14 },
     );
     const plan = compileTimeline(two, ctx());
-    expect(plan.loudness).toEqual({ targetLufs: -14 });
-    // The steps themselves don't change: the pass runs after them.
-    expect(plan.steps.at(-1)?.output).toBe('/ws/out.mp4');
+    expect(plan.loudness).toEqual({
+      targetLufs: -14,
+      input: expect.stringMatching(/^\/ws\/tl-fold-mix-[0-9a-f]{16}\.mov$/),
+    });
+    expect(plan.output).toBe('/ws/out.mp4');
+    // The last step writes the mix the pass reads: the export's picture, and
+    // its sound still lossless, so the pass encodes it once.
+    const last = plan.steps.at(-1)?.args ?? [];
+    expect(last.at(-1)).toBe(plan.loudness?.input);
+    expect(last).toContain('-crf');
+    expect(last[last.indexOf('-c:a') + 1]).toBe('pcm_f32le');
+    const tagged = compileTimeline(two, ctx({ tag: 'run1' }));
+    expect(tagged.loudness?.input).toMatch(/^\/ws\/tl-fold-run1-mix-[0-9a-f]{16}\.mov$/);
+    // Exports to different files never share a mix.
+    const elsewhere = compileTimeline(two, ctx({ output: '/ws/other.mp4' }));
+    expect(elsewhere.loudness?.input).not.toBe(plan.loudness?.input);
+    const lone = compileTimeline(loud, ctx({ output: '/ws/other.mp4' }));
+    expect(lone.loudness?.input).not.toBe(compileTimeline(loud, ctx()).loudness?.input);
   });
 
   it('never sets it on a frame plan', () => {
@@ -1800,13 +1975,13 @@ describe('compileTimeline — join fades at hard cuts', () => {
   it('fades the audio 8 ms into and out of each hard cut, not at the outer edges', () => {
     const plan = compileTimeline(oneTrack(media('a', 0), media('b', 2), media('c', 4)), ctx());
     expect(audio(graph(plan, 'segment:a'))).toBe(
-      '[0:a]aformat=sample_rates=48000:channel_layouts=stereo,afade=t=out:st=1.992:d=0.008[a]',
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,afade=t=out:st=1.992:d=0.008[a]',
     );
     expect(audio(graph(plan, 'segment:b'))).toBe(
-      '[0:a]aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008,afade=t=out:st=1.992:d=0.008[a]',
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008,afade=t=out:st=1.992:d=0.008[a]',
     );
     expect(audio(graph(plan, 'segment:c'))).toBe(
-      '[0:a]aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008[a]',
+      '[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,afade=t=in:st=0:d=0.008[a]',
     );
   });
 

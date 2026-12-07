@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, open, rename, unlink } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { constants, statSync } from 'node:fs';
+import { access, mkdir, open, rename, stat, unlink } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
+  buildExportSoundArgs,
   buildLoudnormApplyArgs,
   buildLoudnormMeasureArgs,
   parseLoudnormJson,
@@ -9,6 +11,8 @@ import {
 import { filterGraphFileOption, requireDrawtext, runFfmpeg } from '../ffmpeg/run.js';
 import { getWorkspace } from '../workspace.js';
 import {
+  type CompileContext,
+  CompileError,
   compileTimeline,
   type FfmpegPlan,
   type MediaInfo,
@@ -87,23 +91,33 @@ export async function writeSideFile(path: string, content: string): Promise<void
 /**
  * Execute a compiled plan: write each step's text side-files, run the FFmpeg
  * steps in order, then clean up every intermediate segment and text file —
- * keeping only the final output. Cleanup runs even on failure so a botched
- * export doesn't litter the workspace.
+ * keeping only the final output. An intermediate goes as soon as the last step
+ * that reads it has run: they are lossless, and each fold is as long as the
+ * export so far, so kept to the end they would add up to many copies of it.
+ * Cleanup runs even on failure so a botched export doesn't litter the workspace.
  */
 export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   const start = Date.now();
   // Only text segments carry text files; check before the first step renders.
   if (plan.steps.some((step) => step.textFiles.length > 0)) await requireDrawtext();
-  const cleanup: string[] = [];
+  // The pass moves a mix's export over its path. A read-only file there
+  // wouldn't stop that, and no step writes the path, so FFmpeg's check that an
+  // output isn't one of its inputs never runs: check both first.
+  const mix = plan.loudness?.input;
+  if (mix) {
+    await assertWritable(plan.output);
+    assertNotRead(plan);
+  }
+  const cleanup = new Set<string>();
   try {
     for (const step of plan.steps) {
       for (const textFile of step.textFiles) {
         await writeSideFile(textFile.path, textFile.content);
-        cleanup.push(textFile.path);
+        cleanup.add(textFile.path);
       }
       // Register the intermediate BEFORE running so a step that fails after the
       // muxer opens its output (ffmpeg runs with -y) doesn't leak a partial file.
-      if (step.output !== plan.output) cleanup.push(step.output);
+      if (step.output !== plan.output) cleanup.add(step.output);
       let { args } = step;
       if (step.args.some((a) => a.length > INLINE_GRAPH_MAX)) {
         // Beside the step's output: a folder the plan already writes to.
@@ -114,14 +128,23 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
         const spilled = spillLongGraph(step.args, graphPath, await filterGraphFileOption());
         if (spilled.graph !== null) {
           await writeSideFile(graphPath, spilled.graph);
-          cleanup.push(graphPath);
+          cleanup.add(graphPath);
           args = spilled.args;
         }
       }
       await runFfmpeg(args);
+      for (const path of step.releases ?? []) {
+        if (path === mix || path === plan.output || !cleanup.has(path)) continue;
+        try {
+          await unlink(path);
+          cleanup.delete(path);
+        } catch {
+          // Retry in the final cleanup if the file couldn't be removed here.
+        }
+      }
     }
     const loudness = plan.loudness
-      ? await normalizeLoudness(plan.output, plan.loudness.targetLufs, cleanup)
+      ? await normalizeLoudness(mix ?? plan.output, plan.output, plan.loudness.targetLufs, cleanup)
       : undefined;
     return {
       output: plan.output,
@@ -136,21 +159,56 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   }
 }
 
+function assertNotRead(plan: FfmpegPlan): void {
+  const output = resolve(plan.output);
+  for (const step of plan.steps) {
+    for (const [i, arg] of step.args.entries()) {
+      if (step.args[i - 1] === '-i' && resolve(arg) === output) {
+        throw new CompileError(
+          `The output ${plan.output} is an input of step ${step.label}; export to another path so it isn't overwritten.`,
+        );
+      }
+    }
+  }
+}
+
+async function assertWritable(path: string): Promise<void> {
+  try {
+    if (!(await stat(path)).isFile()) {
+      throw new CompileError(`The export path ${path} is not a regular file; choose another path.`);
+    }
+    await access(path, constants.W_OK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
 /**
- * Measure the finished export, then rewrite it at the target loudness through a
- * temp file beside it (same folder and extension, so the rename stays on one
- * device and the container doesn't change). If this pass fails the export is
- * removed too, so a file at the original levels is never left looking done.
+ * Measure the mix (`input`), then write it to `output` at the target loudness,
+ * with its sound encoded for delivery. The normalized result goes to a temp file
+ * beside the export (same folder and extension, so the rename stays on one
+ * device and the container doesn't change) and replaces it only once written,
+ * so a failed normalize leaves the export path as it was. A mix too quiet to
+ * normalize is written to `output` directly, as an export without loudness is.
+ * A plan with no mix has already written the export at its original levels, so
+ * a failed pass removes it, and such a file is never left looking done.
  */
 async function normalizeLoudness(
+  input: string,
   output: string,
   targetLufs: number,
-  cleanup: string[],
+  cleanup: Set<string>,
 ): Promise<LoudnessResult> {
+  const inPlace = input === output;
+  // FFmpeg also treats a leading dot as a container suffix, as in `.mp4`.
+  const suffix = basename(output).match(/\.[^.]*$/)?.[0] ?? '';
+  const temp = join(dirname(output), `.loudnorm-${randomBytes(4).toString('hex')}${suffix}`);
   try {
-    const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input: output, targetLufs }));
+    const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }));
     const measured = parseLoudnormJson(measure.stderr);
     if (!measured || measured.inputI < NEAR_SILENT_LUFS) {
+      // Written as any export without loudness: FFmpeg opens the path itself.
+      if (!inPlace) await runFfmpeg(buildExportSoundArgs({ input, output }));
       return {
         targetLufs,
         inputLufs: measured?.inputI ?? null,
@@ -159,13 +217,15 @@ async function normalizeLoudness(
         mode: 'skipped',
       };
     }
-    const temp = join(
-      dirname(output),
-      `.loudnorm-${randomBytes(4).toString('hex')}${extname(output)}`,
-    );
-    cleanup.push(temp);
+    cleanup.add(temp);
     const applied = await runFfmpeg(
-      buildLoudnormApplyArgs({ input: output, output: temp, targetLufs, measured }),
+      buildLoudnormApplyArgs({
+        input,
+        output: temp,
+        targetLufs,
+        measured,
+        useExportBitrate: !inPlace,
+      }),
     );
     await rename(temp, output);
     const after = parseLoudnormJson(applied.stderr);
@@ -177,9 +237,53 @@ async function normalizeLoudness(
       mode: after?.mode ?? measured.mode,
     };
   } catch (err) {
-    await unlink(output).catch(() => undefined);
+    if (inPlace) await unlink(output).catch(() => undefined);
     throw err;
   }
+}
+
+/**
+ * The plan for one export of `comp` to `output`, with intermediates in the
+ * workspace named for this run alone, so an overlapping export or preview
+ * never writes, reads or deletes them (each goes as soon as its last reader
+ * has run).
+ */
+export function compileExport(
+  comp: Composition,
+  media: Map<MediaId, MediaInfo>,
+  output: string,
+): FfmpegPlan {
+  const tag = `export-${randomBytes(4).toString('hex')}`;
+  return compileForExport(comp, { media, dir: getWorkspace(), output, tag });
+}
+
+/**
+ * `compileTimeline` for an export someone asked for. An export with loudness
+ * replaces its path only once written, past FFmpeg's check that an output isn't
+ * its input, so refuse a path one of the timeline's clips reads.
+ */
+function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
+  const output = resolve(ctx.output);
+  const statOptions = { bigint: true, throwIfNoEntry: false } as const;
+  const target = statSync(ctx.output, statOptions);
+  const seen = new Set<MediaId>();
+  for (const clip of comp.tracks.flatMap((track) => track.clips)) {
+    if (clip.kind !== 'media' || seen.has(clip.mediaId)) continue;
+    seen.add(clip.mediaId);
+    const info = ctx.media.get(clip.mediaId);
+    if (!info) continue;
+    const source = target && statSync(info.path, statOptions);
+    // A different spelling, symlink, or hard link can refer to the same file.
+    if (
+      resolve(info.path) === output ||
+      (source && source.dev === target.dev && source.ino === target.ino)
+    ) {
+      throw new CompileError(
+        `The output ${ctx.output} is a source of clip ${clip.id}; export to another path so it isn't overwritten.`,
+      );
+    }
+  }
+  return compileTimeline(comp, ctx);
 }
 
 /** A timeline `exportTimelines` rendered, or why it couldn't. */
@@ -216,7 +320,7 @@ export async function exportTimelines(
   for (const timeline of timelines) {
     try {
       const comp = await readComposition(timeline);
-      const plan = compileTimeline(comp, {
+      const plan = compileForExport(comp, {
         media: await media(comp),
         dir: getWorkspace(),
         output: join(dir, `${timeline}.mp4`),
