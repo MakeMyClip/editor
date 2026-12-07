@@ -6,6 +6,10 @@
  * gain would break the true-peak ceiling).
  */
 
+/** The sound of a finished export: AAC at a bitrate that holds speech and
+ *  music, 48 kHz. Timeline export and the loudness pass both end with it. */
+export const EXPORT_AUDIO_ENCODE = ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'] as const;
+
 /** True-peak ceiling, dBTP: below 0 so lossy encoding doesn't clip. */
 export const TRUE_PEAK_DB = -1.5;
 /** Loudness range target, LU. Both passes use it: the measured `target_offset`
@@ -43,7 +47,8 @@ export function buildLoudnormMeasureArgs(a: { input: string; targetLufs: number 
 
 /**
  * Normalize with the measured values. The video stream is copied, not
- * re-encoded; audio is re-encoded at 48 kHz (loudnorm works at 192 kHz inside).
+ * re-encoded; audio is encoded as `EXPORT_AUDIO_ENCODE` (loudnorm works at
+ * 192 kHz inside).
  */
 export function buildLoudnormApplyArgs(a: {
   input: string;
@@ -78,10 +83,18 @@ export function buildLoudnormApplyArgs(a: {
     'copy',
     '-af',
     filter,
-    '-c:a',
-    'aac',
-    '-ar',
-    '48000',
+    ...EXPORT_AUDIO_ENCODE,
+    a.output,
+  ];
+}
+
+/** The loudness pass when there is nothing to normalize: the video copied and
+ *  the sound encoded as `EXPORT_AUDIO_ENCODE`, unchanged. */
+export function buildExportSoundArgs(a: { input: string; output: string }): string[] {
+  return [
+    ...['-hide_banner', '-nostats', '-y', '-i', a.input],
+    ...['-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy'],
+    ...EXPORT_AUDIO_ENCODE,
     a.output,
   ];
 }

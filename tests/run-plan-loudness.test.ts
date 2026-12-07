@@ -9,11 +9,12 @@ import type { FfmpegPlan } from '../src/timeline/compile.js';
 // answers a loudnorm measure with `measure.json` on stderr, and writes
 // "normalized" to an apply pass's output (or fails if `fail-apply` exists).
 const FAKE = `#!/usr/bin/env node
-const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const dir = __dirname;
 const args = process.argv.slice(2);
 appendFileSync(join(dir, 'calls.jsonl'), JSON.stringify(args) + '\\n');
+appendFileSync(join(dir, 'files.jsonl'), JSON.stringify(readdirSync(dir).filter((f) => f.endsWith('.mov')).sort()) + '\\n');
 const af = args[args.indexOf('-af') + 1] || '';
 const out = args[args.length - 1];
 if (af.startsWith('loudnorm=') && !af.includes('measured_I')) {
@@ -74,10 +75,24 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     };
   }
 
-  async function run(inputI: string) {
+  /** An export whose last step writes the mix the loudness pass reads. */
+  function mixPlan(): FfmpegPlan {
+    const output = join(dir, 'out.mp4');
+    const mix = join(dir, 'mix.mov');
+    return {
+      steps: [
+        { label: 'segment:a', args: ['-y', '-i', 'in.mp4', mix], output: mix, textFiles: [] },
+      ],
+      output,
+      durationSec: 1,
+      loudness: { targetLufs: -14, input: mix },
+    };
+  }
+
+  async function run(inputI: string, build: () => FfmpegPlan = plan) {
     await writeFile(join(dir, 'measure.json'), block(inputI));
     const { runPlan } = await import('../src/timeline/run-plan.js');
-    return runPlan(plan());
+    return runPlan(build());
   }
 
   const calls = async (): Promise<string[][]> =>
@@ -118,5 +133,73 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     await expect(run('-26.44')).rejects.toThrow();
     expect(existsSync(join(dir, 'out.mp4'))).toBe(false);
     expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
+  });
+
+  it('reads a mix and writes the export from it, encoding the sound once', async () => {
+    const result = await run('-26.44', mixPlan);
+    expect(result.loudness).toMatchObject({ mode: 'linear', inputLufs: -26.44 });
+    expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('normalized');
+    const [, measure, apply] = await calls();
+    expect(measure?.slice(2, 4)).toEqual(['-i', join(dir, 'mix.mov')]);
+    expect(apply?.slice(3, 5)).toEqual(['-i', join(dir, 'mix.mov')]);
+    expect(apply?.at(-1)).toBe(join(dir, 'out.mp4'));
+    expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
+  });
+
+  it('still encodes a silent mix into the export, unchanged', async () => {
+    const result = await run('-inf', mixPlan);
+    expect(result.loudness).toMatchObject({ mode: 'skipped' });
+    const [, , sound] = await calls();
+    expect(sound?.some((a) => a.startsWith('loudnorm='))).toBe(false);
+    expect(sound?.slice(-9)).toEqual([
+      ...['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000'],
+      join(dir, 'out.mp4'),
+    ]);
+    expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('rendered');
+    expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
+  });
+
+  it('leaves no export when normalizing a mix fails', async () => {
+    await writeFile(join(dir, 'out.mp4'), 'an earlier export');
+    await writeFile(join(dir, 'fail-apply'), '');
+    await expect(run('-26.44', mixPlan)).rejects.toThrow();
+    expect(existsSync(join(dir, 'out.mp4'))).toBe(false);
+    expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
+  });
+
+  it('deletes each intermediate once the last step that reads it has run', async () => {
+    const path = (name: string) => join(dir, name);
+    const step = (output: string, ...inputs: string[]) => ({
+      label: output,
+      args: ['-y', ...inputs.flatMap((i) => ['-i', path(i)]), path(output)],
+      output: path(output),
+      textFiles: [],
+    });
+    const { runPlan } = await import('../src/timeline/run-plan.js');
+    await runPlan({
+      steps: [
+        step('s0.mov', 'in.mp4'),
+        step('s1.mov', 'in.mp4'),
+        step('s2.mov', 'in.mp4'),
+        step('f1.mov', 's0.mov', 's1.mov'),
+        step('out.mp4', 'f1.mov', 's2.mov'),
+      ],
+      output: path('out.mp4'),
+      durationSec: 1,
+    });
+    // The intermediates on disk as each step starts: a fold's inputs are gone
+    // by the next step, so the folds never pile up.
+    const files = (await readFile(path('files.jsonl'), 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string[]);
+    expect(files).toEqual([
+      [],
+      ['s0.mov'],
+      ['s0.mov', 's1.mov'],
+      ['s0.mov', 's1.mov', 's2.mov'],
+      ['f1.mov', 's2.mov'],
+    ]);
+    expect((await readdir(dir)).filter((f) => f.endsWith('.mov'))).toEqual([]);
   });
 });

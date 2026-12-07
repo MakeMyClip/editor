@@ -105,6 +105,8 @@ describe('loudnorm args', () => {
       'loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-26.44:measured_TP=-23.01:measured_LRA=2:measured_thresh=-36.44:offset=0.79:linear=true:print_format=json',
       '-c:a',
       'aac',
+      '-b:a',
+      '192k',
       '-ar',
       '48000',
       '/ws/.loudnorm-1.mp4',

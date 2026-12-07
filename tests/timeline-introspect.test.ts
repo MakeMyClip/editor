@@ -151,10 +151,10 @@ describe('buildFrameAtPlan', () => {
     const segOut = (tag?: string) =>
       buildFrameAtPlan(card, { ...CTX('/ws/frame.jpg'), tag }, 3).steps[0]?.output;
     // Untagged keeps the deterministic name export also uses.
-    expect(segOut()).toMatch(/^\/ws\/tl-seg-0-[0-9a-f]{16}\.mp4$/);
+    expect(segOut()).toMatch(/^\/ws\/tl-seg-0-[0-9a-f]{16}\.mov$/);
     expect(segOut()).toBe(segOut());
     // A tag is mixed in, so a preview can't overwrite/unlink an export's segment…
-    expect(segOut('frame-abc123')).toMatch(/^\/ws\/tl-seg-frame-abc123-0-[0-9a-f]{16}\.mp4$/);
+    expect(segOut('frame-abc123')).toMatch(/^\/ws\/tl-seg-frame-abc123-0-[0-9a-f]{16}\.mov$/);
     // …and two different preview requests never share a segment path.
     expect(segOut('frame-aaa')).not.toBe(segOut('frame-bbb'));
   });

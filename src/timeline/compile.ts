@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import { EXPORT_AUDIO_ENCODE } from '../ffmpeg/args/loudnorm.js';
 import { buildPreviewFrameArgs } from '../ffmpeg/args/preview.js';
 import { quoteFilterArg } from '../ffmpeg/escape.js';
 import {
@@ -125,8 +126,11 @@ export interface FfmpegPlan {
   /** Wall-clock duration of the composed result, in seconds. */
   durationSec: number;
   /** Normalize the finished output to this loudness (`runPlan` measures it
-   *  first, so it can't be a fixed step). Export only; never set for a frame. */
-  loudness?: { targetLufs: number };
+   *  first, so it can't be a fixed step). Export only; never set for a frame.
+   *  `input` is the mix the last step writes, with its sound not yet encoded:
+   *  the pass reads it and writes `output`. Without it, the pass rewrites
+   *  `output` in place. */
+  loudness?: { targetLufs: number; input?: string };
 }
 
 export class CompileError extends Error {
@@ -136,7 +140,16 @@ export class CompileError extends Error {
   }
 }
 
-const VIDEO_ENCODE = [
+/** Segments and folds are lossless (H.264 at qp 0, float PCM, in a .mov), and
+ *  each fold re-encodes everything joined before it, so a lossy codec there
+ *  would encode the first clip once per cut. Only the step that writes the
+ *  export encodes lossily (`EXPORT_ENCODE`). */
+const INTERMEDIATE_ENCODE = [
+  ...['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv420p'],
+  ...['-c:a', 'pcm_f32le', '-ar', '48000'],
+] as const;
+const INTERMEDIATE_EXT = 'mov';
+const EXPORT_VIDEO_ENCODE = [
   '-c:v',
   'libx264',
   '-preset',
@@ -146,7 +159,10 @@ const VIDEO_ENCODE = [
   '-pix_fmt',
   'yuv420p',
 ] as const;
-const AUDIO_ENCODE = ['-c:a', 'aac', '-ar', '48000'] as const;
+const EXPORT_ENCODE = [...EXPORT_VIDEO_ENCODE, ...EXPORT_AUDIO_ENCODE] as const;
+/** The last step when loudness follows: the export's picture, and its sound
+ *  left lossless for the loudness pass to encode once. */
+const MIX_ENCODE = [...EXPORT_VIDEO_ENCODE, '-c:a', 'pcm_f32le', '-ar', '48000'] as const;
 const SAMPLE_RATE = 48000;
 
 /** How a clip's picture sits on the canvas, with every default filled in. */
@@ -553,7 +569,10 @@ function tagInfix(tag: string | undefined): string {
 }
 
 function segPath(dir: string, index: number, clipId: string, tag?: string): string {
-  return resolve(dir, `${SEG_PREFIX}-${tagInfix(tag)}${index}-${clipKey(clipId)}.mp4`);
+  return resolve(
+    dir,
+    `${SEG_PREFIX}-${tagInfix(tag)}${index}-${clipKey(clipId)}.${INTERMEDIATE_EXT}`,
+  );
 }
 
 /**
@@ -649,7 +668,7 @@ function clipChains(
 
 /**
  * Normalize one clip to a self-contained segment: canvas-sized video at the
- * composition fps, effects baked in, and a guaranteed stereo AAC audio track
+ * composition fps, effects baked in, and a guaranteed stereo audio track
  * (the source's, or generated silence) so the fold can always join segments.
  * Text clips from the tracks above that overlap the clip are drawn last, over
  * its effects, for the part of them inside it.
@@ -736,7 +755,7 @@ function buildSegmentStep(
   // the fold's concat/acrossfade can't silently downmix when a source clip is
   // mono (and so every segment exposes a real [a] output). aformat is a harmless
   // no-op for the already-stereo silence sources. This makes the "guaranteed
-  // stereo AAC audio" invariant real, not aspirational.
+  // stereo audio" invariant real, not aspirational.
   // Join fades only where there is sound to click: generated silence needs none.
   const hasSound = clip.kind === 'media' && ctx.media.get(clip.mediaId)?.hasAudio === true;
   const audioChain = [
@@ -759,8 +778,7 @@ function buildSegmentStep(
     audioMap,
     '-t',
     String(outDur),
-    ...VIDEO_ENCODE,
-    ...AUDIO_ENCODE,
+    ...INTERMEDIATE_ENCODE,
     out,
   ];
 
@@ -911,8 +929,7 @@ function buildSplitSegmentStep(
     '[a]',
     '-t',
     String(Math.max(soundSec, pictureSec)),
-    ...VIDEO_ENCODE,
-    ...AUDIO_ENCODE,
+    ...INTERMEDIATE_ENCODE,
     out,
   ];
   return { label: `segment:${clip.id}`, args, output: out, textFiles };
@@ -1458,9 +1475,8 @@ interface StreamTimes {
  * Join the part folded so far (`a`, which ends at `aEnd`) and the next segment
  * (`b`, which runs from `bStart` to `bEnd`) with a cut, or with `transition`
  * over the stretch where they overlap: picture to picture, sound to sound.
- * A segment's picture comes out up to a frame longer than its clip and its AAC
- * sound up to a 1024-sample block longer, and joined as they come those
- * round-ups add up, about 20 ms a cut. So each side is first cut to its stretch
+ * A segment's picture comes out up to a frame longer than its clip, and joined
+ * as they come those round-ups add up. So each side is first cut to its stretch
  * of the timeline: the picture at the nearest frame, which carries the rounding
  * into the next segment instead of adding it up, and the sound at the exact
  * sample. A side that comes up short holds its last frame or adds silence.
@@ -1544,8 +1560,7 @@ function buildFoldArgs(
     '[v]',
     '-map',
     '[a]',
-    ...VIDEO_ENCODE,
-    ...AUDIO_ENCODE,
+    ...INTERMEDIATE_ENCODE,
     output,
   ];
 }
@@ -1774,18 +1789,10 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
     return { clip, output: step.output, durationSec, shortestSec, pictureTailSec };
   });
 
-  // Single clip: the segment IS the result — re-target it to the final output.
+  // Single clip: the segment IS the result.
   if (segments.length === 1) {
-    const only = steps[0];
-    if (!only) throw new CompileError('Nothing to export.');
-    only.args[only.args.length - 1] = ctx.output;
-    only.output = ctx.output;
-    return {
-      steps,
-      output: ctx.output,
-      durationSec: segments[0]?.durationSec ?? 0,
-      ...loudnessOf(comp),
-    };
+    if (!steps[0]) throw new CompileError('Nothing to export.');
+    return finish(comp, ctx, steps, segments[0]?.durationSec ?? 0);
   }
 
   // 2. Fold left-to-right: xfade where a transition follows the clip, else cut.
@@ -1797,10 +1804,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
     if (!seg) continue;
     const prevClip = segments[i - 1]?.clip;
     const transition = prevClip ? transitionAfter.get(prevClip.id) : undefined;
-    const isLast = i === segments.length - 1;
-    const out = isLast
-      ? ctx.output
-      : resolve(ctx.dir, `${FOLD_PREFIX}-${tagInfix(ctx.tag)}${i}.mp4`);
+    const out = resolve(ctx.dir, `${FOLD_PREFIX}-${tagInfix(ctx.tag)}${i}.${INTERMEDIATE_EXT}`);
 
     const aEnd = { pictureSec: accDur + (segments[i - 1]?.pictureTailSec ?? 0), soundSec: accDur };
     // Where the segment ends on the timeline when it starts at `startSec`.
@@ -1858,9 +1862,36 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
     accPath = out;
   }
 
-  return { steps, output: ctx.output, durationSec: accDur, ...loudnessOf(comp) };
+  return finish(comp, ctx, steps, accDur);
 }
 
-function loudnessOf(comp: Composition): Pick<FfmpegPlan, 'loudness'> {
-  return comp.loudness ? { loudness: { targetLufs: comp.loudness.targetLufs } } : {};
+/**
+ * The plan whose last step, built like the others to write a lossless
+ * intermediate, writes the export instead: picture and sound encoded for
+ * delivery, or, when loudness follows, the picture encoded and the sound left
+ * lossless in a mix the loudness pass encodes once.
+ */
+function finish(
+  comp: Composition,
+  ctx: CompileContext,
+  steps: FfmpegStep[],
+  durationSec: number,
+): FfmpegPlan {
+  const last = steps[steps.length - 1] as FfmpegStep;
+  const mix = comp.loudness
+    ? resolve(ctx.dir, `${FOLD_PREFIX}-${tagInfix(ctx.tag)}mix.${INTERMEDIATE_EXT}`)
+    : undefined;
+  const output = mix ?? ctx.output;
+  last.args = [
+    ...last.args.slice(0, -(INTERMEDIATE_ENCODE.length + 1)),
+    ...(mix ? MIX_ENCODE : EXPORT_ENCODE),
+    output,
+  ];
+  last.output = output;
+  return {
+    steps,
+    output: ctx.output,
+    durationSec,
+    ...(comp.loudness ? { loudness: { targetLufs: comp.loudness.targetLufs, input: mix } } : {}),
+  };
 }

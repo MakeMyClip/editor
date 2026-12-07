@@ -1753,6 +1753,72 @@ describe('compileTimeline — framing (fit, zoom, position)', () => {
   });
 });
 
+describe('compileTimeline — one lossy encode', () => {
+  const codecs = (args: string[]) => ({
+    video: args[args.indexOf('-c:v') + 1],
+    audio: args[args.indexOf('-c:a') + 1],
+    crf: args.includes('-crf') ? args[args.indexOf('-crf') + 1] : undefined,
+    qp: args.includes('-qp') ? args[args.indexOf('-qp') + 1] : undefined,
+    bitrate: args.includes('-b:a') ? args[args.indexOf('-b:a') + 1] : undefined,
+  });
+  const lossless = {
+    video: 'libx264',
+    audio: 'pcm_f32le',
+    crf: undefined,
+    qp: '0',
+    bitrate: undefined,
+  };
+  const delivery = { video: 'libx264', audio: 'aac', crf: '23', qp: undefined, bitrate: '192k' };
+  const at = (id: string, mediaId: MediaId, startSec: number, sourceInSec = 0) => ({
+    op: 'addClip' as const,
+    trackId: 'v0',
+    clip: mediaClip({ id, mediaId, sourceInSec, sourceOutSec: sourceInSec + 2, startSec }),
+  });
+
+  it('keeps every segment and fold lossless and encodes only the export', () => {
+    // Each fold re-encodes all joined before it: a lossy codec there encoded
+    // the first clip's sound and picture once per cut.
+    const comp = oneTrack(
+      at('a', M1, 0),
+      at('b', M2, 2),
+      at('c', M1, 4),
+      // Starts 1 s into its source, so its L-cut has picture to show early.
+      at('d', M2, 6, 1),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'b', kind: 'fade', durationSec: 0.5 },
+      },
+      { op: 'setSplitEdit', clipId: 'd', pictureOffsetSec: -0.5 },
+    );
+    const plan = compileTimeline(comp, ctx());
+    expect(plan.steps.map((s) => s.label)).toEqual([
+      'segment:a',
+      'segment:b',
+      'segment:c',
+      'segment:d',
+      'fold:cut:1',
+      'fold:xfade:2',
+      'fold:cut:3',
+    ]);
+    for (const step of plan.steps.slice(0, -1)) {
+      expect(codecs(step.args), step.label).toEqual(lossless);
+      expect(step.output, step.label).toMatch(/\/ws\/tl-(seg|fold)-.*\.mov$/);
+    }
+    const last = plan.steps.at(-1);
+    expect(codecs(last?.args ?? [])).toEqual(delivery);
+    expect(last?.args.at(-1)).toBe('/ws/out.mp4');
+    expect(last?.output).toBe('/ws/out.mp4');
+  });
+
+  it('encodes a lone clip once, straight to the export', () => {
+    const plan = compileTimeline(oneTrack(at('a', M1, 0)), ctx());
+    expect(plan.steps).toHaveLength(1);
+    expect(codecs(plan.steps[0]?.args ?? [])).toEqual(delivery);
+    expect(plan.steps[0]?.args.at(-1)).toBe('/ws/out.mp4');
+  });
+});
+
 describe('compileTimeline — loudness', () => {
   const clip = {
     op: 'addClip' as const,
@@ -1763,7 +1829,10 @@ describe('compileTimeline — loudness', () => {
   it('carries the target on the export plan, single clip or folded', () => {
     expect(compileTimeline(oneTrack(clip), ctx()).loudness).toBeUndefined();
     const loud = oneTrack(clip, { op: 'setLoudness', targetLufs: -16 });
-    expect(compileTimeline(loud, ctx()).loudness).toEqual({ targetLufs: -16 });
+    expect(compileTimeline(loud, ctx()).loudness).toEqual({
+      targetLufs: -16,
+      input: '/ws/tl-fold-mix.mov',
+    });
     const two = oneTrack(
       clip,
       {
@@ -1774,9 +1843,16 @@ describe('compileTimeline — loudness', () => {
       { op: 'setLoudness', targetLufs: -14 },
     );
     const plan = compileTimeline(two, ctx());
-    expect(plan.loudness).toEqual({ targetLufs: -14 });
-    // The steps themselves don't change: the pass runs after them.
-    expect(plan.steps.at(-1)?.output).toBe('/ws/out.mp4');
+    expect(plan.loudness).toEqual({ targetLufs: -14, input: '/ws/tl-fold-mix.mov' });
+    expect(plan.output).toBe('/ws/out.mp4');
+    // The last step writes the mix the pass reads: the export's picture, and
+    // its sound still lossless, so the pass encodes it once.
+    const last = plan.steps.at(-1)?.args ?? [];
+    expect(last.at(-1)).toBe('/ws/tl-fold-mix.mov');
+    expect(last).toContain('-crf');
+    expect(last[last.indexOf('-c:a') + 1]).toBe('pcm_f32le');
+    const tagged = compileTimeline(two, ctx({ tag: 'run1' }));
+    expect(tagged.loudness?.input).toBe('/ws/tl-fold-run1-mix.mov');
   });
 
   it('never sets it on a frame plan', () => {
