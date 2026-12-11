@@ -60,7 +60,7 @@
     },
     {
       "name": "timeline_export",
-      "description": "Export the timeline as an mp4, an FCPXML project (Final Cut Pro, DaVinci Resolve) or FCP7 XML (Premiere Pro)."
+      "description": "Export the timeline as an mp4, an FCPXML project (Final Cut Pro) or FCP7 XML (Premiere Pro, DaVinci Resolve)."
     },
     {
       "name": "doctor",

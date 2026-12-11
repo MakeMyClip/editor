@@ -416,7 +416,7 @@ export function writeXmeml(layout: Layout, sequenceName: string): XmemlResult {
   if (captions.length > 0) {
     notes.add(
       'Text is written as SRT captions next to the XML (words and timing only — not color, size, position or background). ' +
-        'Import the .srt into the editor and put it on a caption or subtitle track.',
+        'Import the .srt into the editor and put it on a caption or subtitle track (in DaVinci Resolve, insert it with Timeline Using Timecode).',
     );
   }
   if (layout.transitions.some((t) => t.kind === 'dissolve')) {

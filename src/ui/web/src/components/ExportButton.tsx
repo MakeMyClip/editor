@@ -10,8 +10,8 @@ interface ProjectExport {
 }
 
 const PROJECTS: readonly { format: ProjectFormat; label: string; detail: string }[] = [
-  { format: 'fcpxml', label: 'Final Cut Pro / Resolve', detail: '.fcpxml project' },
-  { format: 'xmeml', label: 'Premiere Pro', detail: '.xml project + .srt captions' },
+  { format: 'fcpxml', label: 'Final Cut Pro', detail: '.fcpxml project' },
+  { format: 'xmeml', label: 'Premiere Pro / Resolve', detail: '.xml project + .srt captions' },
 ];
 
 /** POST the export route for an editor project; throws with the server's
