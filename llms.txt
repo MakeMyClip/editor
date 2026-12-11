@@ -33,7 +33,7 @@
 - **J- and L-cuts:** `clip timeline split-edit <clipId> J|L` (MCP: the `split_edit` verb) lets the sound run across a cut, timed from the transcript; renders in the mp4, not in the pro-editor exports
 - **Cut check:** `clip timeline check --sheet cuts.jpg` flags cuts that may clip a word and writes a contact sheet
 - **Export:** `clip timeline export out.mp4` joins the clips losslessly and encodes once (H.264, AAC at 192 kbps), so a video cut into many clips keeps the quality of one exported whole
-- **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro, DaVinci Resolve) or `--format xmeml` (Premiere Pro; captions as .srt)
+- **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro) or `--format xmeml` (Premiere Pro, DaVinci Resolve; captions as .srt)
 - Every timeline edit is one undoable step (`clip timeline undo` / `redo`), from the CLI, the MCP server or the browser UI
 
 ## How to install
