@@ -12,9 +12,10 @@ export { InterchangeError, type InterchangeMedia } from './interchange-layout.js
 
 /**
  * Export the timeline as a file an editor opens:
- *  - `fcpxml` — FCPXML 1.10, for Final Cut Pro and DaVinci Resolve.
- *  - `xmeml` — Final Cut Pro 7 XML, for Premiere Pro (and Resolve), with text as
- *    SRT captions beside it, since Premiere drops this format's text generators.
+ *  - `fcpxml` — FCPXML 1.10, for Final Cut Pro.
+ *  - `xmeml` — Final Cut Pro 7 XML, for Premiere Pro and DaVinci Resolve, with
+ *    text as SRT captions beside it, since Premiere drops this format's text
+ *    generators.
  * Media is referenced by absolute file URL, not copied. Whatever the file can't
  * hold is refused with an `InterchangeError` naming the fix; what it holds only
  * in part (text styling, say) comes back in `notes`.
@@ -22,7 +23,7 @@ export { InterchangeError, type InterchangeMedia } from './interchange-layout.js
 export const InterchangeFormatSchema = z
   .enum(['fcpxml', 'xmeml'])
   .describe(
-    'fcpxml: Final Cut Pro and DaVinci Resolve. xmeml: Final Cut Pro 7 XML for Premiere Pro (Resolve reads it too); text goes to .srt caption files beside it.',
+    'fcpxml: Final Cut Pro. xmeml: Final Cut Pro 7 XML for Premiere Pro and DaVinci Resolve; text goes to .srt caption files beside it.',
   );
 export type InterchangeFormat = z.infer<typeof InterchangeFormatSchema>;
 

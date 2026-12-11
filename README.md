@@ -23,7 +23,7 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 
 > *"Cut the repeated takes and the pauses out of talk.mp4, caption it, and give me a DaVinci Resolve project."*
 >
-> Claude transcribes the recording locally, cuts the earlier take of each repeated phrase and the silences, captions the speech, flags any cut that may clip a word, and writes `talk.fcpxml`. Each edit is one undoable step on a timeline you can open in the browser and take over.
+> Claude transcribes the recording locally, cuts the earlier take of each repeated phrase and the silences, captions the speech, flags any cut that may clip a word, and writes `talk.xml` with the captions in `talk.srt`. Each edit is one undoable step on a timeline you can open in the browser and take over.
 
 ## See it work
 
@@ -66,8 +66,8 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Starter recipes** | Zooms on the lines you pick, styled captions, and an end card in one edit. `talking-head` and `explainer` also add a name tag. | `clip timeline recipe` |
 | **J- and L-cuts** | Lets the sound run across a cut: the next clip's picture comes in before its sound (L) or its sound before its picture (J), timed to the phrases in the transcript | `clip timeline split-edit` |
 | **Cut check** | Flags cuts where a word may be clipped, with a contact sheet of the frames on each side | `clip timeline check` |
-| **Export to Final Cut Pro and DaVinci Resolve** | FCPXML 1.10 project | `clip timeline export --format fcpxml` |
-| **Export to Premiere Pro** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
+| **Export to Final Cut Pro** | FCPXML 1.10 project | `clip timeline export --format fcpxml` |
+| **Export to Premiere Pro and DaVinci Resolve** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
 | **Render** | mp4 of the finished cut | `clip timeline export` |
 
 All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles, editing presets, starter recipes and platform targets aren't in the UI yet. The [example gallery](https://github.com/MakeMyClip/editor/blob/main/docs/gallery.md) shows each caption style, editing preset, J- and L-cut and starter recipe on a sample video, and the [example scripts](https://github.com/MakeMyClip/editor/tree/main/docs/examples) run each recipe, or cut a short, on your own recording. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
@@ -176,7 +176,7 @@ clip timeline check --sheet cuts.jpg         # flag cuts that may clip a word
 clip timeline export talk-clean.mp4          # render the cut
 ```
 
-To finish in a pro editor instead, skip `reframe` and run `clip timeline export talk.fcpxml` (Final Cut Pro, DaVinci Resolve) or `clip timeline export talk.xml` (Premiere Pro); a reframed cut exports as mp4 only.
+To finish in a pro editor instead, skip `reframe` and run `clip timeline export talk.fcpxml` (Final Cut Pro) or `clip timeline export talk.xml` (Premiere Pro, DaVinci Resolve); a reframed cut exports as mp4 only.
 
 A cut splits the clip into pieces: the first keeps its id, and `clip timeline show` lists the rest, so run `silence` on each piece you want tightened (in chat, the agent does this for you). `clip timeline undo` reverses any step.
 
@@ -504,7 +504,7 @@ Use blurred fill. MakeMyClip Editor's `clip timeline reframe 16:9 --fit blur` (o
 
 ### Can I finish an AI edit in DaVinci Resolve, Premiere Pro or Final Cut Pro?
 
-Yes. MakeMyClip Editor's `clip timeline export cut.fcpxml` writes FCPXML 1.10 for Final Cut Pro and DaVinci Resolve, and `clip timeline export cut.xml` writes Final Cut Pro 7 XML for Premiere Pro. Both keep the cuts, gaps, fades, volume, and cross dissolves, and point at your original files by path. Anything the format can't hold (speed, color adjustments, chroma key, a reframe's fill, zoom or position) is refused with the fix to make. For Resolve, the [DaVinci Resolve guide](docs/integrations/davinci-resolve.md) shows which export to pick and how to import it.
+Yes. MakeMyClip Editor's `clip timeline export cut.fcpxml` writes FCPXML 1.10 for Final Cut Pro, and `clip timeline export cut.xml` writes Final Cut Pro 7 XML for Premiere Pro and DaVinci Resolve. Both keep the cuts, gaps, fades, volume, and cross dissolves, and point at your original files by path. Anything the format can't hold (speed, color adjustments, chroma key, a reframe's fill, zoom or position) is refused with the fix to make. For Resolve, the [DaVinci Resolve guide](docs/integrations/davinci-resolve.md) shows how to import it.
 
 ### Does cutting a video into many clips lower its quality?
 
