@@ -504,7 +504,7 @@ Use blurred fill. MakeMyClip Editor's `clip timeline reframe 16:9 --fit blur` (o
 
 ### Can I finish an AI edit in DaVinci Resolve, Premiere Pro or Final Cut Pro?
 
-Yes. MakeMyClip Editor's `clip timeline export cut.fcpxml` writes FCPXML 1.10 for Final Cut Pro and DaVinci Resolve, and `clip timeline export cut.xml` writes Final Cut Pro 7 XML for Premiere Pro. Both keep the cuts, gaps, fades, volume, and cross dissolves, and point at your original files by path. Anything the format can't hold (speed, color adjustments, chroma key, a reframe's fill, zoom or position) is refused with the fix to make.
+Yes. MakeMyClip Editor's `clip timeline export cut.fcpxml` writes FCPXML 1.10 for Final Cut Pro and DaVinci Resolve, and `clip timeline export cut.xml` writes Final Cut Pro 7 XML for Premiere Pro. Both keep the cuts, gaps, fades, volume, and cross dissolves, and point at your original files by path. Anything the format can't hold (speed, color adjustments, chroma key, a reframe's fill, zoom or position) is refused with the fix to make. For Resolve, the [DaVinci Resolve guide](docs/integrations/davinci-resolve.md) shows which export to pick and how to import it.
 
 ### Does cutting a video into many clips lower its quality?
 
