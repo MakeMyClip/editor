@@ -61,6 +61,7 @@
     "build:ui": "vite build --config src/ui/web/vite.config.ts",
     "build:mcpb": "tsx scripts/build-mcpb.ts",
     "gallery": "tsx scripts/gallery.ts",
+    "hero": "tsx scripts/hero.ts",
     "registry:prepare": "tsx scripts/mcp-registry.ts prepare",
     "registry:publish": "tsx scripts/mcp-registry.ts publish",
     "dev": "tsx src/cli.ts",
