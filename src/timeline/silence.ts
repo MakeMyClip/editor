@@ -102,29 +102,6 @@ function locateMediaClip(
   return { track, index, clip };
 }
 
-function keptSounds(silences: Region[], durationSec: number): Region[] {
-  // Times are window-relative; FFmpeg can report an end just past the window.
-  const clamped = silences
-    .map((s) => ({ start: Math.max(0, s.start), end: Math.min(durationSec, s.end) }))
-    .filter((s) => s.end > s.start);
-  // With no silence the whole window is sound, however short the clip.
-  const sounds =
-    clamped.length === 0
-      ? [{ start: 0, end: durationSec }]
-      : computeKeepRegions(clamped, durationSec).filter((k) => k.end - k.start >= MIN_SOUND_SEC);
-  const keeps: Region[] = [];
-  for (const sound of sounds) {
-    const start = Math.max(0, sound.start - SPEECH_PAD_SEC);
-    const end = Math.min(durationSec, sound.end + SPEECH_PAD_SEC);
-    const prev = keeps.at(-1);
-    if (prev && start - prev.end < MIN_CUT_SEC) prev.end = Math.max(prev.end, end);
-    else keeps.push({ start: start < MIN_CUT_SEC ? 0 : start, end });
-  }
-  const lastKeep = keeps.at(-1);
-  if (lastKeep && durationSec - lastKeep.end < MIN_CUT_SEC) lastKeep.end = durationSec;
-  return keeps;
-}
-
 /**
  * Turn silencedetect stderr for a media clip's source window into the
  * `silenceCut` op. Pure: `mintId` supplies the ids of the second and later
@@ -209,6 +186,29 @@ export interface SilenceAnalysisContext {
   media: Map<MediaId, MediaInfo>;
   sensitivity?: number;
   mintId?: () => string;
+}
+
+function keptSounds(silences: Region[], durationSec: number): Region[] {
+  // Times are window-relative; FFmpeg can report an end just past the window.
+  const clamped = silences
+    .map((s) => ({ start: Math.max(0, s.start), end: Math.min(durationSec, s.end) }))
+    .filter((s) => s.end > s.start);
+  // With no silence the whole window is sound, however short the clip.
+  const sounds =
+    clamped.length === 0
+      ? [{ start: 0, end: durationSec }]
+      : computeKeepRegions(clamped, durationSec).filter((k) => k.end - k.start >= MIN_SOUND_SEC);
+  const keeps: Region[] = [];
+  for (const sound of sounds) {
+    const start = Math.max(0, sound.start - SPEECH_PAD_SEC);
+    const end = Math.min(durationSec, sound.end + SPEECH_PAD_SEC);
+    const prev = keeps.at(-1);
+    if (prev && start - prev.end < MIN_CUT_SEC) prev.end = Math.max(prev.end, end);
+    else keeps.push({ start: start < MIN_CUT_SEC ? 0 : start, end });
+  }
+  const lastKeep = keeps.at(-1);
+  if (lastKeep && durationSec - lastKeep.end < MIN_CUT_SEC) lastKeep.end = durationSec;
+  return keeps;
 }
 
 /** Source gaps that the default silence cut would leave between clips. */
