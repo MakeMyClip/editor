@@ -96,7 +96,11 @@ function parseVideoStream(stderr: string): VideoStream | null {
     if (!/Stream\s+#\d+:\d+/.test(line) || !/\bVideo:/.test(line)) continue;
 
     const codec = line.match(/Video:\s+([a-z0-9_]+)/i)?.[1];
-    const dims = line.match(/(\d{2,5})x(\d{2,5})/);
+    // Whole tokens after `Video:`, without a leading zero: the stream id
+    // (`[0x1]`) and a codec tag (`0x31637661`, `0x0002`) must not read as a size.
+    const dims = line
+      .slice(line.search(/\bVideo:/))
+      .match(/(?<!\w)([1-9]\d{0,4})x([1-9]\d{0,4})(?!\w)/);
     // fps appears as "30 fps" or "29.97 fps" — take the first match since
     // ffmpeg may also print "tbr" with a similar shape but a different keyword.
     const fps = line.match(/([\d.]+)\s+fps\b/)?.[1];
