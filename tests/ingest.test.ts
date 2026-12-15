@@ -42,6 +42,21 @@ Input #0, mp3, from 'song.mp3':
     expect(probe.durationSec).toBeCloseTo(204.5, 1);
   });
 
+  it('flags a source an image demuxer read', () => {
+    const line = '  Stream #0:0: Video: png, rgb24(pc), 320x240, 25 fps, 25 tbr, 25 tbn';
+    const withLength = (sec: string) => `  Duration: 00:00:${sec}, start: 0.000000\n${line}`;
+    expect(parseProbeOutput(`Input #0, png_pipe, from 'a.png':\n${line}`).isImage).toBe(true);
+    expect(
+      parseProbeOutput(`Input #0, image2, from 'a.jpg':\n${withLength('00.04')}`).isImage,
+    ).toBe(true);
+    // A numbered sequence runs longer than the one frame a picture lasts.
+    expect(
+      parseProbeOutput(`Input #0, image2, from 'f-%03d.jpg':\n${withLength('00.68')}`).isImage,
+    ).toBe(false);
+    expect(parseProbeOutput(`Input #0, mov,mp4,m4a, from 'a.mp4':\n${line}`).isImage).toBe(false);
+    expect(parseProbeOutput(`Input #0, mjpeg, from 'a.mjpeg':\n${line}`).isImage).toBe(false);
+  });
+
   it('takes the first stream of each type when multiple exist', () => {
     const stderr = `
 Input #0:

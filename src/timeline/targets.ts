@@ -330,7 +330,8 @@ export function recordedFrameRate(
 ): number | StillImage | null | undefined {
   if (!ref) return undefined;
   const { video } = ref;
-  if (video === null) return null;
+  // A looped image is a picture of any length, with no rate to follow.
+  if (video === null || ref.isImage) return null;
   if (video.fps > 0) {
     if (ref.durationSec === 0 && STILL_CODECS.has(video.codec)) {
       return { frameSec: 1 / video.fps };

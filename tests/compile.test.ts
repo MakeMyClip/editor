@@ -70,6 +70,44 @@ describe('compileTimeline — single clip', () => {
     expect(args).toContain('libx264');
   });
 
+  it('loops a still image so it lasts the clip', () => {
+    const comp = oneTrack({
+      op: 'addClip',
+      trackId: 'v0',
+      clip: mediaClip({ id: 'c1', mediaId: M1, sourceOutSec: 2, startSec: 0 }),
+    });
+    const media = new Map([[M1, { path: '/ws/photo.png', hasAudio: false, isStill: true }]]);
+    const args = compileTimeline(comp, ctx({ media })).steps[0]?.args ?? [];
+    expect(args.slice(0, 6)).toEqual(['-y', '-loop', '1', '-ss', '0', '-i']);
+    expect(args[6]).toBe('/ws/photo.png');
+    expect(args[args.indexOf('-t') + 1]).toBe('2');
+    const frame = buildFrameAtPlan(comp, ctx({ media, output: '/ws/f.jpg' }), 1).steps[0]?.args;
+    expect(frame?.slice(0, 4)).toEqual(['-y', '-noaccurate_seek', '-loop', '1']);
+  });
+
+  it('keeps the one frame of a still clip shorter than a frame', () => {
+    // FFmpeg parses these lengths down to under half a frame at 30 fps, and a
+    // looped input would never end.
+    const media = new Map([[M1, { path: '/ws/photo.png', hasAudio: false, isStill: true }]]);
+    for (const sourceOutSec of [0.015, 1 / 60, 0.03]) {
+      const comp = oneTrack({
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'c1', mediaId: M1, sourceOutSec, startSec: 0 }),
+      });
+      expect(compileTimeline(comp, ctx({ media })).steps[0]?.args).not.toContain('-loop');
+    }
+  });
+
+  it('does not loop a video input', () => {
+    const comp = oneTrack({
+      op: 'addClip',
+      trackId: 'v0',
+      clip: mediaClip({ id: 'c1', mediaId: M1, sourceOutSec: 2, startSec: 0 }),
+    });
+    expect(compileTimeline(comp, ctx()).steps[0]?.args).not.toContain('-loop');
+  });
+
   it('generates silence for a media clip without an audio stream', () => {
     const comp = oneTrack({
       op: 'addClip',

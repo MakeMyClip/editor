@@ -15,7 +15,13 @@ export async function buildMediaMap(): Promise<Map<MediaId, MediaInfo>> {
     if (entry.tool !== 'ingest') continue;
     const result = entry.result as {
       mediaId?: unknown;
-      ref?: { path?: unknown; audio?: unknown; video?: unknown; durationSec?: unknown };
+      ref?: {
+        path?: unknown;
+        audio?: unknown;
+        video?: unknown;
+        durationSec?: unknown;
+        isImage?: unknown;
+      };
     };
     const mediaId = result.mediaId;
     const path = result.ref?.path;
@@ -24,11 +30,13 @@ export async function buildMediaMap(): Promise<Map<MediaId, MediaInfo>> {
       const hasVideo = result.ref && 'video' in result.ref ? result.ref.video != null : undefined;
       const durationSec =
         typeof result.ref?.durationSec === 'number' ? result.ref.durationSec : undefined;
+      const isStill = result.ref?.isImage === true;
       map.set(mediaId as MediaId, {
         path,
         hasAudio: result.ref?.audio != null,
         hasVideo,
         ...(durationSec !== undefined ? { durationSec } : {}),
+        ...(isStill ? { isStill } : {}),
       });
     }
   }
