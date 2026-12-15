@@ -19,6 +19,43 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'test.mp4':
     expect(probe.audio).toEqual({ codec: 'aac', sampleRate: 48000, channels: 'stereo' });
   });
 
+  it('reads a one-digit frame size', () => {
+    const stderr = `
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'tiny.mp4':
+  Duration: 00:00:01.00, start: 0.000000, bitrate: 17 kb/s
+  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 2x2 [SAR 1:1 DAR 1:1], 8 kb/s, 25 fps, 25 tbr, 12800 tbn (default)
+`;
+    expect(parseProbeOutput(stderr).video).toEqual({
+      codec: 'h264',
+      width: 2,
+      height: 2,
+      fps: 25,
+    });
+  });
+
+  it('reads the size after a short codec tag', () => {
+    const stderr = `
+Input #0, mpegts, from 'a.ts':
+  Duration: 00:00:01.00, start: 1.400000, bitrate: 1200 kb/s
+  Stream #0:0[0x100]: Video: mpeg2video (Main) ([2][0][0][0] / 0x0002), yuv420p(tv, progressive), 320x240 [SAR 1:1 DAR 4:3], 25 fps, 25 tbr, 90k tbn
+`;
+    expect(parseProbeOutput(stderr).video).toEqual({
+      codec: 'mpeg2video',
+      width: 320,
+      height: 240,
+      fps: 25,
+    });
+  });
+
+  it('does not read a codec tag as a frame size', () => {
+    const stderr = `
+Input #0:
+  Duration: 00:00:01.00, start: 0.000000, bitrate: 17 kb/s
+  Stream #0:0: Video: h264 (High) (avc1 / 0x31637661), yuv420p, 25 fps
+`;
+    expect(parseProbeOutput(stderr).video).toBeNull();
+  });
+
   it('handles video-only files', () => {
     const stderr = `
 Input #0:
