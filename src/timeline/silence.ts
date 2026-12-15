@@ -102,22 +102,7 @@ function locateMediaClip(
   return { track, index, clip };
 }
 
-/**
- * Turn silencedetect stderr for a media clip's source window into the
- * `silenceCut` op. Pure: `mintId` supplies the ids of the second and later
- * sub-clips. Throws `SilenceAnalysisError` when nothing would be kept, or when
- * the cut would stop an exportable timeline from exporting.
- */
-export function planSilenceCut(
-  comp: Composition,
-  clipId: string,
-  silencedetectStderr: string,
-  opts: { media: Map<MediaId, MediaInfo>; mintId?: () => string },
-): SilenceCut {
-  const mintId = opts.mintId ?? makeClipId;
-  const { track, index, clip } = locateMediaClip(comp, clipId);
-  const durationSec = clip.sourceOutSec - clip.sourceInSec;
-  const silences = parseSilences(silencedetectStderr);
+function keptSounds(silences: Region[], durationSec: number): Region[] {
   // Times are window-relative; FFmpeg can report an end just past the window.
   const clamped = silences
     .map((s) => ({ start: Math.max(0, s.start), end: Math.min(durationSec, s.end) }))
@@ -137,6 +122,26 @@ export function planSilenceCut(
   }
   const lastKeep = keeps.at(-1);
   if (lastKeep && durationSec - lastKeep.end < MIN_CUT_SEC) lastKeep.end = durationSec;
+  return keeps;
+}
+
+/**
+ * Turn silencedetect stderr for a media clip's source window into the
+ * `silenceCut` op. Pure: `mintId` supplies the ids of the second and later
+ * sub-clips. Throws `SilenceAnalysisError` when nothing would be kept, or when
+ * the cut would stop an exportable timeline from exporting.
+ */
+export function planSilenceCut(
+  comp: Composition,
+  clipId: string,
+  silencedetectStderr: string,
+  opts: { media: Map<MediaId, MediaInfo>; mintId?: () => string },
+): SilenceCut {
+  const mintId = opts.mintId ?? makeClipId;
+  const { track, index, clip } = locateMediaClip(comp, clipId);
+  const durationSec = clip.sourceOutSec - clip.sourceInSec;
+  const silences = parseSilences(silencedetectStderr);
+  const keeps = keptSounds(silences, durationSec);
   if (keeps.length === 0) {
     throw new SilenceAnalysisError(
       `Clip "${clip.id}" is all silence at this sensitivity, so nothing would be kept. Lower the sensitivity or remove the clip.`,
@@ -204,6 +209,28 @@ export interface SilenceAnalysisContext {
   media: Map<MediaId, MediaInfo>;
   sensitivity?: number;
   mintId?: () => string;
+}
+
+/** Source gaps that the default silence cut would leave between clips. */
+export async function detectSilenceGaps(
+  info: MediaInfo | undefined,
+  startSec: number,
+  endSec: number,
+): Promise<Region[]> {
+  if (!info?.hasAudio) return [];
+  const { stderr } = await runFfmpeg(
+    buildSilenceDetectArgs({
+      input: info.path,
+      startSec,
+      durationSec: endSec - startSec,
+      ...sensitivityToDetect(DEFAULT_SENSITIVITY),
+    }),
+  );
+  const keeps = keptSounds(parseSilences(stderr), endSec - startSec);
+  return keeps.flatMap((left, i) => {
+    const right = keeps[i + 1];
+    return right ? [{ start: startSec + left.end, end: startSec + right.start }] : [];
+  });
 }
 
 /** Run silencedetect over `clipId`'s source window and plan the cut. */

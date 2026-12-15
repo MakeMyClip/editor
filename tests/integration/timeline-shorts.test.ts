@@ -100,6 +100,34 @@ async function storeTranscript(mediaId: string, source: string): Promise<void> {
 }
 
 describe.skipIf(!IS_CI)('shorts against real FFmpeg', () => {
+  it('captions a word timed inside a pause cut from the recording', async () => {
+    const source = join(workspace, 'pause.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', 'color=size=320x180:duration=4'],
+      // A 40 ms click inside the pause is too short to keep as a clip.
+      ...[
+        '-f',
+        'lavfi',
+        '-i',
+        "aevalsrc='0.25*sin(2*PI*220*t)*(not(between(t,1,2.4))+between(t,1.7,1.74))':s=48000:d=4",
+      ],
+      ...['-c:v', 'libx264', '-c:a', 'aac', source],
+    ]);
+    await cli(['new']);
+    const { clipId, mediaId } = await cli<{ clipId: string; mediaId: string }>([
+      'add-media',
+      source,
+    ]);
+    await storeTranscript(mediaId, source);
+    await cli(['silence', clipId]);
+    await cli(['short', 'test', clipId, '0', '3']);
+    const captions = (await readComposition('test')).tracks.find((t) => t.id === 'captions');
+    expect(captions?.clips.flatMap((c) => (c.kind === 'text' ? [c.text] : [])).join(' ')).toBe(
+      'word0 word1 word2 word3',
+    );
+  }, 30_000);
+
   it('cuts a 9:16 short at -14 LUFS from a 10-minute recording, leaving main alone', async () => {
     const source = join(workspace, 'podcast.mp4');
     await tenMinuteRecording(source);
