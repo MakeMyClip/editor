@@ -15,8 +15,8 @@ made from two parts: `hero.html`, the 2:1 card layout, and a capture of the real
    clip timeline add-media "$MAKEMYCLIP_WORKSPACE/talk.mp4"
    clip timeline silence <clipId>
    clip timeline transcribe
+   clip timeline add-text "Working from home, week 3" 1.5 --start 0 --track titles --anchor top-center
    clip timeline captions
-   clip timeline add-text "Working from home, week 3" 1.5 --start 0 --track titles
    ```
 
    Use footage you may publish: the card goes in a public README.
@@ -28,7 +28,7 @@ made from two parts: `hero.html`, the 2:1 card layout, and a capture of the real
    pnpm hero
    ```
 
-   It starts the built `clip ui`, drives Chrome (`$CHROME_PATH` names a different binary),
+   It starts the built `clip ui` (which also opens a tab in your default browser: close it), drives Chrome (`$CHROME_PATH` names a different binary),
    captures the monitor and timeline, and writes `docs/hero.png` and `docs/social-preview.jpg`.
    `--out` and `--social` change where they go.
 

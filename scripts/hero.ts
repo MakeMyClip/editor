@@ -73,11 +73,17 @@ class Cdp {
   }
 
   async evaluate<T>(expression: string): Promise<T> {
-    const { result } = await this.send<{ result: { value: T } }>('Runtime.evaluate', {
+    const { result, exceptionDetails } = await this.send<{
+      result: { value: T };
+      exceptionDetails?: { text: string; exception?: { description?: string } };
+    }>('Runtime.evaluate', {
       expression,
       returnByValue: true,
       awaitPromise: true,
     });
+    if (exceptionDetails) {
+      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    }
     return result.value;
   }
 
@@ -149,10 +155,12 @@ async function load(page: Cdp, url: string): Promise<void> {
   await page.send('Page.enable');
   await page.send('Page.navigate', { url });
   await sleep(500);
-  await page.evaluate<boolean>(
-    `new Promise((ok) => { const t = () => document.readyState === 'complete' ? ok(true) : setTimeout(t, 50); t(); })`,
-  );
+  await page.evaluate(waitFor(`() => document.readyState === 'complete'`, 'the page to load'));
 }
+
+/** Resolves once `check` returns a truthy value in the page; fails with `what` after 30 s. */
+const waitFor = (check: string, what: string): string =>
+  `new Promise((ok, fail) => { const end = Date.now() + 30000; const t = () => { const v = (${check})(); if (v) ok(true); else if (Date.now() > end) fail(new Error(${JSON.stringify(`Timed out waiting for ${what}.`)})); else setTimeout(t, 100); }; t(); })`;
 
 const rectOf = (selector: string): string =>
   `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, width: r.width, height: r.height }; })()`;
@@ -161,7 +169,10 @@ async function captureEditor(page: Cdp, url: string, dir: string): Promise<void>
   await viewport(page, CAPTURE_WIDTH, 1200, 2);
   await load(page, url);
   await page.evaluate(
-    `new Promise((ok) => { const t = () => document.querySelector('.doc-tl-clip') ? ok(true) : setTimeout(t, 100); t(); })`,
+    waitFor(
+      `() => document.querySelector('.doc-tl-clip')`,
+      'a clip on the timeline (is the demo workspace empty?)',
+    ),
   );
 
   // Click the scrub rail at the playhead time; a range input maps x to its value.
@@ -173,9 +184,18 @@ async function captureEditor(page: Cdp, url: string, dir: string): Promise<void>
   for (const type of ['mousePressed', 'mouseReleased']) {
     await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
   }
-  await page.evaluate(`new Promise((ok) => setTimeout(ok, 1500))`);
+  // The monitor keeps the previous frame until the next decodes, so wait for the playhead's own.
   await page.evaluate(
-    `new Promise((ok) => { const t = () => document.querySelector('.viewer-frame') ? ok(true) : setTimeout(t, 100); t(); })`,
+    waitFor(
+      `() => { const msg = document.querySelector('.viewer-msg'); if (msg && !/Rendering/.test(msg.textContent)) throw new Error(msg.textContent); const img = document.querySelector('.viewer-frame'); return img && img.complete && img.alt.includes('at ${PLAYHEAD_SEC.toFixed(2)} seconds'); }`,
+      `the frame at ${PLAYHEAD_SEC} s`,
+    ),
+  );
+  await page.evaluate(
+    waitFor(
+      `() => [...document.querySelectorAll('.doc-tl-clip img')].every((img) => img.complete)`,
+      'the filmstrip thumbnails',
+    ),
   );
 
   await shot(page, join(dir, 'monitor.png'), 'png', await page.evaluate<Rect>(rectOf('.viewer')));
@@ -213,10 +233,15 @@ async function main(): Promise<void> {
   const out = flag('--out', 'docs/hero.png');
   const social = flag('--social', 'docs/social-preview.jpg');
 
+  if (!process.env.MAKEMYCLIP_WORKSPACE) {
+    throw new Error('Set MAKEMYCLIP_WORKSPACE to the demo workspace; see docs/hero/README.md.');
+  }
   const work = await mkdtemp(join(tmpdir(), 'makemyclip-hero-'));
-  const server = await startUi();
-  const chrome = await launchChrome(join(work, 'profile'));
+  let server: Awaited<ReturnType<typeof startUi>> | undefined;
+  let chrome: Awaited<ReturnType<typeof launchChrome>> | undefined;
   try {
+    server = await startUi();
+    chrome = await launchChrome(join(work, 'profile'));
     const page = await openPage(chrome.port);
     await captureEditor(page, server.url, work);
 
@@ -230,8 +255,8 @@ async function main(): Promise<void> {
     page.close();
     process.stdout.write(`Wrote ${out} and ${social}\n`);
   } finally {
-    chrome.stop();
-    await server.stop();
+    chrome?.stop();
+    await server?.stop();
     await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
