@@ -644,6 +644,19 @@ describe('recordedFrameRate', () => {
     expect(plan.warnings).toEqual([]);
   });
 
+  it('leaves a looped image out of the frame-rate rule', () => {
+    const refs = new Map<MediaId, MediaRef>([
+      [A, { ...media('png', 0, 25), isImage: true }],
+      [B, media('h264', 10, 10)],
+    ]);
+    expect(recordedFrameRate(refs.get(A))).toBeNull();
+    const plan = planTarget(doc({ fps: 30 }, [A, B]), { target: 'shorts' }, (id) =>
+      recordedFrameRate(refs.get(id)),
+    );
+    expect(plan.canvas.fps).toBe(10);
+    expect(plan.warnings).toEqual([]);
+  });
+
   it('keeps the canvas rate when export would drop a still image at the recorded rate', () => {
     const plan = (footageFps: number) => {
       const refs = new Map([

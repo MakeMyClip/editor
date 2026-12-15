@@ -80,6 +80,21 @@ export interface MediaInfo {
   hasVideo?: boolean;
   /** Source length in seconds; unknown (undefined) skips the checks that need it. */
   durationSec?: number;
+  /** A single picture (PNG, JPEG…): FFmpeg reads one frame unless the input loops. */
+  isStill?: boolean;
+}
+
+/** Input options for a source seek. A still image loops so it lasts the clip,
+ *  and the output's `-t` ends it. A clip under one frame at the canvas rate
+ *  keeps the one frame the picture has: FFmpeg parses its length down, so a
+ *  loop could render no frame and never stop. */
+function seekInputArgs(
+  info: MediaInfo,
+  seekSec: number,
+  bound?: { outputSec: number; fps: number },
+): string[] {
+  const loops = info.isStill && (!bound || bound.outputSec * bound.fps >= 1 - 1e-9);
+  return [...(loops ? ['-loop', '1'] : []), '-ss', String(seekSec), '-i', info.path];
 }
 
 export interface CompileContext {
@@ -723,7 +738,7 @@ function buildSegmentStep(
     if (!info)
       throw new CompileError(`No media registered for "${clip.mediaId}" (clip "${clip.id}").`);
     // Input-seek to the trim in-point; the chain + final -t bound the window.
-    inputArgs.push('-ss', String(clip.sourceInSec), '-i', info.path);
+    inputArgs.push(...seekInputArgs(info, clip.sourceInSec, { outputSec: outDur, fps }));
     videoSource = '[0:v]';
     if (info.hasAudio) {
       audioSource = '0:a';
@@ -916,7 +931,10 @@ function buildSplitSegmentStep(
   const { chain, textFiles } = clipChains(comp, picture, index, ctx, overlays, fadeSuppress);
   const { audio: afx } = effectFilters(clip, soundSec, comp.fps, fadeSuppress);
 
-  const inputArgs = ['-ss', String(picture.sourceInSec), '-i', info.path];
+  const inputArgs = seekInputArgs(info, picture.sourceInSec, {
+    outputSec: pictureSec,
+    fps: comp.fps,
+  });
   let audioSource = '0:a';
   if (!info.hasAudio) {
     inputArgs.push(
@@ -1717,10 +1735,7 @@ export function buildFrameAtPlan(
       args: [
         '-y',
         '-noaccurate_seek',
-        '-ss',
-        String(seek),
-        '-i',
-        info.path,
+        ...seekInputArgs(info, seek),
         '-filter_complex',
         // The seek shifted timestamps by (in-point + local) in whole stream
         // ticks; shifting back by the same rounding leaves them as export's

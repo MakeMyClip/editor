@@ -18,6 +18,9 @@ export interface MediaProbe {
   durationSec: number;
   video: VideoStream | null;
   audio: AudioStream | null;
+  /** Read by an image demuxer (a PNG, a JPEG), which `-loop` repeats; any other
+   *  demuxer rejects that option. */
+  isImage: boolean;
 }
 
 /**
@@ -78,11 +81,21 @@ function hasFailed(exitCode: number | null | undefined): boolean {
 }
 
 export function parseProbeOutput(stderr: string): MediaProbe {
+  const durationSec = parseDuration(stderr);
+  const video = parseVideoStream(stderr);
   return {
-    durationSec: parseDuration(stderr),
-    video: parseVideoStream(stderr),
+    durationSec,
+    video,
     audio: parseAudioStream(stderr),
+    isImage: isSingleImage(stderr, durationSec, video),
   };
+}
+
+/** An image demuxer also reads a numbered sequence, which runs longer than the
+ *  one frame (FFmpeg prints hundredths of a second) a single picture lasts. */
+function isSingleImage(stderr: string, durationSec: number, video: VideoStream | null): boolean {
+  if (!video || !/^Input #0, (?:image2|\w+_pipe),/m.test(stderr)) return false;
+  return durationSec === 0 || (video.fps > 0 && durationSec <= 1 / video.fps + 0.005 + 1e-6);
 }
 
 function parseDuration(stderr: string): number {
