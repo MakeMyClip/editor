@@ -160,7 +160,7 @@ async function load(page: Cdp, url: string): Promise<void> {
 
 /** Resolves once `check` returns a truthy value in the page; fails with `what` after 30 s. */
 const waitFor = (check: string, what: string): string =>
-  `new Promise((ok, fail) => { const end = Date.now() + 30000; const t = () => { const v = (${check})(); if (v) ok(true); else if (Date.now() > end) fail(new Error(${JSON.stringify(`Timed out waiting for ${what}.`)})); else setTimeout(t, 100); }; t(); })`;
+  `new Promise((ok, fail) => { const end = Date.now() + 30000; const t = () => { let v; try { v = (${check})(); } catch (e) { fail(e); return; } if (v) ok(true); else if (Date.now() > end) fail(new Error(${JSON.stringify(`Timed out waiting for ${what}.`)})); else setTimeout(t, 100); }; t(); })`;
 
 const rectOf = (selector: string): string =>
   `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, width: r.width, height: r.height }; })()`;
@@ -181,13 +181,19 @@ async function captureEditor(page: Cdp, url: string, dir: string): Promise<void>
   );
   const x = rail.x + (rail.width * PLAYHEAD_SEC) / rail.max;
   const y = rail.y + rail.height / 2;
+  await page.evaluate(
+    waitFor(
+      `() => { window.heroFirstFrame = document.querySelector('.viewer-frame')?.src; return window.heroFirstFrame; }`,
+      'the first frame',
+    ),
+  );
   for (const type of ['mousePressed', 'mouseReleased']) {
     await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
   }
   // The monitor keeps the previous frame until the next decodes, so wait for the playhead's own.
   await page.evaluate(
     waitFor(
-      `() => { const msg = document.querySelector('.viewer-msg'); if (msg && !/Rendering/.test(msg.textContent)) throw new Error(msg.textContent); const img = document.querySelector('.viewer-frame'); return img && img.complete && img.alt.includes('at ${PLAYHEAD_SEC.toFixed(2)} seconds'); }`,
+      `() => { const msg = document.querySelector('.viewer-msg'); if (msg && !/Rendering/.test(msg.textContent)) throw new Error(msg.textContent); const img = document.querySelector('.viewer-frame'); return img && img.complete && img.src !== window.heroFirstFrame && img.alt.includes('at ${PLAYHEAD_SEC.toFixed(2)} seconds'); }`,
       `the frame at ${PLAYHEAD_SEC} s`,
     ),
   );
