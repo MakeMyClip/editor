@@ -6,6 +6,12 @@
       {
         "preset": "angular",
         "releaseRules": [
+          {
+            "type": "feat",
+            "scope": "skill",
+            "hash": "60577561658b7a37109c8c18fee418be314bc528",
+            "release": "patch"
+          },
           { "type": "chore", "scope": "deps", "release": "patch" },
           { "type": "chore", "scope": "security", "release": "patch" }
         ]
