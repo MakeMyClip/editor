@@ -46,6 +46,7 @@ import { MAIN_TIMELINE, type MediaId, type MediaRef, TimelineIdSchema } from './
 import {
   checkShortTimelines,
   planShort,
+  ShortLayoutSchema,
   type ShortSources,
   type SpeechLevelsLookup,
 } from './shorts.js';
@@ -559,6 +560,22 @@ const EDITABLE_VERB_SCHEMAS = [
       'Timeline to cut from (default "main"). Its silence and retake cuts carry into the short.',
     ),
     aspect: AspectSchema.optional().describe('Output shape (default 9:16).'),
+    layout: ShortLayoutSchema.optional().describe(
+      'Crop to fill (default), blur behind the full picture, or split into equal top and bottom panels.',
+    ),
+    bottomPath: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'For split only. Muted second video in the workspace. It follows the primary recording’s cuts.',
+      ),
+    offsetSec: z
+      .number()
+      .optional()
+      .describe(
+        'For split only. Bottom source time equals primary source time plus these seconds (default 0).',
+      ),
     x: z
       .number()
       .min(0)
@@ -660,8 +677,13 @@ export type CompositionVerbKind = CompositionVerb['verb'];
 /** The impure capabilities `lowerVerb` needs — supplied by the I/O layer so the
  *  lowering stays unit-testable with stubs. */
 export interface VerbContext {
-  /** Register a media file and report its id + duration (wraps the ingest tool). */
-  ingest: (path: string) => Promise<{ mediaId: MediaId; durationSec: number }>;
+  /** Probe media, deferring registration until the edit can use the file. */
+  ingest: (
+    path: string,
+  ) => Promise<
+    { mediaId: MediaId; durationSec: number; register?: () => Promise<void> } & Partial<MediaInfo>
+  >;
+  hasSplitPicture?: ShortSources['hasSplitPicture'];
   /** Plan a silence cut for a media clip (runs FFmpeg's silencedetect). */
   analyzeSilence: (comp: Composition, clipId: string, sensitivity?: number) => Promise<SilenceCut>;
   /** A media clip, its source's STORED transcript (the one whose word indices
@@ -726,7 +748,8 @@ export async function lowerVerb(
 ): Promise<CompositionOp[]> {
   switch (verb.verb) {
     case 'add_media': {
-      const { mediaId, durationSec } = await ctx.ingest(verb.path);
+      const { mediaId, durationSec, register } = await ctx.ingest(verb.path);
+      await register?.();
       const trackId = verb.track ?? ctx.defaultTrack;
       const clip = mediaClip({
         id: verb.id ?? makeClipId(),
@@ -959,12 +982,16 @@ export async function lowerVerb(
     case 'make_short': {
       const sourceId = verb.source ?? MAIN_TIMELINE;
       checkShortTimelines(ctx.timeline ?? MAIN_TIMELINE, sourceId);
+      let registerBottom: (() => Promise<void>) | undefined;
       const plan = await planShort(
         comp,
         await ctx.readTimeline(sourceId),
         {
           ranges: verb.ranges,
           aspect: verb.aspect,
+          layout: verb.layout,
+          bottomPath: verb.bottomPath,
+          offsetSec: verb.offsetSec,
           x: verb.x,
           y: verb.y,
           captions: verb.captions,
@@ -972,8 +999,19 @@ export async function lowerVerb(
           targetLufs: verb.targetLufs,
           replace: verb.replace,
         },
-        { transcript: ctx.transcript, levels: ctx.speechLevels, silenceGaps: ctx.silenceGaps },
+        {
+          transcript: ctx.transcript,
+          levels: ctx.speechLevels,
+          silenceGaps: ctx.silenceGaps,
+          hasSplitPicture: ctx.hasSplitPicture,
+          ingest: async (path) => {
+            const media = await ctx.ingest(path);
+            registerBottom = media.register;
+            return media;
+          },
+        },
       );
+      await registerBottom?.();
       for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;
     }

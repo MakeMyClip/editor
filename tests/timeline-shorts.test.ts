@@ -859,6 +859,87 @@ describe('make_short verb', () => {
     ranges: [{ clipId: 'c1', fromIndex: 2, toIndex: 4 }],
   };
 
+  const split = { ...verb, layout: 'split' as const, bottomPath: 'camera-b.mp4', offsetSec: 0.5 };
+  const withCamera = (source = whole, durationSec = 6): VerbContext => ({
+    ...ctxFor('best-1', { main: source }),
+    ingest: async (path) => {
+      expect(path).toBe(split.bottomPath);
+      return { mediaId: N, durationSec, hasVideo: true };
+    },
+  });
+
+  it('offers blurred fill directly and keeps it when positioning the picture', async () => {
+    const request = EditableVerbSchema.parse({ ...verb, layout: 'blur', x: 0.5 });
+    const ops = await lowerVerb(emptyComposition(), request, ctxFor('best-1', { main: whole }));
+    expect(applyOps(emptyComposition(), ops).fit).toBe('blur');
+  });
+
+  it('links the muted bottom video to every retained source window, including after a cut', async () => {
+    const source = sourceOf([clipOf('c1', 0, 3.6, 0), clipOf('c2', 4, 30, 3.6)]);
+    const request = EditableVerbSchema.parse(split);
+    const ops = await lowerVerb(emptyComposition(), request, withCamera(source));
+    const doc = applyOps(emptyComposition(), ops);
+    const bottom = { mediaId: N, offsetSec: 0.5 };
+    expect(doc.tracks[0]?.clips).toMatchObject([
+      { mediaId: M, sourceInSec: 2.75, sourceOutSec: 3.6, bottom },
+      { mediaId: M, sourceInSec: 4, sourceOutSec: 5.5, bottom },
+    ]);
+    expect(doc.tracks[1]?.clips.length).toBeGreaterThan(0);
+    expect(source.tracks[0]?.clips[0]).not.toHaveProperty('bottom');
+  });
+
+  it('checks the padded start and the end of the requested bottom recording', async () => {
+    await expect(lowerVerb(emptyComposition(), split, withCamera(whole, 5.99))).rejects.toThrow(
+      /bottom/i,
+    );
+    await expect(
+      lowerVerb(emptyComposition(), { ...split, offsetSec: -2.8 }, withCamera()),
+    ).rejects.toThrow(/bottom/i);
+    const ops = await lowerVerb(emptyComposition(), { ...split, offsetSec: -2.75 }, withCamera());
+    expect(addedClips(ops)[0]).toMatchObject({ bottom: { mediaId: N, offsetSec: -2.75 } });
+  });
+
+  it.each([{ hasVideo: false }, { isStill: true }, { durationSec: 5.49 }])(
+    'refuses to replace a short when the top recording cannot supply the picture (%o)',
+    async (info) => {
+      const ctx = withCamera();
+      await expect(
+        lowerVerb(
+          whole,
+          { ...split, replace: true },
+          {
+            ...ctx,
+            transcript: async (...args) => ({
+              ...(await ctx.transcript(...args)),
+              media: new Map([[M, { path: 'a.mp4', hasAudio: true, durationSec: 6, ...info }]]),
+            }),
+          },
+        ),
+      ).rejects.toThrow(/top video/);
+    },
+  );
+
+  it('refuses missing or irrelevant layout settings and non-video sources', async () => {
+    expect(EditableVerbSchema.safeParse({ ...verb, layout: 'unknown' }).success).toBe(false);
+    for (const request of [
+      { ...verb, layout: 'split' as const },
+      { ...verb, offsetSec: 1 },
+      { ...split, layout: 'blur' as const },
+    ]) {
+      await expect(lowerVerb(emptyComposition(), request, withCamera())).rejects.toThrow(
+        ShortError,
+      );
+    }
+    for (const info of [{ hasVideo: false }, { hasVideo: true, isStill: true }]) {
+      await expect(
+        lowerVerb(emptyComposition(), split, {
+          ...withCamera(),
+          ingest: async () => ({ mediaId: N, durationSec: 8, ...info }),
+        }),
+      ).rejects.toThrow(/video/i);
+    }
+  });
+
   it('lowers to the planned short, cut from main by default', async () => {
     const ops = await lowerVerb(emptyComposition(), verb, ctxFor('best-1', { main: whole }));
     const doc = applyOps(emptyComposition(), ops);

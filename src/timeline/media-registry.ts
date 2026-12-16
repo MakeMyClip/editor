@@ -1,6 +1,29 @@
-import { readSession } from '../session/store.js';
+import { appendOp, readSession } from '../session/store.js';
+import { ingest } from '../tools/ingest.js';
 import type { MediaInfo } from './compile.js';
 import { type MediaId, type MediaRef, MediaRefSchema } from './schema.js';
+
+export interface PreparedMedia extends MediaInfo {
+  mediaId: MediaId;
+  durationSec: number;
+  register: () => Promise<void>;
+}
+
+/** Probe first so a refused short or dry run leaves the session untouched. */
+export async function prepareMedia(path: string): Promise<PreparedMedia> {
+  const { mediaId, ref } = await ingest({ path });
+  return {
+    mediaId,
+    path: ref.path,
+    durationSec: ref.durationSec,
+    hasVideo: ref.video != null,
+    hasAudio: ref.audio != null,
+    isStill: ref.isImage,
+    register: async () => {
+      await appendOp({ tool: 'ingest', args: { path: ref.path }, result: { mediaId, ref } });
+    },
+  };
+}
 
 /**
  * Resolve every ingested media id to its file path, streams and length by scanning

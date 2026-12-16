@@ -10,6 +10,7 @@ import { appendOp } from '../src/session/store.js';
 import { historyBlockedMessage } from '../src/timeline/doc-op-log.js';
 import {
   compositionOpsPath,
+  listTimelines,
   mutateComposition,
   readComposition,
 } from '../src/timeline/document-store.js';
@@ -361,6 +362,30 @@ describe('MCP shorts (named timelines)', () => {
     ]);
     return { mediaId };
   }
+
+  it('keeps the bottom recording inside the workspace and leaves a refused short uncreated', async () => {
+    await recordingOnMain();
+    const { client, close } = await connect();
+    try {
+      const request = { verb: 'make_short', ranges: [{ clipId: 'c1', fromIndex: 2, toIndex: 6 }] };
+      const edit = (options: Record<string, unknown>) =>
+        client.callTool({
+          name: 'timeline_edit',
+          arguments: {
+            timeline: 'pair',
+            verbs: [{ ...request, ...options }],
+          },
+        });
+      const rejected = await edit({ layout: 'split', bottomPath: '../camera-b.mp4' });
+      expect(rejected.isError).toBe(true);
+      expect(JSON.stringify(rejected.content)).toMatch(/workspace/i);
+      expect((await listTimelines()).map(({ id }) => id)).toEqual(['main']);
+      const made = payload(await edit({ layout: 'blur' }));
+      expect(made.document).toMatchObject({ canvas: { fit: 'blur' }, exportable: true });
+    } finally {
+      await close();
+    }
+  });
 
   it('makes a short on its own timeline with timeline_edit, leaving main alone', async () => {
     await recordingOnMain();

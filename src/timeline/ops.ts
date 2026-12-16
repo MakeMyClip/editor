@@ -899,6 +899,7 @@ export function audioTrack(opts: { id?: string; muted?: boolean } = {}): Track {
 
 export function mediaClip(params: {
   mediaId: MediaId;
+  bottom?: MediaClip['bottom'];
   sourceOutSec: number;
   startSec: number;
   sourceInSec?: number;
@@ -910,6 +911,7 @@ export function mediaClip(params: {
     kind: 'media',
     id: params.id ?? makeClipId(),
     mediaId: params.mediaId,
+    ...(params.bottom && { bottom: params.bottom }),
     sourceInSec: params.sourceInSec ?? 0,
     sourceOutSec: params.sourceOutSec,
     startSec: params.startSec,

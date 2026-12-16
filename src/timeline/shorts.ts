@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { runFfmpeg } from '../ffmpeg/run.js';
 import {
   captionFonts,
   captionFrameMs,
@@ -9,7 +11,7 @@ import {
   groupCaptions,
   midSentence,
 } from './captions.js';
-import { speedFactor, videoLayers } from './compile.js';
+import { type MediaInfo, speedFactor, splitScreenIssue, videoLayers } from './compile.js';
 import {
   type Clip,
   type Composition,
@@ -64,10 +66,15 @@ export interface ShortRange {
   transcriptId?: string;
 }
 
+export const ShortLayoutSchema = z.enum(['crop', 'blur', 'split']);
+
 export interface ShortRequest {
   /** Played in this order, so a later moment can open the short as its hook. */
   ranges: ShortRange[];
   aspect?: Aspect;
+  layout?: z.infer<typeof ShortLayoutSchema>;
+  bottomPath?: string;
+  offsetSec?: number;
   /** Horizontal position of the picture in the frame: 0 left, 0.5 center, 1 right. */
   x?: number;
   y?: number;
@@ -109,7 +116,7 @@ export type ShortTranscriptLookup = (
   comp: Composition,
   clipId: string,
   transcriptId?: string,
-) => Promise<{ clip: MediaClip; transcript: Transcript }>;
+) => Promise<{ clip: MediaClip; transcript: Transcript; media?: ReadonlyMap<MediaId, MediaInfo> }>;
 
 /** The audio levels of a media clip's source around a time, in source seconds
  *  (runs FFmpeg); null when the source has no sound. */
@@ -122,6 +129,10 @@ export type SpeechLevelsLookup = (
 /** What `planShort` reads beyond the documents. */
 export interface ShortSources {
   transcript: ShortTranscriptLookup;
+  ingest?: (
+    path: string,
+  ) => Promise<{ mediaId: MediaId; durationSec: number } & Partial<MediaInfo>>;
+  hasSplitPicture?: typeof hasSplitPicture;
   /** Moves each edge into the pause the audio shows there. Without it, edges
    *  follow the transcript. */
   levels?: SpeechLevelsLookup;
@@ -174,6 +185,72 @@ interface Piece extends ShortPiece {
   asked: WordWindow[];
 }
 
+/** An audio track can outlast the video. Check the last required canvas
+ * frame without decoding the whole recording. Keep the preceding keyframe
+ * so fps can repeat a slower source's final frame up to its actual end. */
+export async function hasSplitPicture(path: string, endSec: number, fps: number): Promise<boolean> {
+  const seek = Math.max(0, endSec - 1 / fps).toFixed(6);
+  const { stdout } = await runFfmpeg([
+    ...['-noaccurate_seek', '-ss', seek, '-i', path, '-map', '0:v:0'],
+    ...[
+      '-vf',
+      `fps=${fps},trim=start=0`,
+      '-frames:v',
+      '1',
+      '-progress',
+      'pipe:1',
+      '-f',
+      'null',
+      '-',
+    ],
+  ]);
+  return /^frame=1$/m.test(stdout);
+}
+
+async function bottomForShort(
+  request: ShortRequest,
+  sources: ShortSources,
+  pieces: ShortPiece[],
+  primary: ReadonlyMap<MediaId, MediaInfo>,
+  fps: number,
+): Promise<MediaClip['bottom']> {
+  if (request.layout !== 'split') {
+    if (request.bottomPath !== undefined || request.offsetSec !== undefined) {
+      throw new ShortError('A bottom video and sync offset require the split layout.');
+    }
+    return undefined;
+  }
+  if (!request.bottomPath?.trim() || !sources.ingest) {
+    throw new ShortError(
+      'Split screen needs a bottom video. Supply bottomPath or --bottom <file>.',
+    );
+  }
+  const ends = new Map<MediaId, number>();
+  for (const piece of pieces) {
+    const top = primary.get(piece.mediaId);
+    const issue = top && splitScreenIssue(piece, top);
+    if (issue) throw new ShortError(issue);
+    ends.set(piece.mediaId, Math.max(ends.get(piece.mediaId) ?? 0, piece.sourceOutSec));
+  }
+  const info = await sources.ingest(request.bottomPath);
+  const bottom = { mediaId: info.mediaId, offsetSec: request.offsetSec ?? 0 };
+  for (const piece of pieces) {
+    const issue = splitScreenIssue(piece, info, bottom);
+    if (issue) throw new ShortError(issue);
+  }
+  const checkEnd = async (panel: string, file: Partial<MediaInfo> | undefined, end: number) => {
+    if (!file?.hasAudio || !file.path || !sources.hasSplitPicture) return;
+    if (!(await sources.hasSplitPicture(file.path, end, fps))) {
+      throw new ShortError(
+        `The ${panel} video ends before ${end.toFixed(3)}s. Choose a longer recording or trim the range.`,
+      );
+    }
+  };
+  for (const [id, end] of ends) await checkEnd('top', primary.get(id), end);
+  await checkEnd('bottom', info, Math.max(...ends.values()) + bottom.offsetSec);
+  return bottom;
+}
+
 /**
  * Plan the edit that builds a short on `target` from `source`: for each range,
  * the source timeline's clips under its words (padded), laid end to end on a
@@ -201,9 +278,16 @@ export async function planShort(
   }
 
   const windows: WordWindow[] = [];
+  const primary = new Map<MediaId, MediaInfo>();
   const warnings: string[] = [];
   for (const [i, range] of request.ranges.entries()) {
-    const { clip, transcript } = await sources.transcript(source, range.clipId, range.transcriptId);
+    const { clip, transcript, media } = await sources.transcript(
+      source,
+      range.clipId,
+      range.transcriptId,
+    );
+    const info = media?.get(clip.mediaId);
+    if (info) primary.set(clip.mediaId, info);
     const window = wordWindow(transcript, range, clip);
     warnings.push(...sentenceEdgeWarnings(window, i + 1));
     windows.push(
@@ -253,6 +337,8 @@ export async function planShort(
     );
   }
   const joined = joinContinuous(pieces);
+  const bottom = await bottomForShort(request, sources, joined, primary, source.fps);
+  const fit = request.layout === 'blur' ? 'blur' : 'cover';
   warnings.push(...splitEditWarnings(picture.clips, pieces));
 
   const ops: CompositionOp[] = target.tracks.map(
@@ -266,7 +352,7 @@ export async function planShort(
       height: canvas.height,
       fps: source.fps,
       background: source.background,
-      fit: 'cover',
+      fit,
     },
     { op: 'addTrack', track: videoTrack({ id: SHORT_TRACK }) },
   );
@@ -275,6 +361,7 @@ export async function planShort(
     const clip = mediaClip({
       id: mintId(),
       mediaId: piece.mediaId,
+      bottom,
       sourceInSec: piece.sourceInSec,
       sourceOutSec: piece.sourceOutSec,
       // Rounded to the microsecond: clean numbers, far inside the export's
@@ -291,7 +378,7 @@ export async function planShort(
     const framed = planReframe(applyOps(target, ops), {
       width: canvas.width,
       height: canvas.height,
-      fit: 'cover',
+      fit,
       x: request.x,
       y: request.y,
     });

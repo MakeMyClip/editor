@@ -225,7 +225,16 @@ clip timeline export --all ./shorts                  # every short, as ./shorts/
 
 `short` cuts each edge inside the pause the audio shows there, keeping 0.1 s of room tone (where there's no clear pause it follows the transcript and warns), fills the 9:16 frame (`--x` picks the part that shows), sets -14 LUFS and burns in captions. Give several `<clipId> <from> <to>` ranges to join moments, in the order you give them. Any command takes `--timeline <id>` to work on a short, `clip timeline --timeline best-1 undo` takes the short apart again, and `short best-1 … --replace` rebuilds it.
 
-In `clip ui`, select words in a clip's transcript and press **Make short**: the short opens in a tab of its own above the timeline, next to main. **Export all shorts** renders every one.
+Choose a layout when you make the short. The default is **Crop**.
+
+```bash
+clip timeline short full-view clip_ec2f047d 1400 1478 --layout blur
+clip timeline short interview clip_ec2f047d 1400 1478 --layout split --bottom camera-b.mp4 --offset 0.5
+```
+
+**Blurred fill** keeps the whole picture visible over a blurred copy. **Split screen** puts the speaker on top and a second recording below, each filling half the frame. The top video supplies audio and captions. Both follow the same cuts. If the top video is at 12 seconds, an offset of `0.5` shows 12.5 seconds of the bottom video. The default offset is zero. The second video must cover every selected moment, including the padding around words. Use MP4 to keep both pictures.
+
+In `clip ui`, select words in a clip's transcript and choose a layout. For **Split screen**, import a second recording and select it under **Bottom video**. Adjust **Offset (s)** if the cameras started at different times. Press **Make short** to open the short in a tab next to main. **Export all shorts** renders every one.
 
 ---
 
@@ -549,7 +558,7 @@ auto-editor is a mature open-source command-line tool that cuts silence or motio
 ## Roadmap
 
 - **Now (v0.7.0)** — caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), name tags, hook titles and end cards, J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, blurred fill instead of bars, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
-- **Next** — keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98)) and split-screen layouts ([#99](https://github.com/MakeMyClip/editor/issues/99))
+- **Next** — keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98))
 - **1.0** — frozen tool schemas, published Anthropic skill, docs site
 
 The full milestone log lives in PR descriptions on [GitHub](https://github.com/MakeMyClip/editor/pulls?q=is%3Apr+label%3Aui).
