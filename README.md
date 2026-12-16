@@ -89,6 +89,13 @@ Or install it as a **Claude Code plugin** from this repo's marketplace, inside C
 /plugin install makemyclip-editor@makemyclip
 ```
 
+Or as a **Codex plugin**, from your terminal:
+
+```bash
+codex plugin marketplace add MakeMyClip/editor
+codex plugin add makemyclip-editor@makemyclip
+```
+
 **As a CLI** (for scripts and CI):
 
 ```bash
