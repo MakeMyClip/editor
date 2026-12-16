@@ -70,7 +70,7 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Export to Premiere Pro and DaVinci Resolve** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
 | **Render** | mp4 of the finished cut | `clip timeline export` |
 
-All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles, editing presets, starter recipes and platform targets aren't in the UI yet. The [example gallery](https://github.com/MakeMyClip/editor/blob/main/docs/gallery.md) shows each caption style, editing preset, J- and L-cut and starter recipe on a sample video, and the [example scripts](https://github.com/MakeMyClip/editor/tree/main/docs/examples) run each recipe, or cut a short, on your own recording. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
+All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, J- and L-cuts, caption styles, editing presets, starter recipes and platform targets aren't in the UI yet. The [example gallery](https://github.com/MakeMyClip/editor/blob/main/docs/gallery.md) shows each caption style, editing preset, J- and L-cut and starter recipe on a sample video, and the [example scripts](https://github.com/MakeMyClip/editor/tree/main/docs/examples) run each recipe, or cut a short, on your own recording. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
 
 ---
 
@@ -529,7 +529,7 @@ auto-editor is a mature open-source command-line tool that cuts silence or motio
 ## Roadmap
 
 - **Now (v0.7.0)** — caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), name tags, hook titles and end cards, J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, blurred fill instead of bars, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
-- **Next** — the shorts workflow run end to end on a real 30–60 min recording ([#95](https://github.com/MakeMyClip/editor/issues/95)), keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98)), and split-screen layouts ([#99](https://github.com/MakeMyClip/editor/issues/99))
+- **Next** — keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98)) and split-screen layouts ([#99](https://github.com/MakeMyClip/editor/issues/99))
 - **1.0** — frozen tool schemas, published Anthropic skill, docs site
 
 The full milestone log lives in PR descriptions on [GitHub](https://github.com/MakeMyClip/editor/pulls?q=is%3Apr+label%3Aui).

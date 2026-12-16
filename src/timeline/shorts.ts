@@ -22,7 +22,7 @@ import { applyOps, type CompositionOp, mediaClip, textClip, videoTrack } from '.
 import { endInPause, pauseAt, type SpeechLevels, startInPause } from './pauses.js';
 import { type Aspect, canvasFor, planReframe } from './reframe.js';
 import { MAIN_TIMELINE, type MediaId } from './schema.js';
-import { clipWords, type Transcript } from './transcript.js';
+import { clipWords, recoverPauseWords, type Transcript } from './transcript.js';
 
 /**
  * Shorts: a vertical clip cut out of a longer timeline by transcript word ranges,
@@ -125,6 +125,13 @@ export interface ShortSources {
   /** Moves each edge into the pause the audio shows there. Without it, edges
    *  follow the transcript. */
   levels?: SpeechLevelsLookup;
+  /** Verify gaps against the default silence detector before recovering captions. */
+  silenceGaps?: (
+    comp: Composition,
+    clipId: string,
+    startSec: number,
+    endSec: number,
+  ) => Promise<{ start: number; end: number }[]>;
   mintId?: () => string;
 }
 
@@ -148,7 +155,7 @@ interface WordWindow {
   /** The range's words, by index into its transcript. */
   fromIndex: number;
   toIndex: number;
-  words: { startSec: number; endSec: number }[];
+  words: Transcript['words'];
   /** Padded edges, source seconds. */
   start: number;
   end: number;
@@ -163,9 +170,8 @@ interface Piece extends ShortPiece {
   speed: number;
   sourceClipId: string;
   transcript: Transcript;
-  /** The word ranges the piece plays, which are what it captions, with the
-   *  source window each was cut to. */
-  asked: { fromIndex: number; toIndex: number; start: number; end: number }[];
+  /** Only caption the words requested, even where padding reaches another range. */
+  asked: WordWindow[];
 }
 
 /**
@@ -207,16 +213,38 @@ export async function planShort(
     );
   }
   const pieces: Piece[] = [];
-  windows.forEach((window, i) => {
+  for (const [i, window] of windows.entries()) {
     const range = request.ranges[i];
-    const found = piecesUnder(picture.clips, withoutReplay(window, windows[i - 1]));
+    const adjusted = withoutReplay(window, windows[i - 1]);
+    const found = piecesUnder(picture.clips, adjusted);
     if (found.length === 0) {
       throw new ShortError(
         `Words ${range?.fromIndex}..${range?.toIndex} were cut out of the source timeline, so there is nothing to play. Pick words that are still on it.`,
       );
     }
+    if (request.captions !== false) {
+      // All pieces share this range's caption words, adjusted only after the
+      // source windows are final so timing corrections cannot change the cut.
+      const words = wordsInside(
+        adjusted.transcript.words.slice(adjusted.fromIndex, adjusted.toIndex + 1),
+        adjusted.start,
+        adjusted.end,
+      );
+      const detect = sources.silenceGaps;
+      if (range && detect) {
+        const changes = await recoverPauseWords(
+          picture.clips,
+          adjusted.mediaId,
+          words,
+          (start, end) => detect(source, range.clipId, start, end),
+          found,
+        );
+        for (const change of changes) words[change.index] = change.word;
+      }
+      adjusted.words = words;
+    }
     pieces.push(...found);
-  });
+  }
   const sped = pieces.find((p) => p.speed !== 1);
   if (sped) {
     throw new ShortError(
@@ -285,9 +313,7 @@ export async function planShort(
     const maxWidth = captionWidthBudget(built, style);
     const widthsFor = captionFonts();
     const cues = placed.flatMap(({ piece, clip }) => {
-      const words = piece.asked.flatMap((r) =>
-        wordsInside(piece.transcript.words.slice(r.fromIndex, r.toIndex + 1), r.start, r.end),
-      );
+      const words = piece.asked.flatMap((r) => r.words);
       return groupCaptions(
         clipWords({ ...piece.transcript, words }, clip),
         clipEndSec(clip),
@@ -544,14 +570,7 @@ function piecesUnder(clips: readonly Clip[], window: WordWindow): Piece[] {
         speed: speedFactor(clip.effects),
         sourceClipId: clip.id,
         transcript: window.transcript,
-        asked: [
-          {
-            fromIndex: window.fromIndex,
-            toIndex: window.toIndex,
-            start: window.start,
-            end: window.end,
-          },
-        ],
+        asked: [window],
       });
       taken.push([a, b]);
     }

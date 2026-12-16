@@ -118,25 +118,7 @@ export function planSilenceCut(
   const { track, index, clip } = locateMediaClip(comp, clipId);
   const durationSec = clip.sourceOutSec - clip.sourceInSec;
   const silences = parseSilences(silencedetectStderr);
-  // Times are window-relative; FFmpeg can report an end just past the window.
-  const clamped = silences
-    .map((s) => ({ start: Math.max(0, s.start), end: Math.min(durationSec, s.end) }))
-    .filter((s) => s.end > s.start);
-  // With no silence the whole window is sound, however short the clip.
-  const sounds =
-    clamped.length === 0
-      ? [{ start: 0, end: durationSec }]
-      : computeKeepRegions(clamped, durationSec).filter((k) => k.end - k.start >= MIN_SOUND_SEC);
-  const keeps: Region[] = [];
-  for (const sound of sounds) {
-    const start = Math.max(0, sound.start - SPEECH_PAD_SEC);
-    const end = Math.min(durationSec, sound.end + SPEECH_PAD_SEC);
-    const prev = keeps.at(-1);
-    if (prev && start - prev.end < MIN_CUT_SEC) prev.end = Math.max(prev.end, end);
-    else keeps.push({ start: start < MIN_CUT_SEC ? 0 : start, end });
-  }
-  const lastKeep = keeps.at(-1);
-  if (lastKeep && durationSec - lastKeep.end < MIN_CUT_SEC) lastKeep.end = durationSec;
+  const keeps = keptSounds(silences, durationSec);
   if (keeps.length === 0) {
     throw new SilenceAnalysisError(
       `Clip "${clip.id}" is all silence at this sensitivity, so nothing would be kept. Lower the sensitivity or remove the clip.`,
@@ -204,6 +186,51 @@ export interface SilenceAnalysisContext {
   media: Map<MediaId, MediaInfo>;
   sensitivity?: number;
   mintId?: () => string;
+}
+
+function keptSounds(silences: Region[], durationSec: number): Region[] {
+  // Times are window-relative; FFmpeg can report an end just past the window.
+  const clamped = silences
+    .map((s) => ({ start: Math.max(0, s.start), end: Math.min(durationSec, s.end) }))
+    .filter((s) => s.end > s.start);
+  // With no silence the whole window is sound, however short the clip.
+  const sounds =
+    clamped.length === 0
+      ? [{ start: 0, end: durationSec }]
+      : computeKeepRegions(clamped, durationSec).filter((k) => k.end - k.start >= MIN_SOUND_SEC);
+  const keeps: Region[] = [];
+  for (const sound of sounds) {
+    const start = Math.max(0, sound.start - SPEECH_PAD_SEC);
+    const end = Math.min(durationSec, sound.end + SPEECH_PAD_SEC);
+    const prev = keeps.at(-1);
+    if (prev && start - prev.end < MIN_CUT_SEC) prev.end = Math.max(prev.end, end);
+    else keeps.push({ start: start < MIN_CUT_SEC ? 0 : start, end });
+  }
+  const lastKeep = keeps.at(-1);
+  if (lastKeep && durationSec - lastKeep.end < MIN_CUT_SEC) lastKeep.end = durationSec;
+  return keeps;
+}
+
+/** Source gaps that the default silence cut would leave between clips. */
+export async function detectSilenceGaps(
+  info: MediaInfo | undefined,
+  startSec: number,
+  endSec: number,
+): Promise<Region[]> {
+  if (!info?.hasAudio) return [];
+  const { stderr } = await runFfmpeg(
+    buildSilenceDetectArgs({
+      input: info.path,
+      startSec,
+      durationSec: endSec - startSec,
+      ...sensitivityToDetect(DEFAULT_SENSITIVITY),
+    }),
+  );
+  const keeps = keptSounds(parseSilences(stderr), endSec - startSec);
+  return keeps.flatMap((left, i) => {
+    const right = keeps[i + 1];
+    return right ? [{ start: startSec + left.end, end: startSec + right.start }] : [];
+  });
 }
 
 /** Run silencedetect over `clipId`'s source window and plan the cut. */

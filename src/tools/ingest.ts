@@ -25,6 +25,7 @@ export async function ingest(input: IngestInputType): Promise<IngestResult> {
       durationSec: probed.durationSec,
       video: probed.video,
       audio: probed.audio,
+      ...(probed.isImage ? { isImage: true } : {}),
     },
   };
 }

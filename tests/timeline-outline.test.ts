@@ -16,6 +16,7 @@ import {
   type Transcript,
   TranscriptError,
   timelineOutline,
+  transcriptIdOf,
 } from '../src/timeline/transcript.js';
 
 const M = 'm_aaaaaaaaaaaa' as MediaId;
@@ -103,6 +104,34 @@ describe('outlineSentences', () => {
 });
 
 describe('timelineOutline', () => {
+  it('keeps a sentence ending timed into a verified silence cut without changing word IDs', async () => {
+    const talk = transcriptOf(M, [
+      { text: 'First', startSec: 0.1, endSec: 1.15 },
+      { text: 'point.', startSec: 1.15, endSec: 2.05 },
+      { text: 'Next.', startSec: 2.05, endSec: 2.9 },
+    ]);
+    const id = transcriptIdOf(talk);
+    const comp = timelineOf([
+      mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+      mediaClip({ id: 'b', mediaId: M, sourceInSec: 2, sourceOutSec: 3, startSec: 1 }),
+      mediaClip({ id: 'repeat', mediaId: M, sourceInSec: 0, sourceOutSec: 0.9, startSec: 2 }),
+    ]);
+    const options = {
+      transcribe: transcribeFrom(talk),
+      silenceGaps: async () => [{ start: 1, end: 2 }],
+    };
+    const result = await timelineOutline(comp, MEDIA, options);
+    expect(result.sentences.map((s) => [s.text, s.fromIndex, s.toIndex])).toEqual([
+      ['First point.', 0, 1],
+      ['Next.', 2, 2],
+      ['First', 0, 0],
+    ]);
+    const one = await timelineOutline(comp, MEDIA, { ...options, clipId: 'a' });
+    expect(one.sentences).toEqual(result.sentences.slice(0, 1));
+    expect(result.transcriptIds[M]).toBe(id);
+    expect(transcriptIdOf(talk)).toBe(id);
+  });
+
   const talk = transcriptOf(
     M,
     spoken(['First', 'point', 'here.', 'Second', 'point', 'runs', 'on', 'long.', 'Third', 'one.']),
@@ -115,7 +144,10 @@ describe('timelineOutline', () => {
       mediaClip({ id: 'c2', mediaId: M, sourceInSec: 1.1, sourceOutSec: 2.7, startSec: 1 }),
       mediaClip({ id: 'c3', mediaId: M, sourceInSec: 3, sourceOutSec: 4, startSec: 2.6 }),
     ]);
-    const outline = await timelineOutline(comp, MEDIA, { transcribe: transcribeFrom(talk) });
+    const outline = await timelineOutline(comp, MEDIA, {
+      transcribe: transcribeFrom(talk),
+      silenceGaps: async () => [],
+    });
     expect(outline.sentences).toEqual([
       {
         startSec: 0,
@@ -154,7 +186,10 @@ describe('timelineOutline', () => {
       mediaClip({ id: 'c1', mediaId: M, sourceInSec: 0, sourceOutSec: 0.8, startSec: 0 }),
       mediaClip({ id: 'c2', mediaId: M, sourceInSec: 1.1, sourceOutSec: 2.7, startSec: 0.8 }),
     ]);
-    const outline = await timelineOutline(comp, MEDIA, { transcribe: transcribeFrom(talk) });
+    const outline = await timelineOutline(comp, MEDIA, {
+      transcribe: transcribeFrom(talk),
+      silenceGaps: async () => [],
+    });
     expect(outline.sentences.map((s) => s.text)).toEqual(['First point Second point runs on']);
   });
 
@@ -166,7 +201,10 @@ describe('timelineOutline', () => {
       mediaClip({ id: 'c2', mediaId: M, sourceInSec: 4, sourceOutSec: 4.8, startSec: 0.8 }),
       mediaClip({ id: 'c3', mediaId: M, sourceInSec: 0.8, sourceOutSec: 4, startSec: 1.6 }),
     ]);
-    const outline = await timelineOutline(moved, MEDIA, { transcribe: transcribeFrom(run) });
+    const outline = await timelineOutline(moved, MEDIA, {
+      transcribe: transcribeFrom(run),
+      silenceGaps: async () => [],
+    });
     expect(outline.sentences.map((s) => [s.clipId, s.fromIndex, s.toIndex])).toEqual([
       ['c1', 0, 1],
       ['c2', 10, 11],

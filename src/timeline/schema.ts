@@ -41,6 +41,7 @@ export const MediaRefSchema = z.object({
   durationSec: z.number().nonnegative(),
   video: VideoStreamSchema.nullable(),
   audio: AudioStreamSchema.nullable(),
+  isImage: z.boolean().optional(),
 });
 
 export type Timecode = z.infer<typeof TimecodeSchema>;

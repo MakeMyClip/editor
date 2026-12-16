@@ -18,6 +18,9 @@ export interface MediaProbe {
   durationSec: number;
   video: VideoStream | null;
   audio: AudioStream | null;
+  /** Read by an image demuxer (a PNG, a JPEG), which `-loop` repeats; any other
+   *  demuxer rejects that option. */
+  isImage: boolean;
 }
 
 /**
@@ -78,11 +81,21 @@ function hasFailed(exitCode: number | null | undefined): boolean {
 }
 
 export function parseProbeOutput(stderr: string): MediaProbe {
+  const durationSec = parseDuration(stderr);
+  const video = parseVideoStream(stderr);
   return {
-    durationSec: parseDuration(stderr),
-    video: parseVideoStream(stderr),
+    durationSec,
+    video,
     audio: parseAudioStream(stderr),
+    isImage: isSingleImage(stderr, durationSec, video),
   };
+}
+
+/** An image demuxer also reads a numbered sequence, which runs longer than the
+ *  one frame (FFmpeg prints hundredths of a second) a single picture lasts. */
+function isSingleImage(stderr: string, durationSec: number, video: VideoStream | null): boolean {
+  if (!video || !/^Input #0, (?:image2|\w+_pipe),/m.test(stderr)) return false;
+  return durationSec === 0 || (video.fps > 0 && durationSec <= 1 / video.fps + 0.005 + 1e-6);
 }
 
 function parseDuration(stderr: string): number {
@@ -96,7 +109,11 @@ function parseVideoStream(stderr: string): VideoStream | null {
     if (!/Stream\s+#\d+:\d+/.test(line) || !/\bVideo:/.test(line)) continue;
 
     const codec = line.match(/Video:\s+([a-z0-9_]+)/i)?.[1];
-    const dims = line.match(/(\d{2,5})x(\d{2,5})/);
+    // Whole tokens after `Video:`, without a leading zero: the stream id
+    // (`[0x1]`) and a codec tag (`0x31637661`, `0x0002`) must not read as a size.
+    const dims = line
+      .slice(line.search(/\bVideo:/))
+      .match(/(?<!\w)([1-9]\d{0,4})x([1-9]\d{0,4})(?!\w)/);
     // fps appears as "30 fps" or "29.97 fps" — take the first match since
     // ffmpeg may also print "tbr" with a similar shape but a different keyword.
     const fps = line.match(/([\d.]+)\s+fps\b/)?.[1];

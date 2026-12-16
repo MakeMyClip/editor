@@ -19,6 +19,43 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'test.mp4':
     expect(probe.audio).toEqual({ codec: 'aac', sampleRate: 48000, channels: 'stereo' });
   });
 
+  it('reads a one-digit frame size', () => {
+    const stderr = `
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'tiny.mp4':
+  Duration: 00:00:01.00, start: 0.000000, bitrate: 17 kb/s
+  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 2x2 [SAR 1:1 DAR 1:1], 8 kb/s, 25 fps, 25 tbr, 12800 tbn (default)
+`;
+    expect(parseProbeOutput(stderr).video).toEqual({
+      codec: 'h264',
+      width: 2,
+      height: 2,
+      fps: 25,
+    });
+  });
+
+  it('reads the size after a short codec tag', () => {
+    const stderr = `
+Input #0, mpegts, from 'a.ts':
+  Duration: 00:00:01.00, start: 1.400000, bitrate: 1200 kb/s
+  Stream #0:0[0x100]: Video: mpeg2video (Main) ([2][0][0][0] / 0x0002), yuv420p(tv, progressive), 320x240 [SAR 1:1 DAR 4:3], 25 fps, 25 tbr, 90k tbn
+`;
+    expect(parseProbeOutput(stderr).video).toEqual({
+      codec: 'mpeg2video',
+      width: 320,
+      height: 240,
+      fps: 25,
+    });
+  });
+
+  it('does not read a codec tag as a frame size', () => {
+    const stderr = `
+Input #0:
+  Duration: 00:00:01.00, start: 0.000000, bitrate: 17 kb/s
+  Stream #0:0: Video: h264 (High) (avc1 / 0x31637661), yuv420p, 25 fps
+`;
+    expect(parseProbeOutput(stderr).video).toBeNull();
+  });
+
   it('handles video-only files', () => {
     const stderr = `
 Input #0:
@@ -40,6 +77,21 @@ Input #0, mp3, from 'song.mp3':
     expect(probe.video).toBeNull();
     expect(probe.audio).toEqual({ codec: 'mp3', sampleRate: 44100, channels: 'stereo' });
     expect(probe.durationSec).toBeCloseTo(204.5, 1);
+  });
+
+  it('flags a source an image demuxer read', () => {
+    const line = '  Stream #0:0: Video: png, rgb24(pc), 320x240, 25 fps, 25 tbr, 25 tbn';
+    const withLength = (sec: string) => `  Duration: 00:00:${sec}, start: 0.000000\n${line}`;
+    expect(parseProbeOutput(`Input #0, png_pipe, from 'a.png':\n${line}`).isImage).toBe(true);
+    expect(
+      parseProbeOutput(`Input #0, image2, from 'a.jpg':\n${withLength('00.04')}`).isImage,
+    ).toBe(true);
+    // A numbered sequence runs longer than the one frame a picture lasts.
+    expect(
+      parseProbeOutput(`Input #0, image2, from 'f-%03d.jpg':\n${withLength('00.68')}`).isImage,
+    ).toBe(false);
+    expect(parseProbeOutput(`Input #0, mov,mp4,m4a, from 'a.mp4':\n${line}`).isImage).toBe(false);
+    expect(parseProbeOutput(`Input #0, mjpeg, from 'a.mjpeg':\n${line}`).isImage).toBe(false);
   });
 
   it('takes the first stream of each type when multiple exist', () => {
