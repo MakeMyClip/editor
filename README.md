@@ -130,11 +130,13 @@ Put your videos in the extension's **Media folder** (by default `Documents/MakeM
 ```toml
 [mcp_servers.makemyclip-editor]
 command = "npx"
-args = ["-y", "@makemyclip/editor", "mcp"]
+args = ["-y", "@makemyclip/editor@latest", "mcp"]
 env = { MAKEMYCLIP_WORKSPACE = "/path/to/your/media", MAKEMYCLIP_WHISPER_MODEL = "/path/to/ggml-base.en.bin" }
 ```
 
-To test the editor in the **ChatGPT desktop app**, choose **Codex** and run locally. [OpenAI documents](https://learn.chatgpt.com/docs/extend/mcp) the same configuration for desktop, the CLI and the IDE extension. In **Settings → MCP servers**, select **Restart**, then type `/mcp` in the composer to check for `makemyclip-editor`. [Desktop verification is pending](https://github.com/MakeMyClip/editor/issues/76) for Codex, Chat and Work. [ChatGPT on the web](https://learn.chatgpt.com/docs/extend/mcp#use-mcp-backed-tools-in-chatgpt-web) doesn't read this local file.
+Keep `@latest` when working in this repository. Without it, `npx` can select the checkout and fail with `clip: command not found`.
+
+To test the editor in the **ChatGPT desktop app**, choose **Codex** and run locally. [OpenAI documents](https://learn.chatgpt.com/docs/extend/mcp) the same configuration for desktop, the CLI and the IDE extension. In **Settings → MCP servers**, select **Restart**, then type `/mcp` in the composer to check for `makemyclip-editor`. Ask Codex to run the server’s `doctor` tool. [Desktop editing and export verification is pending](https://github.com/MakeMyClip/editor/issues/76) for Codex, Chat and Work. [ChatGPT on the web](https://learn.chatgpt.com/docs/extend/mcp#use-mcp-backed-tools-in-chatgpt-web) doesn't read this local file.
 
 It is listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.MakeMyClip/editor) as `io.github.MakeMyClip/editor`, so MCP clients that browse the registry can install it from there. The Claude Code skill auto-discovers triggers and shells out via `npx -y` on demand. The MCP server exposes the timeline tools (show / edit / check / transcribe / undo / redo / export), a `doctor` setup check and a `fonts` list of recommended caption fonts over stdio; media stays confined to `MAKEMYCLIP_WORKSPACE`, and `MAKEMYCLIP_WHISPER_MODEL` is only needed for transcription and captions. Everything runs locally and offline — no API key.
 
