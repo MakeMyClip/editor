@@ -185,16 +185,15 @@ interface Piece extends ShortPiece {
   asked: WordWindow[];
 }
 
-/** An audio track can outlast the video. Check the last required canvas
- * frame without decoding the whole recording. Keep the preceding keyframe
- * so fps can repeat a slower source's final frame up to its actual end. */
-export async function hasSplitPicture(path: string, endSec: number, fps: number): Promise<boolean> {
-  const seek = Math.max(0, endSec - 1 / fps).toFixed(6);
+/** Audio can extend beyond either end of a video. Keep the preceding keyframe
+ * so fps can sample slower sources, but accept only the canvas tick at the seek. */
+export async function hasSplitPicture(path: string, atSec: number, fps: number): Promise<boolean> {
+  const seek = Math.max(0, atSec).toFixed(6);
   const { stdout } = await runFfmpeg([
     ...['-noaccurate_seek', '-ss', seek, '-i', path, '-map', '0:v:0'],
     ...[
       '-vf',
-      `fps=${fps},trim=start=0`,
+      `fps=${fps},trim=start_pts=0:end_pts=1`,
       '-frames:v',
       '1',
       '-progress',
@@ -225,12 +224,16 @@ async function bottomForShort(
       'Split screen needs a bottom video. Supply bottomPath or --bottom <file>.',
     );
   }
-  const ends = new Map<MediaId, number>();
+  const windows = new Map<MediaId, { start: number; end: number }>();
   for (const piece of pieces) {
     const top = primary.get(piece.mediaId);
     const issue = top && splitScreenIssue(piece, top);
     if (issue) throw new ShortError(issue);
-    ends.set(piece.mediaId, Math.max(ends.get(piece.mediaId) ?? 0, piece.sourceOutSec));
+    const prior = windows.get(piece.mediaId);
+    windows.set(piece.mediaId, {
+      start: Math.min(prior?.start ?? Infinity, piece.sourceInSec),
+      end: Math.max(prior?.end ?? 0, piece.sourceOutSec),
+    });
   }
   const info = await sources.ingest(request.bottomPath);
   const bottom = { mediaId: info.mediaId, offsetSec: request.offsetSec ?? 0 };
@@ -238,16 +241,32 @@ async function bottomForShort(
     const issue = splitScreenIssue(piece, info, bottom);
     if (issue) throw new ShortError(issue);
   }
-  const checkEnd = async (panel: string, file: Partial<MediaInfo> | undefined, end: number) => {
+  const checkWindow = async (
+    panel: string,
+    file: Partial<MediaInfo> | undefined,
+    start: number,
+    end: number,
+  ) => {
     if (!file?.hasAudio || !file.path || !sources.hasSplitPicture) return;
-    if (!(await sources.hasSplitPicture(file.path, end, fps))) {
+    if (!(await sources.hasSplitPicture(file.path, start, fps))) {
+      throw new ShortError(
+        `The ${panel} video has no picture at ${start.toFixed(3)}s. Adjust the offset or trim the range.`,
+      );
+    }
+    if (!(await sources.hasSplitPicture(file.path, Math.max(start, end - 1 / fps), fps))) {
       throw new ShortError(
         `The ${panel} video ends before ${end.toFixed(3)}s. Choose a longer recording or trim the range.`,
       );
     }
   };
-  for (const [id, end] of ends) await checkEnd('top', primary.get(id), end);
-  await checkEnd('bottom', info, Math.max(...ends.values()) + bottom.offsetSec);
+  let start = Infinity;
+  let end = 0;
+  for (const [id, window] of windows) {
+    await checkWindow('top', primary.get(id), window.start, window.end);
+    start = Math.min(start, window.start);
+    end = Math.max(end, window.end);
+  }
+  await checkWindow('bottom', info, start + bottom.offsetSec, end + bottom.offsetSec);
   return bottom;
 }
 

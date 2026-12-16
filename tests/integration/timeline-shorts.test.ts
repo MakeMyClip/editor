@@ -140,6 +140,31 @@ describe.skipIf(!IS_CI)('shorts against real FFmpeg', () => {
     });
   }, 30_000);
 
+  it('rejects a split that starts before the first picture, even if its audio starts earlier', async () => {
+    const source = join(workspace, 'talk.mp4');
+    const second = join(workspace, 'late.mp4');
+    await runFfmpeg(['-f', 'lavfi', '-i', 'color=s=64x64:r=30:d=4', '-c:v', 'libx264', source]);
+    await runFfmpeg([
+      ...['-f', 'lavfi', '-i', 'color=red:s=64x64:r=30:d=2'],
+      ...['-f', 'lavfi', '-i', 'sine=duration=4'],
+      ...['-vf', 'setpts=PTS+2/TB', '-fps_mode', 'passthrough'],
+      ...['-c:v', 'libx264', '-c:a', 'aac', second],
+    ]);
+    const { clipId, mediaId } = await cli<{ clipId: string; mediaId: string }>([
+      'add-media',
+      source,
+    ]);
+    await storeTranscript(mediaId, source);
+    const args = ['--no-captions', '--layout', 'split', '--bottom', second, '--dry-run'];
+    // Refuse a range entirely before the picture and one that straddles its start.
+    await expect(cli(['short', 'pair', clipId, '0', '0', ...args])).rejects.toThrow(/bottom video/);
+    await expect(cli(['short', 'pair', clipId, '1', '2', ...args])).rejects.toThrow(/bottom video/);
+    // Word 1 starts at 1.2s, with 0.25s lead. Shift its start to the first video frame at 2s.
+    await expect(
+      cli(['short', 'pair', clipId, '1', '2', ...args, '--offset', '1.05']),
+    ).resolves.toMatchObject({ dryRun: true });
+  }, 30_000);
+
   it('refuses short bottom footage even when its soundtrack continues', async () => {
     const source = join(workspace, 'talk.mp4');
     const second = join(workspace, 'second.mp4');
