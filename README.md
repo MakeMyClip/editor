@@ -16,7 +16,7 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 </p>
 
 <p align="center">
-  <img src="./docs/hero.png" alt="Chat with your video editor: a request to cut the pauses and add captions, the reply, and the editor's monitor and timeline" width="720" />
+  <img src="./docs/hero.png" alt="A request to cut pauses and add captions, the reply, and the editor's monitor and timeline. Works in ChatGPT desktop with local Codex." width="720" />
 </p>
 
 **MakeMyClip Editor is a free, open-source (MIT) video editor that AI agents drive.** You ask Claude to edit a recording; it calls the editor's tools, and FFmpeg and a local whisper.cpp do the work on your computer. It ships as a Claude Code skill, the `clip` CLI, an MCP server, and a browser timeline editor. No cloud upload, no account, no API key, no telemetry, no generative AI.
@@ -136,7 +136,7 @@ env = { MAKEMYCLIP_WORKSPACE = "/path/to/your/media", MAKEMYCLIP_WHISPER_MODEL =
 
 Keep `@latest` when working in this repository. Without it, `npx` can select the checkout and fail with `clip: command not found`.
 
-To test the editor in the **ChatGPT desktop app**, choose **Codex** and run locally. [OpenAI documents](https://learn.chatgpt.com/docs/extend/mcp) the same configuration for desktop, the CLI and the IDE extension. In **Settings → MCP servers**, select **Restart**, then type `/mcp` in the composer to check for `makemyclip-editor`. Ask Codex to run the server’s `doctor` tool. [Desktop editing and export verification is pending](https://github.com/MakeMyClip/editor/issues/76) for Codex, Chat and Work. [ChatGPT on the web](https://learn.chatgpt.com/docs/extend/mcp#use-mcp-backed-tools-in-chatgpt-web) doesn't read this local file.
+**ChatGPT desktop** supports editing and export in [local Codex mode](https://github.com/MakeMyClip/editor/issues/76). The app [shares the configuration](https://learn.chatgpt.com/docs/extend/mcp) above with the Codex CLI and IDE extension. In **Settings → MCP servers**, select **Restart**. In a local Codex chat, type `/mcp` to check for `makemyclip-editor`, then ask it to run `doctor`. Desktop Chat and Work remain unverified. [ChatGPT on the web](https://learn.chatgpt.com/docs/extend/mcp#use-mcp-backed-tools-in-chatgpt-web) doesn't read this local file.
 
 It is listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.MakeMyClip/editor) as `io.github.MakeMyClip/editor`, so MCP clients that browse the registry can install it from there. The Claude Code skill auto-discovers triggers and shells out via `npx -y` on demand. The MCP server exposes the timeline tools (show / edit / check / transcribe / undo / redo / export), a `doctor` setup check and a `fonts` list of recommended caption fonts over stdio; media stays confined to `MAKEMYCLIP_WORKSPACE`, and `MAKEMYCLIP_WHISPER_MODEL` is only needed for transcription and captions. Everything runs locally and offline — no API key.
 
