@@ -27,6 +27,8 @@ describe('quoteFilterArg', () => {
     ' ',
     ' spaced name ',
     '\tleading tab',
+    '\t\t\n\r ',
+    ' \tstart\t\tend\n ',
     "don't",
     "'",
     "''",

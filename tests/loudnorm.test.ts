@@ -47,6 +47,11 @@ const MEASURED: LoudnormMeasurement = {
 };
 
 describe('parseLoudnormJson', () => {
+  it('ignores unrelated blocks that mention a measurement field as a value', () => {
+    const stderr = ['{"label":"input_i"}', '{unfinished', BLOCK, '{}'].join('\n');
+    expect(parseLoudnormJson(stderr)).toEqual(MEASURED);
+  });
+
   it('reads the block wherever FFmpeg 6 or 7 prints it', () => {
     expect(parseLoudnormJson(FFMPEG_6)).toEqual(MEASURED);
     expect(parseLoudnormJson(FFMPEG_7)).toEqual(MEASURED);

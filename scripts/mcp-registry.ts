@@ -104,7 +104,7 @@ export async function waitForNpmVersion(options: WaitForNpmOptions): Promise<voi
     log = (line) => process.stderr.write(`${line}\n`),
   } = options;
   // Scoped names keep their @ but escape the slash: @scope%2fname.
-  const url = `${registryBaseUrl.replace(/\/$/, '')}/${identifier.replace('/', '%2f')}/${version}`;
+  const url = `${registryBaseUrl.replace(/\/$/, '')}/${identifier.replaceAll('/', '%2f')}/${version}`;
   const start = now();
   const deadline = start + timeoutMs;
   for (;;) {
