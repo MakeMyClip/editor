@@ -549,6 +549,86 @@ function levelsFrom(spans: [number, number][]): SpeechLevelsLookup {
 }
 
 describe('planShort: edges in the pauses', () => {
+  it('keeps late words in the captions when silence removal already shortened the pauses', async () => {
+    const source = sourceOf([clipOf('a', 0, 1, 0), clipOf('b', 2, 3, 1), clipOf('c', 4, 5, 2)]);
+    const transcript = transcriptOf(M, [
+      [0.1, 1.15],
+      [1.15, 2.05],
+      [2.05, 3.15],
+      [3.15, 4.05],
+      [4.05, 5],
+    ]);
+    const range = { clipId: 'a', fromIndex: 0, toIndex: 3 };
+    const short = await planShort(
+      emptyComposition(),
+      source,
+      { ranges: [range] },
+      {
+        transcript: lookupFor([transcript]),
+        levels: levelsFrom([
+          [0.1, 0.9],
+          [2.1, 3.08],
+          [4.1, 4.8],
+        ]),
+        silenceGaps: async () => [
+          { start: 1, end: 2 },
+          { start: 3, end: 4 },
+        ],
+      },
+    );
+    expect(short.pieces).toEqual([
+      { mediaId: M, sourceInSec: 0.05, sourceOutSec: 1 },
+      { mediaId: M, sourceInSec: 2, sourceOutSec: 3 },
+    ]);
+    const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
+    expect(texts.join(' ')).toBe('w0 w1 w2 w3');
+  });
+
+  it('keeps an early first word when only the clip after the pause plays', async () => {
+    const source = sourceOf([clipOf('a', 0, 1, 0), clipOf('b', 2, 3, 1)]);
+    const transcript = transcriptOf(M, [
+      [0.1, 1.6],
+      [1.6, 2.03],
+      [2.03, 2.8],
+    ]);
+    const short = await planShort(
+      emptyComposition(),
+      source,
+      { ranges: [{ clipId: 'b', fromIndex: 1, toIndex: 2 }] },
+      { transcript: lookupFor([transcript]), silenceGaps: async () => [{ start: 1, end: 2 }] },
+    );
+    expect(addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []))).toEqual([
+      'w1 w2',
+    ]);
+  });
+
+  it('leaves cut speech out if either edge differs or the silence check fails', async () => {
+    const source = sourceOf([clipOf('a', 0, 1, 0), clipOf('b', 2, 3, 1)]);
+    const transcript = transcriptOf(M, [
+      [0.1, 1.1],
+      [1.1, 1.75],
+      [2.1, 2.7],
+    ]);
+    for (const silenceGaps of [
+      async () => [{ start: 1, end: 1.5 }],
+      async () => [{ start: 1.5, end: 2 }],
+      async () => {
+        throw new Error('audio unavailable');
+      },
+    ]) {
+      const short = await planShort(
+        emptyComposition(),
+        source,
+        { ranges: [{ clipId: 'a', fromIndex: 0, toIndex: 2 }] },
+        { transcript: lookupFor([transcript]), silenceGaps },
+      );
+      expect(addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []))).toEqual([
+        'w0',
+        'w2',
+      ]);
+    }
+  });
+
   const whole = sourceOf([clipOf('c1', 0, 30, 0)]);
   // Word i is spoken from i+0.1 to i+0.9 s; whisper, 0.3 s late as at sentence
   // ends, puts it at [i+0.3, i+1.3), each word running into the next.

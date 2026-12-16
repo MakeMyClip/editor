@@ -33,12 +33,13 @@
 - **J- and L-cuts:** `clip timeline split-edit <clipId> J|L` (MCP: the `split_edit` verb) lets the sound run across a cut, timed from the transcript; renders in the mp4, not in the pro-editor exports
 - **Cut check:** `clip timeline check --sheet cuts.jpg` flags cuts that may clip a word and writes a contact sheet
 - **Export:** `clip timeline export out.mp4` joins the clips losslessly and encodes once (H.264, AAC at 192 kbps), so a video cut into many clips keeps the quality of one exported whole
-- **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro, DaVinci Resolve) or `--format xmeml` (Premiere Pro; captions as .srt)
+- **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro) or `--format xmeml` (Premiere Pro, DaVinci Resolve; captions as .srt)
 - Every timeline edit is one undoable step (`clip timeline undo` / `redo`), from the CLI, the MCP server or the browser UI
 
 ## How to install
 
 - Claude Code skill: `npx skills add MakeMyClip/editor`, or as a plugin: `/plugin marketplace add MakeMyClip/editor` then `/plugin install makemyclip-editor@makemyclip`
+- Google Antigravity plugin: `agy plugin install https://github.com/MakeMyClip/editor`
 - CLI: `npm i -g @makemyclip/editor` then `clip --help`
 - Browser UI: `clip ui` (opens http://127.0.0.1:5573)
 - MCP server: `npx -y @makemyclip/editor mcp` (stdio), with `MAKEMYCLIP_WORKSPACE` set to the media folder
@@ -78,7 +79,7 @@ Plus session meta-ops not in the tool registry: snapshot, undo, inspect, delete.
 ## Documentation
 
 - [README](https://github.com/MakeMyClip/editor/blob/main/README.md): features, install, quick start, comparison table, Q&A
-- [SKILL.md](https://github.com/MakeMyClip/editor/blob/main/SKILL.md): the Claude Code skill, with every command and its JSON output
+- [Editor skill](https://github.com/MakeMyClip/editor/blob/main/skills/editor/SKILL.md) for Antigravity, Codex and Claude Code, with links to the command references
 - [AGENTS.md](https://github.com/MakeMyClip/editor/blob/main/AGENTS.md): contribution conventions, project shape, non-negotiables
 - [CONTRIBUTING.md](https://github.com/MakeMyClip/editor/blob/main/CONTRIBUTING.md): branch / commit / PR policy
 - [docs/ROADMAP.md](https://github.com/MakeMyClip/editor/blob/main/docs/ROADMAP.md): v1 tool roadmap

@@ -23,7 +23,7 @@ editor/
 │   ├── cli-timeline.ts  # `clip timeline …` subcommands
 │   └── index.ts      # library exports (package `main`)
 ├── tests/
-├── SKILL.md          # Claude Code skill: triggers + shell-out instructions
+├── skills/editor/    # SKILL.md and references/ for Antigravity, Codex and Claude Code
 ├── AGENTS.md
 ├── CONTRIBUTING.md
 ├── CLAUDE.md
@@ -92,7 +92,7 @@ Each tool lives in `src/tools/<name>.ts` and exports:
 - A **Zod input schema** (`FooInput`) — validates arguments at the boundary
 - A **handler function** (`foo(input) -> Promise<FooResult>`) — does the work, returns a typed result
 - The CLI wires tools into subcommands in `src/cli.ts` (`clip timeline …` in `src/cli-timeline.ts`); the UI exposes them through `src/ui/tool-registry.ts`
-- The skill (`SKILL.md`) instructs Claude Code to invoke them via `npx -y @makemyclip/editor <tool>`
+- The [editor skill](./skills/editor/SKILL.md) invokes tools via `npx -y @makemyclip/editor <tool>`. Keep detailed commands in [references/](./skills/editor/references/) and link them from the skill. Antigravity loads only the first 24,000 bytes of the skill body.
 
 Rules:
 - One tool per file.

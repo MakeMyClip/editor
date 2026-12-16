@@ -12,7 +12,7 @@ import { buildMediaMap, buildMediaRefs } from '../timeline/media-registry.js';
 import { measureSpeechLevels } from '../timeline/pauses.js';
 import { ownFraming } from '../timeline/reframe.js';
 import type { MediaId, MediaRef } from '../timeline/schema.js';
-import { analyzeSilence } from '../timeline/silence.js';
+import { analyzeSilence, detectSilenceGaps } from '../timeline/silence.js';
 import { type SplitEditSummary, splitEditOf } from '../timeline/split-edit.js';
 import { storedTranscriptForClip } from '../timeline/transcript.js';
 import { DEFAULT_VERB_TRACK, type VerbContext } from '../timeline/verbs.js';
@@ -39,6 +39,12 @@ export function makeVerbContext(): VerbContext {
     readTimeline: (timeline) => readComposition(timeline),
     media: (comp) => confinedMediaMap(comp),
     mediaRefs: () => buildMediaRefs(),
+    silenceGaps: async (comp, clipId, start, end) => {
+      const clip = findClip(comp, clipId)?.clip;
+      if (clip?.kind !== 'media') return [];
+      const media = await clipConfinedMedia(comp, clipId);
+      return detectSilenceGaps(media.get(clip.mediaId), start, end);
+    },
     speechLevels: async (comp, clipId, aroundSec) => {
       const clip = findClip(comp, clipId)?.clip;
       if (clip?.kind !== 'media') return null;

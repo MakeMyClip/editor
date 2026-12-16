@@ -1,0 +1,7 @@
+{
+  "name": "makemyclip-editor",
+  "displayName": "MakeMyClip Editor",
+  "version": "1.0.0",
+  "description": "Edit local videos with FFmpeg. Cut pauses and retakes, add captions, make vertical shorts and export MP4 files or editable projects.",
+  "logo": "logo.png"
+}

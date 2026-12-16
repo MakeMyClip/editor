@@ -43,7 +43,12 @@ import {
   planReframe,
 } from './reframe.js';
 import { MAIN_TIMELINE, type MediaId, type MediaRef, TimelineIdSchema } from './schema.js';
-import { checkShortTimelines, planShort, type SpeechLevelsLookup } from './shorts.js';
+import {
+  checkShortTimelines,
+  planShort,
+  type ShortSources,
+  type SpeechLevelsLookup,
+} from './shorts.js';
 import { SensitivitySchema, type SilenceCut } from './silence.js';
 import { planSplitEdit, SplitEditKindSchema } from './split-edit.js';
 import {
@@ -676,6 +681,7 @@ export interface VerbContext {
   /** A media clip's source audio levels around a time (runs FFmpeg), for
    *  placing cut and short edges in pauses; null when the source has no sound. */
   speechLevels: SpeechLevelsLookup;
+  silenceGaps?: ShortSources['silenceGaps'];
   /** Track a clip is placed on when the verb doesn't say. */
   defaultTrack: string;
   /** The timeline being edited (default `main`); `applyVerbs` sets it. */
@@ -966,7 +972,7 @@ export async function lowerVerb(
           targetLufs: verb.targetLufs,
           replace: verb.replace,
         },
-        { transcript: ctx.transcript, levels: ctx.speechLevels },
+        { transcript: ctx.transcript, levels: ctx.speechLevels, silenceGaps: ctx.silenceGaps },
       );
       for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;

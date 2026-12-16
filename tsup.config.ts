@@ -7,7 +7,6 @@ export default defineConfig({
   },
   format: ['esm'],
   target: 'node24',
-  dts: true,
   clean: true,
   sourcemap: false,
   splitting: false,

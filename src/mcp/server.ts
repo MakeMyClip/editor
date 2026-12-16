@@ -329,7 +329,7 @@ export function buildMcpServer(): McpServer {
       title: 'Export the timeline',
       description:
         'Export a timeline (default main; pass `timeline` for a short) to a file in the workspace and return its path. format mp4 (default) renders the video, normalized to the loudness set with set_loudness (the result reports the measured loudness). ' +
-        'fcpxml writes an FCPXML project for Final Cut Pro and DaVinci Resolve; xmeml writes Final Cut Pro 7 XML for Premiere Pro (Resolve reads it too), with text as .srt caption files beside it. ' +
+        'fcpxml writes an FCPXML project for Final Cut Pro; xmeml writes Final Cut Pro 7 XML for Premiere Pro and DaVinci Resolve, with text as .srt caption files beside it. ' +
         'Both reference the source media by absolute path, refuse what the editor file cannot hold with the fix to make, and return notes on what is carried only in part.',
       inputSchema: {
         timeline: timelineInput,

@@ -80,7 +80,12 @@ import { reviewCuts } from './timeline/review.js';
 import { compileExport, exportTimelines, runPlan } from './timeline/run-plan.js';
 import { MAIN_TIMELINE, TimelineIdSchema } from './timeline/schema.js';
 import { checkShortTimelines, planShort, type ShortRange } from './timeline/shorts.js';
-import { analyzeSilence, DEFAULT_SENSITIVITY, SensitivitySchema } from './timeline/silence.js';
+import {
+  analyzeSilence,
+  DEFAULT_SENSITIVITY,
+  detectSilenceGaps,
+  SensitivitySchema,
+} from './timeline/silence.js';
 import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/split-edit.js';
 import {
   needsRecordedRates,
@@ -941,6 +946,14 @@ export async function runTimeline(args: string[]): Promise<void> {
         {
           transcript: (comp, clipId, transcriptId) =>
             storedTranscriptForClip(comp, clipId, media, transcriptId),
+          silenceGaps: (comp, clipId, start, end) => {
+            const clip = findClip(comp, clipId)?.clip;
+            return detectSilenceGaps(
+              clip?.kind === 'media' ? media.get(clip.mediaId) : undefined,
+              start,
+              end,
+            );
+          },
           levels: async (comp, clipId, aroundSec) => {
             const clip = findClip(comp, clipId)?.clip;
             const info = clip?.kind === 'media' ? media.get(clip.mediaId) : undefined;

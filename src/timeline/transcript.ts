@@ -15,11 +15,19 @@ import {
 import { getWorkspace, resolveInWorkspace } from '../workspace.js';
 import { endsSentence, joinWords, midSentence, PAUSE_SEC } from './captions.js';
 import { checkExportable, type MediaInfo, videoLayers, withoutTextOverlays } from './compile.js';
-import { type Composition, findClip, type MediaClip, makeClipId } from './composition.js';
+import {
+  type Clip,
+  type Composition,
+  clipEndSec,
+  findClip,
+  type MediaClip,
+  makeClipId,
+} from './composition.js';
 import { applyOp, type CompositionOp, type SourceRange } from './ops.js';
 import { PAUSE_KEEP_SEC, type Pause, pauseAt, type SpeechLevels } from './pauses.js';
 import { CUT_EDGE_SEC } from './review.js';
 import { type MediaId, MediaIdSchema } from './schema.js';
+import { detectSilenceGaps } from './silence.js';
 
 /**
  * Transcripts of source media, one per media id, kept beside the document
@@ -236,6 +244,83 @@ function isMostlyBefore(w: TranscriptWord, clip: MediaClip): boolean {
   return w.startSec < clip.sourceInSec && inside < clip.sourceInSec - w.startSec;
 }
 
+interface RecoveredWord {
+  clipIds: [string, string];
+  index: number;
+  word: TranscriptWord;
+}
+
+/**
+ * Whisper can time entire words inside a removed pause. A source gap can
+ * also be a deliberate speech edit, so require both edges of a measured
+ * silence cut to match. Only the displayed words move, never the source
+ * transcript (whose hash identifies the word indices) or the audio.
+ */
+export async function recoverPauseWords(
+  clips: readonly Clip[],
+  mediaId: MediaId,
+  words: TranscriptWord[],
+  detect: (start: number, end: number) => Promise<{ start: number; end: number }[]>,
+  pieces?: readonly SourceRange[],
+): Promise<RecoveredWord[]> {
+  const ordered = [...clips].sort((a, b) => a.startSec - b.startSec);
+  const gaps = ordered.flatMap((left, i) => {
+    const right = ordered[i + 1];
+    if (
+      left.kind !== 'media' ||
+      right?.kind !== 'media' ||
+      left.mediaId !== mediaId ||
+      right.mediaId !== mediaId ||
+      Math.abs(clipEndSec(left) - right.startSec) > 1e-6
+    )
+      return [];
+    const start = left.sourceOutSec;
+    const end = right.sourceInSec;
+    if (start >= end) return [];
+    const hasLeft = !pieces || pieces.some((p) => p.sourceOutSec === start);
+    const hasRight = !pieces || pieces.some((p) => p.sourceInSec === end);
+    if (!hasLeft && !hasRight) return [];
+    const first = words.findIndex(
+      (w) => w.startSec >= start && w.startSec < end && isMostlyBefore(w, right),
+    );
+    return first < 0 ? [] : [{ start, end, first, left, right, hasLeft, hasRight }];
+  });
+  if (!gaps.length) return [];
+
+  let silences: { start: number; end: number }[];
+  try {
+    // One read for all candidate gaps, with audio on both sides of each pause.
+    const from = Math.max(0, Math.min(...gaps.map((g) => g.start)) - 1);
+    const to = Math.max(...gaps.map((g) => g.end)) + 1;
+    silences = await detect(from, to);
+  } catch {
+    return [];
+  }
+  const result: RecoveredWord[] = [];
+  for (const { start, end, first, left, right, hasLeft, hasRight } of gaps) {
+    // A fresh seek and silencedetect's printed timestamps can differ by a few ms.
+    if (!silences.some((s) => Math.abs(s.start - start) < 0.01 && Math.abs(s.end - end) < 0.01))
+      continue;
+    for (let i = first; i < words.length; i++) {
+      const w = words[i];
+      if (!w || w.startSec >= end || !isMostlyBefore(w, right)) break;
+      // Keep the transcript order and place the word on the nearer kept side.
+      if (!hasLeft || (hasRight && w.startSec >= (start + end) / 2)) {
+        const word = { ...w, startSec: end, endSec: Math.max(end + 0.01, w.endSec) };
+        result.push({ clipIds: [left.id, right.id], index: i, word });
+      } else {
+        const at = Math.max(left.sourceInSec, start - 0.25, words[first - 1]?.startSec ?? 0);
+        result.push({
+          clipIds: [left.id, right.id],
+          index: i,
+          word: { ...w, startSec: at, endSec: start },
+        });
+      }
+    }
+  }
+  return result;
+}
+
 /** A media clip and its source's transcript (transcribed if not cached). */
 export async function transcriptForClip(
   comp: Composition,
@@ -413,6 +498,8 @@ function skipsPlayed(from: number, to: number, played: ReadonlySet<number>): boo
 }
 
 export interface OutlineOptions extends TranscribeOptions {
+  /** Verify source gaps before including words timed into removed silence. */
+  silenceGaps?: typeof detectSilenceGaps;
   /** Only this media clip's words. */
   clipId?: string;
   /** Sentences starting at or after this timeline time. */
@@ -439,14 +526,16 @@ export async function timelineOutline(
   opts: OutlineOptions = {},
 ): Promise<TimelineOutline> {
   const transcribe = opts.transcribe ?? ((mediaId, info) => transcribeMedia(mediaId, info, opts));
+  const picture = videoLayers(comp).picture?.clips ?? [];
   const clips =
     opts.clipId !== undefined
       ? [locateMediaClip(comp, opts.clipId, media).clip]
-      : (videoLayers(comp).picture?.clips ?? [])
+      : picture
           .filter((c): c is MediaClip => c.kind === 'media')
           .sort((a, b) => a.startSec - b.startSec);
 
   const transcripts = new Map<MediaId, Transcript | null>();
+  const recovered = new Map<string, RecoveredWord[]>();
   const placed: { clip: MediaClip; words: ClipWord[]; listed: Set<number> }[] = [];
   /** Word indices each source plays anywhere in the outlined clips. */
   const played = new Map<MediaId, Set<number>>();
@@ -458,9 +547,33 @@ export async function timelineOutline(
         throw new TranscriptError(`No media registered for "${clip.mediaId}" (clip "${clip.id}").`);
       }
       transcript = info.hasAudio ? await transcribe(clip.mediaId, info) : null;
+      if (transcript) {
+        const detect = opts.silenceGaps ?? detectSilenceGaps;
+        const changes = await recoverPauseWords(
+          picture,
+          clip.mediaId,
+          transcript.words,
+          (start, end) => detect(info, start, end),
+        );
+        for (const change of changes) {
+          // Both sides use the same timing so a trailing overlap cannot
+          // extend this word into the next clip. Replays keep their own times.
+          for (const id of change.clipIds) {
+            const list = recovered.get(id) ?? [];
+            list.push(change);
+            recovered.set(id, list);
+          }
+        }
+      }
       transcripts.set(clip.mediaId, transcript);
     }
     if (!transcript) continue;
+    const changes = recovered.get(clip.id);
+    if (changes) {
+      const words = transcript.words.slice();
+      for (const change of changes) words[change.index] = change.word;
+      transcript = { ...transcript, words };
+    }
     // Every word touching the clip, so a word split across two clips ends where
     // it does; only the listed ones start an entry.
     const words = clipWords(transcript, clip, { anyOverlap: true });

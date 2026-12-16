@@ -16,14 +16,14 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 </p>
 
 <p align="center">
-  <img src="./docs/hero.png" alt="Chat with your video editor: a request to cut the pauses and add captions, the reply, and the editor's monitor and timeline" width="720" />
+  <img src="./docs/hero.png" alt="A request to cut pauses and add captions, the reply, and the editor's monitor and timeline. Works in ChatGPT desktop with local Codex." width="720" />
 </p>
 
 **MakeMyClip Editor is a free, open-source (MIT) video editor that AI agents drive.** You ask Claude to edit a recording; it calls the editor's tools, and FFmpeg and a local whisper.cpp do the work on your computer. It ships as a Claude Code skill, the `clip` CLI, an MCP server, and a browser timeline editor. No cloud upload, no account, no API key, no telemetry, no generative AI.
 
 > *"Cut the repeated takes and the pauses out of talk.mp4, caption it, and give me a DaVinci Resolve project."*
 >
-> Claude transcribes the recording locally, cuts the earlier take of each repeated phrase and the silences, captions the speech, flags any cut that may clip a word, and writes `talk.fcpxml`. Each edit is one undoable step on a timeline you can open in the browser and take over.
+> Claude transcribes the recording locally, cuts the earlier take of each repeated phrase and the silences, captions the speech, flags any cut that may clip a word, and writes `talk.xml` with the captions in `talk.srt`. Each edit is one undoable step on a timeline you can open in the browser and take over.
 
 ## See it work
 
@@ -66,11 +66,11 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Starter recipes** | Zooms on the lines you pick, styled captions, and an end card in one edit. `talking-head` and `explainer` also add a name tag. | `clip timeline recipe` |
 | **J- and L-cuts** | Lets the sound run across a cut: the next clip's picture comes in before its sound (L) or its sound before its picture (J), timed to the phrases in the transcript | `clip timeline split-edit` |
 | **Cut check** | Flags cuts where a word may be clipped, with a contact sheet of the frames on each side | `clip timeline check` |
-| **Export to Final Cut Pro and DaVinci Resolve** | FCPXML 1.10 project | `clip timeline export --format fcpxml` |
-| **Export to Premiere Pro** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
+| **Export to Final Cut Pro** | FCPXML 1.10 project | `clip timeline export --format fcpxml` |
+| **Export to Premiere Pro and DaVinci Resolve** | Final Cut Pro 7 XML project, captions as `.srt` files | `clip timeline export --format xmeml` |
 | **Render** | mp4 of the finished cut | `clip timeline export` |
 
-All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, shorts, J- and L-cuts, caption styles, editing presets, starter recipes and platform targets aren't in the UI yet. The [example gallery](https://github.com/MakeMyClip/editor/blob/main/docs/gallery.md) shows each caption style, editing preset, J- and L-cut and starter recipe on a sample video, and the [example scripts](https://github.com/MakeMyClip/editor/tree/main/docs/examples) run each recipe, or cut a short, on your own recording. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
+All of it works from chat (the Claude Code skill or the MCP server), the CLI, and the browser UI; the cut check, J- and L-cuts, caption styles, editing presets, starter recipes and platform targets aren't in the UI yet. The [example gallery](https://github.com/MakeMyClip/editor/blob/main/docs/gallery.md) shows each caption style, editing preset, J- and L-cut and starter recipe on a sample video, and the [example scripts](https://github.com/MakeMyClip/editor/tree/main/docs/examples) run each recipe, or cut a short, on your own recording. Every edit is one step on a non-destructive timeline that `undo` and `redo` walk through. Underneath sit [19 single-file FFmpeg tools](#all-19-tools) for everything else: trim, split, concat, transitions, text and title cards, zoom/pan, overlay, speed, color, chroma key, stabilize, and render.
 
 ---
 
@@ -88,6 +88,22 @@ Or install it as a **Claude Code plugin** from this repo's marketplace, inside C
 /plugin marketplace add MakeMyClip/editor
 /plugin install makemyclip-editor@makemyclip
 ```
+
+Or as a **Codex plugin**, from your terminal:
+
+```bash
+codex plugin marketplace add MakeMyClip/editor
+codex plugin add makemyclip-editor@makemyclip
+```
+
+**As a Google Antigravity plugin**
+
+```bash
+agy plugin install https://github.com/MakeMyClip/editor
+agy plugin list
+```
+
+Check that `makemyclip-editor` lists the `editor` skill. With Node 24 or later installed, try asking Antigravity “Cut the pauses from talk.mp4 and export a new MP4.” The skill runs the CLI directly and needs no MCP setup. For speech captions, follow the local transcription instructions below.
 
 **As a CLI** (for scripts and CI):
 
@@ -125,14 +141,18 @@ Put your videos in the extension's **Media folder** (by default `Documents/MakeM
 }
 ```
 
-Codex (the CLI and the IDE extension) reads the same server from `~/.codex/config.toml`:
+**Codex** reads the server from `~/.codex/config.toml`. Add this entry with your own paths.
 
 ```toml
 [mcp_servers.makemyclip-editor]
 command = "npx"
-args = ["-y", "@makemyclip/editor", "mcp"]
+args = ["-y", "@makemyclip/editor@latest", "mcp"]
 env = { MAKEMYCLIP_WORKSPACE = "/path/to/your/media", MAKEMYCLIP_WHISPER_MODEL = "/path/to/ggml-base.en.bin" }
 ```
+
+Keep `@latest` when working in this repository. Without it, `npx` can select the checkout and fail with `clip: command not found`.
+
+**ChatGPT desktop** supports editing and export in [local Codex mode](https://github.com/MakeMyClip/editor/issues/76). The app [shares the configuration](https://learn.chatgpt.com/docs/extend/mcp) above with the Codex CLI and IDE extension. In **Settings → MCP servers**, select **Restart**. In a local Codex chat, type `/mcp` to check for `makemyclip-editor`, then ask it to run `doctor`. Desktop Chat and Work remain unverified. [ChatGPT on the web](https://learn.chatgpt.com/docs/extend/mcp#use-mcp-backed-tools-in-chatgpt-web) doesn't read this local file.
 
 It is listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.MakeMyClip/editor) as `io.github.MakeMyClip/editor`, so MCP clients that browse the registry can install it from there. The Claude Code skill auto-discovers triggers and shells out via `npx -y` on demand. The MCP server exposes the timeline tools (show / edit / check / transcribe / undo / redo / export), a `doctor` setup check and a `fonts` list of recommended caption fonts over stdio; media stays confined to `MAKEMYCLIP_WORKSPACE`, and `MAKEMYCLIP_WHISPER_MODEL` is only needed for transcription and captions. Everything runs locally and offline — no API key.
 
@@ -176,7 +196,7 @@ clip timeline check --sheet cuts.jpg         # flag cuts that may clip a word
 clip timeline export talk-clean.mp4          # render the cut
 ```
 
-To finish in a pro editor instead, skip `reframe` and run `clip timeline export talk.fcpxml` (Final Cut Pro, DaVinci Resolve) or `clip timeline export talk.xml` (Premiere Pro); a reframed cut exports as mp4 only.
+To finish in a pro editor instead, skip `reframe` and run `clip timeline export talk.fcpxml` (Final Cut Pro) or `clip timeline export talk.xml` (Premiere Pro, DaVinci Resolve); a reframed cut exports as mp4 only.
 
 A cut splits the clip into pieces: the first keeps its id, and `clip timeline show` lists the rest, so run `silence` on each piece you want tightened (in chat, the agent does this for you). `clip timeline undo` reverses any step.
 
@@ -504,7 +524,7 @@ Use blurred fill. MakeMyClip Editor's `clip timeline reframe 16:9 --fit blur` (o
 
 ### Can I finish an AI edit in DaVinci Resolve, Premiere Pro or Final Cut Pro?
 
-Yes. MakeMyClip Editor's `clip timeline export cut.fcpxml` writes FCPXML 1.10 for Final Cut Pro and DaVinci Resolve, and `clip timeline export cut.xml` writes Final Cut Pro 7 XML for Premiere Pro. Both keep the cuts, gaps, fades, volume, and cross dissolves, and point at your original files by path. Anything the format can't hold (speed, color adjustments, chroma key, a reframe's fill, zoom or position) is refused with the fix to make.
+Yes. MakeMyClip Editor's `clip timeline export cut.fcpxml` writes FCPXML 1.10 for Final Cut Pro, and `clip timeline export cut.xml` writes Final Cut Pro 7 XML for Premiere Pro and DaVinci Resolve. Both keep the cuts, gaps, fades, volume, and cross dissolves, and point at your original files by path. Anything the format can't hold (speed, color adjustments, chroma key, a reframe's fill, zoom or position) is refused with the fix to make. For Resolve, the [DaVinci Resolve guide](docs/integrations/davinci-resolve.md) shows how to import it.
 
 ### Does cutting a video into many clips lower its quality?
 
@@ -529,7 +549,7 @@ auto-editor is a mature open-source command-line tool that cuts silence or motio
 ## Roadmap
 
 - **Now (v0.7.0)** — caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), name tags, hook titles and end cards, J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, blurred fill instead of bars, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
-- **Next** — the shorts workflow run end to end on a real 30–60 min recording ([#95](https://github.com/MakeMyClip/editor/issues/95)), keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98)), and split-screen layouts ([#99](https://github.com/MakeMyClip/editor/issues/99))
+- **Next** — keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98)) and split-screen layouts ([#99](https://github.com/MakeMyClip/editor/issues/99))
 - **1.0** — frozen tool schemas, published Anthropic skill, docs site
 
 The full milestone log lives in PR descriptions on [GitHub](https://github.com/MakeMyClip/editor/pulls?q=is%3Apr+label%3Aui).
