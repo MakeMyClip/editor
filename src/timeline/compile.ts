@@ -364,6 +364,33 @@ function sec(value: number): string {
   return `${Math.round(value * 1000) / 1000}s`;
 }
 
+/** Check the same source window when making a short and after later edits. */
+export function splitScreenIssue(
+  piece: Pick<MediaClip, 'mediaId' | 'sourceInSec' | 'sourceOutSec'>,
+  info: Pick<MediaInfo, 'durationSec' | 'hasVideo' | 'isStill'> | undefined,
+  bottom?: MediaClip['bottom'],
+): string | undefined {
+  const source = bottom ? `bottom video "${bottom.mediaId}"` : `top video "${piece.mediaId}"`;
+  if (!info) return `No media registered for the ${source}. Ingest it first.`;
+  if (info.isStill || info.hasVideo === false) {
+    return `The ${source} is ${info.isStill ? 'a still image' : 'audio only'}. Choose a video file.`;
+  }
+  const duration = info.durationSec;
+  if (!bottom && duration === undefined) return undefined;
+  if (duration === undefined || !Number.isFinite(duration) || duration <= 0) {
+    return `The ${source} needs a known duration. Ingest it again.`;
+  }
+  const from = piece.sourceInSec + (bottom?.offsetSec ?? 0);
+  const to = piece.sourceOutSec + (bottom?.offsetSec ?? 0);
+  if (from < -1e-6 || to > duration + 1e-6) {
+    return (
+      `The ${source} needs ${sec(from)} to ${sec(to)}, but only 0s to ${sec(duration)} is available. ` +
+      (bottom ? 'Adjust the offset or trim the clip.' : 'Trim the clip.')
+    );
+  }
+  return undefined;
+}
+
 /**
  * Refuse a split edit export can't render: one with no clip right before it,
  * one next to a transition or a speed change, or one that needs picture its
@@ -608,6 +635,71 @@ function segPath(dir: string, index: number, clipId: string, tag?: string): stri
   );
 }
 
+interface FrameWindow {
+  windowSec: number;
+  stillAtSourceSec: number;
+}
+
+function frameInput(info: MediaInfo, sourceInSec: number, windowSec: number) {
+  const seek = floorUs(sourceInSec + windowSec);
+  // Undo each source's seek in its own stream ticks, leaving the timestamps
+  // that export's seek to its in-point would have produced.
+  return {
+    args: ['-noaccurate_seek', ...seekInputArgs(info, seek)],
+    restore: `setpts=PTS+round(${seek}/TB)-round(${floorUs(sourceInSec)}/TB),trim=start=0,`,
+  };
+}
+
+/** Stack the pictures on the canvas frame grid before retiming, fades and
+ *  captions. Input 1 is then the muted video, ahead of any extra audio input. */
+function pictureGeometry(
+  comp: Composition,
+  clip: Clip,
+  ctx: CompileContext,
+  preview?: FrameWindow,
+): { chain: string; bottomArgs: string[] } {
+  const { width, height, fps, background } = comp;
+  const bottom = clip.kind === 'media' ? clip.bottom : undefined;
+  // When one seek lands between frames, vstack would discard the other
+  // panel's first frames until both are available. Hold each first frame
+  // back to zero, except on a preview window starting later in the clip.
+  const start = bottom && !preview?.windowSec ? ':start_time=0' : '';
+  const normalize = ['setsar=1', `fps=${fps}${start}`, 'format=yuv420p'];
+  const primary = (canvas: Composition): string =>
+    [...clipFramingFilters(canvas, clip, preview?.stillAtSourceSec), ...normalize].join(',');
+  if (clip.kind !== 'media' || !bottom) return { chain: primary(comp), bottomArgs: [] };
+
+  const info = ctx.media.get(bottom.mediaId);
+  const issue =
+    splitScreenIssue(clip, ctx.media.get(clip.mediaId)) ?? splitScreenIssue(clip, info, bottom);
+  if (issue || !info) throw new CompileError(`Cannot stack clip "${clip.id}". ${issue}`);
+  if (width % 2 || height % 2 || height < 4) {
+    throw new CompileError(
+      'Split screen needs even canvas dimensions and at least 4 pixels of height.',
+    );
+  }
+  // Each panel needs an even height in 4:2:0. Give the lower one any remainder.
+  const topHeight = Math.floor(height / 4) * 2;
+  const lower = framingFilters(
+    { fit: 'cover', scale: 1, x: 0.5, y: 0.5 },
+    width,
+    height - topHeight,
+    background,
+    fps,
+  );
+  const sourceInSec = Math.max(0, floorUs(clip.sourceInSec + bottom.offsetSec));
+  const input = preview
+    ? frameInput(info, sourceInSec, preview.windowSec)
+    : { args: seekInputArgs(info, sourceInSec), restore: '' };
+  return {
+    bottomArgs: input.args,
+    chain:
+      `${primary({ ...comp, height: topHeight })}[top];` +
+      `[1:v]${input.restore}${[...lower, ...normalize].join(',')}[bottom];` +
+      '[top][bottom]vstack',
+  };
+}
+
 /**
  * A clip's segment filters after its input: the video chain (framing onto the
  * canvas, a text clip's own text, effects, then the text over it) and the audio
@@ -622,8 +714,8 @@ function clipChains(
   ctx: CompileContext,
   overlays: TextClip[],
   fadeSuppress: FadeSuppression = { in: false, out: false },
-  stillAtSourceSec?: number,
-): { chain: string; audio: string[]; textFiles: StepSideFile[] } {
+  preview?: FrameWindow,
+): { chain: string; bottomArgs: string[]; audio: string[]; textFiles: StepSideFile[] } {
   const outDur = outputDuration(clip);
   const { fps } = comp;
   const { video: fx, audio } = effectFilters(clip, outDur, fps, fadeSuppress);
@@ -688,15 +780,8 @@ function clipChains(
     fx.push(...drawn.filters);
   }
 
-  // Geometry first: frame onto the canvas, square pixels, lock fps. (No-op-ish
-  // for generated sources that are already canvas-sized, but keeps the chain uniform.)
-  const geometry = [
-    ...clipFramingFilters(comp, clip, stillAtSourceSec),
-    'setsar=1',
-    `fps=${fps}`,
-    'format=yuv420p',
-  ];
-  return { chain: [...geometry, ...fx].join(','), audio, textFiles };
+  const { chain, bottomArgs } = pictureGeometry(comp, clip, ctx, preview);
+  return { chain: [chain, ...fx].join(','), bottomArgs, audio, textFiles };
 }
 
 /**
@@ -725,6 +810,7 @@ function buildSegmentStep(
   const out = segPath(ctx.dir, index, clip.id, ctx.tag);
   const {
     chain: videoChain,
+    bottomArgs,
     audio: afx,
     textFiles,
   } = clipChains(comp, clip, index, ctx, overlays, fadeSuppress);
@@ -738,7 +824,10 @@ function buildSegmentStep(
     if (!info)
       throw new CompileError(`No media registered for "${clip.mediaId}" (clip "${clip.id}").`);
     // Input-seek to the trim in-point; the chain + final -t bound the window.
-    inputArgs.push(...seekInputArgs(info, clip.sourceInSec, { outputSec: outDur, fps }));
+    inputArgs.push(
+      ...seekInputArgs(info, clip.sourceInSec, { outputSec: outDur, fps }),
+      ...bottomArgs,
+    );
     videoSource = '[0:v]';
     if (info.hasAudio) {
       audioSource = '0:a';
@@ -749,7 +838,7 @@ function buildSegmentStep(
         '-i',
         `anullsrc=channel_layout=stereo:sample_rate=${SAMPLE_RATE}`,
       );
-      audioSource = '1:a';
+      audioSource = clip.bottom ? '2:a' : '1:a';
     }
   } else if (clip.kind === 'color') {
     inputArgs.push(
@@ -928,13 +1017,21 @@ function buildSplitSegmentStep(
   const soundSec = clipDuration(clip);
   const pictureSec = clipDuration(picture);
   const out = segPath(ctx.dir, index, clip.id, ctx.tag);
-  const { chain, textFiles } = clipChains(comp, picture, index, ctx, overlays, fadeSuppress);
+  const { chain, bottomArgs, textFiles } = clipChains(
+    comp,
+    picture,
+    index,
+    ctx,
+    overlays,
+    fadeSuppress,
+  );
   const { audio: afx } = effectFilters(clip, soundSec, comp.fps, fadeSuppress);
 
   const inputArgs = seekInputArgs(info, picture.sourceInSec, {
     outputSec: pictureSec,
     fps: comp.fps,
   });
+  inputArgs.push(...bottomArgs);
   let audioSource = '0:a';
   if (!info.hasAudio) {
     inputArgs.push(
@@ -943,10 +1040,10 @@ function buildSplitSegmentStep(
       '-i',
       `anullsrc=channel_layout=stereo:sample_rate=${SAMPLE_RATE}`,
     );
-    audioSource = '1:a';
+    audioSource = picture.bottom ? '2:a' : '1:a';
   } else if (picture.sourceInSec !== clip.sourceInSec) {
     inputArgs.push('-ss', String(clip.sourceInSec), '-i', info.path);
-    audioSource = '1:a';
+    audioSource = picture.bottom ? '2:a' : '1:a';
   }
   const audioChain = [
     ...(info.hasAudio ? [GAPLESS_SOUND] : []),
@@ -1707,40 +1804,42 @@ export function buildFrameAtPlan(
     // time. Rounded down, to the microsecond, so the seek never passes the
     // clip's last frame or its out-point.
     const local = floorUs(clamped * speedFactor(clip.effects));
-    const seek = floorUs(clip.sourceInSec + Math.max(0, local - FRAME_PREROLL_SEC));
+    const windowSec = Math.max(0, local - FRAME_PREROLL_SEC);
+    const input = frameInput(info, clip.sourceInSec, windowSec);
     // The first canvas frame at or after the frame's time (`trim` rounds an
     // off-grid start to the nearest frame, which could be the one before), but
     // no later than the segment's last frame: encoding to the clip's length
     // keeps round(length x fps) frames.
     const lastIndex = Math.max(0, Math.round(outDur * comp.fps) - 1);
     const firstFrame = Math.min(Math.ceil(clamped * comp.fps - 1e-6), lastIndex) / comp.fps;
-    const { chain, textFiles } = clipChains(
+    const { chain, bottomArgs, textFiles } = clipChains(
       comp,
       clip,
       index,
       ctx,
       overlays,
       undefined,
-      // A moving zoom is framed as it stands on the source frame export shows
-      // at `firstFrame`: the chain locks the source to the canvas rate before
-      // the speed change, whose `setpts` truncates each frame's retimed
-      // timestamp to a whole frame and whose `fps` keeps the last frame on it.
-      clip.sourceInSec +
-        (Math.ceil((Math.round(firstFrame * comp.fps) + 1) * speedFactor(clip.effects) - 1e-9) -
-          1) /
-          comp.fps,
+      {
+        windowSec,
+        // A moving zoom is framed as it stands on the source frame export shows
+        // at `firstFrame`: the chain locks the source to the canvas rate before
+        // the speed change, whose `setpts` truncates each frame's retimed
+        // timestamp to a whole frame and whose `fps` keeps the last frame on it.
+        stillAtSourceSec:
+          clip.sourceInSec +
+          (Math.ceil((Math.round(firstFrame * comp.fps) + 1) * speedFactor(clip.effects) - 1e-9) -
+            1) /
+            comp.fps,
+      },
     );
     const frameStep: FfmpegStep = {
       label,
       args: [
         '-y',
-        '-noaccurate_seek',
-        ...seekInputArgs(info, seek),
+        ...input.args,
+        ...bottomArgs,
         '-filter_complex',
-        // The seek shifted timestamps by (in-point + local) in whole stream
-        // ticks; shifting back by the same rounding leaves them as export's
-        // seek to the in-point does, tick for tick.
-        `[0:v]setpts=PTS+round(${seek}/TB)-round(${floorUs(clip.sourceInSec)}/TB),trim=start=0,${chain},trim=start=${firstFrame}[v]`,
+        `[0:v]${input.restore}${chain},trim=start=${firstFrame}[v]`,
         ...['-map', '[v]', '-an', '-frames:v', '1', '-q:v', '2'],
         ctx.output,
       ],

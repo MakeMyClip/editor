@@ -1807,6 +1807,48 @@ select.form-input {
   color: var(--text);
 }
 
+.ci-short .cap-row-label {
+  width: 6rem;
+  color: var(--text-2);
+}
+
+.ci-short .ci-short-name {
+  background: var(--bg);
+}
+
+.ci-short select {
+  appearance: auto;
+  font-family: inherit;
+}
+
+.ci-layouts .cap-seg {
+  flex: 1;
+  padding: 0.45rem 0.1rem;
+}
+
+.ci-layouts .cap-seg::before {
+  content: "";
+  display: block;
+  margin: 0 auto 0.3rem;
+  width: 1rem;
+  height: 1.45rem;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  background: var(--text-3);
+}
+
+.ci-layouts [data-layout="blur"]::before {
+  background: linear-gradient(var(--border-2) 28%, currentColor 28% 72%, var(--border-2) 72%);
+}
+
+.ci-layouts [data-layout="split"]::before {
+  background: linear-gradient(var(--accent-hi) 47%, var(--bg-1) 47% 53%, currentColor 53%);
+}
+
+.ci-short .btn-primary {
+  align-self: stretch;
+}
+
 /* Clip inspector: framing sliders and a row of actions. */
 .ci-slider {
   display: flex;

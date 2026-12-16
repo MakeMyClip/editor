@@ -179,6 +179,21 @@ describe('compileExport', () => {
       /is a source of clip a/,
     );
     expect(compileExport(comp, media, '/media/b.mp4').output).toBe('/media/b.mp4');
+    const stacked = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'a',
+          mediaId: M,
+          startSec: 0,
+          sourceOutSec: 2,
+          bottom: { mediaId: unused, offsetSec: 0 },
+        }),
+      },
+    ]);
+    expect(() => compileExport(stacked, media, '/media/b.mp4')).toThrow(/is a source of clip a/);
   });
 
   it.skipIf(process.platform === 'win32')(

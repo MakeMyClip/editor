@@ -240,6 +240,9 @@ export const MediaClipSchema = z.object({
   kind: z.literal('media'),
   ...clipCommon,
   mediaId: MediaIdSchema,
+  /** A muted lower panel. Its time is the primary source time plus this offset,
+   * so cuts, splits and trims move both recordings together. */
+  bottom: z.object({ mediaId: MediaIdSchema, offsetSec: z.number() }).optional(),
   sourceInSec: z.number().nonnegative().default(0),
   sourceOutSec: z.number().positive(),
   /**
@@ -252,6 +255,18 @@ export const MediaClipSchema = z.object({
   pictureOffsetSec: z.number().min(-MAX_SPLIT_EDIT_SEC).max(MAX_SPLIT_EDIT_SEC).optional(),
 });
 export type MediaClip = z.infer<typeof MediaClipSchema>;
+
+export function* mediaInputs(
+  comp: Composition,
+): Generator<{ clipId: string; mediaId: MediaClip['mediaId'] }> {
+  for (const track of comp.tracks) {
+    for (const clip of track.clips) {
+      if (clip.kind !== 'media') continue;
+      yield { clipId: clip.id, mediaId: clip.mediaId };
+      if (clip.bottom) yield { clipId: clip.id, mediaId: clip.bottom.mediaId };
+    }
+  }
+}
 
 /** A word of a text clip and when it is spoken, in seconds from the clip's
  *  start (before it, for a word spoken before a split). */

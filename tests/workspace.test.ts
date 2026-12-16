@@ -16,7 +16,7 @@ import { appendOp } from '../src/session/store.js';
 import { emptyComposition } from '../src/timeline/composition.js';
 import { applyOps, mediaClip, videoTrack } from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
-import { makeVerbContext } from '../src/ui/timeline-tools.js';
+import { confinedMediaMap, makeVerbContext } from '../src/ui/timeline-tools.js';
 import { TOOL_REGISTRY } from '../src/ui/tool-registry.js';
 import {
   getWorkspace,
@@ -128,6 +128,20 @@ describe('the agent/UI ingest surfaces are gated', () => {
       await expect(makeVerbContext().analyzeSilence(comp, 'c1')).rejects.toBeInstanceOf(
         WorkspaceBoundaryError,
       );
+      const stacked = applyOps(emptyComposition(), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({
+            mediaId: 'm_bbbbbbbbbbbb' as MediaId,
+            startSec: 0,
+            sourceOutSec: 2,
+            bottom: { mediaId: M, offsetSec: 0 },
+          }),
+        },
+      ]);
+      await expect(confinedMediaMap(stacked)).rejects.toBeInstanceOf(WorkspaceBoundaryError);
     } finally {
       await rm(outside, { recursive: true, force: true });
     }

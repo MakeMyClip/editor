@@ -25,7 +25,7 @@ import { useSession } from './hooks/useSession.js';
 import { useSessionSafety } from './hooks/useSessionSafety.js';
 import { useTimeline } from './hooks/useTimeline.js';
 import { useTimelines } from './hooks/useTimelines.js';
-import { findClip, mediaNames, nextClipOnTrack } from './lib/composition.js';
+import { bottomVideos, findClip, mediaNames, nextClipOnTrack } from './lib/composition.js';
 import { MAIN_TIMELINE, nextShortId, withTimeline } from './lib/timelines.js';
 import { applyTimelineVerbs, type Verb } from './lib/verbs.js';
 
@@ -64,6 +64,11 @@ export function App() {
     selectedId === null ? null : (session.entries.find((e) => e.id === selectedId) ?? null);
   const selected = selectedClipId === null ? null : findClip(composition, selectedClipId);
   const names = useMemo(() => mediaNames(session.entries), [session.entries]);
+  const primaryId = selected?.clip.kind === 'media' ? selected.clip.mediaId : null;
+  const cameras = useMemo(
+    () => (primaryId ? bottomVideos(session.entries, primaryId) : []),
+    [session.entries, primaryId],
+  );
   const freeShortId = nextShortId(timelines.map((t) => t.id));
 
   // Each timeline has its own clips and length, so switching starts clean.
@@ -113,8 +118,8 @@ export function App() {
     }
   }
 
-  /** Make a short on timeline `id` and open it; false when it couldn't be made. */
-  async function handleMakeShort(id: string, verb: Verb): Promise<boolean> {
+  /** Return errors to the short controls so they stay visible beside the selection. */
+  async function handleMakeShort(id: string, verb: Verb): Promise<string | null> {
     setVerbBusy(true);
     setVerbError(null);
     try {
@@ -125,10 +130,9 @@ export function App() {
         kind: warnings.length > 0 ? 'warn' : 'info',
         lines: [`Made ${id}.`, ...warnings],
       });
-      return true;
+      return null;
     } catch (err) {
-      setVerbError(err instanceof Error ? err.message : String(err));
-      return false;
+      return err instanceof Error ? err.message : String(err);
     } finally {
       setVerbBusy(false);
     }
@@ -362,6 +366,7 @@ export function App() {
                 timeline={timeline}
                 clip={selected.clip}
                 mediaNames={names}
+                cameras={cameras}
                 playheadSec={playheadSec}
                 hasNext={nextClipOnTrack(selected.track, selected.clip) !== null}
                 canvasFit={composition.fit}

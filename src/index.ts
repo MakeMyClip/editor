@@ -293,6 +293,7 @@ export {
   planShort,
   SHORT_LEAD_SEC,
   ShortError,
+  ShortLayoutSchema,
   type ShortPiece,
   type ShortPlan,
   type ShortRange,
