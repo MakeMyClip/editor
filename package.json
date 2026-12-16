@@ -46,7 +46,7 @@
   "files": [
     "dist",
     "README.md",
-    "skills/editor/SKILL.md",
+    "skills/editor",
     "LICENSE"
   ],
   "publishConfig": {
