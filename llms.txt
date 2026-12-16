@@ -39,6 +39,7 @@
 ## How to install
 
 - Claude Code skill: `npx skills add MakeMyClip/editor`, or as a plugin: `/plugin marketplace add MakeMyClip/editor` then `/plugin install makemyclip-editor@makemyclip`
+- Google Antigravity plugin: `agy plugin install https://github.com/MakeMyClip/editor`
 - CLI: `npm i -g @makemyclip/editor` then `clip --help`
 - Browser UI: `clip ui` (opens http://127.0.0.1:5573)
 - MCP server: `npx -y @makemyclip/editor mcp` (stdio), with `MAKEMYCLIP_WORKSPACE` set to the media folder
@@ -78,7 +79,7 @@ Plus session meta-ops not in the tool registry: snapshot, undo, inspect, delete.
 ## Documentation
 
 - [README](https://github.com/MakeMyClip/editor/blob/main/README.md): features, install, quick start, comparison table, Q&A
-- [SKILL.md](https://github.com/MakeMyClip/editor/blob/main/skills/editor/SKILL.md): the Codex and Claude Code skill, with every command and its JSON output
+- [Editor skill](https://github.com/MakeMyClip/editor/blob/main/skills/editor/SKILL.md) for Antigravity, Codex and Claude Code, with links to the command references
 - [AGENTS.md](https://github.com/MakeMyClip/editor/blob/main/AGENTS.md): contribution conventions, project shape, non-negotiables
 - [CONTRIBUTING.md](https://github.com/MakeMyClip/editor/blob/main/CONTRIBUTING.md): branch / commit / PR policy
 - [docs/ROADMAP.md](https://github.com/MakeMyClip/editor/blob/main/docs/ROADMAP.md): v1 tool roadmap

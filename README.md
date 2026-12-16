@@ -96,6 +96,15 @@ codex plugin marketplace add MakeMyClip/editor
 codex plugin add makemyclip-editor@makemyclip
 ```
 
+**As a Google Antigravity plugin**
+
+```bash
+agy plugin install https://github.com/MakeMyClip/editor
+agy plugin list
+```
+
+Check that `makemyclip-editor` lists the `editor` skill. With Node 24 or later installed, try asking Antigravity “Cut the pauses from talk.mp4 and export a new MP4.” The skill runs the CLI directly and needs no MCP setup. For speech captions, follow the local transcription instructions below.
+
 **As a CLI** (for scripts and CI):
 
 ```bash
