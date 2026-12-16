@@ -25,8 +25,12 @@
   }
   .reply p { display: flex; gap: 16px; align-items: baseline; }
   .reply p::before { content: '\2713'; color: #4ade80; font-weight: 700; }
-  .badges { margin-top: auto; display: flex; gap: 12px; }
-  .badge { background: #323b4e; border-radius: 999px; padding: 10px 26px; }
+  .badges { margin-top: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+  .clients { display: flex; gap: 12px; }
+  .badge {
+    background: #3b4456; border: 1px solid #505a70; color: #dfe5f2;
+    border-radius: 999px; padding: 8px 15px; font-size: 30px; font-weight: 400; line-height: 37px;
+  }
   .shots { display: flex; flex-direction: column; gap: 14px; }
   .shots img { display: block; width: 100%; border-radius: 14px; }
 </style>
@@ -39,8 +43,11 @@
       <p>Added 6 captions from the transcript</p>
     </div>
     <div class="badges">
-      <span class="badge">Claude</span><span class="badge">Codex</span>
-      <span class="badge">Cursor</span><span class="badge">Free</span>
+      <span class="badge">ChatGPT desktop (local Codex)</span>
+      <div class="clients">
+        <span class="badge">Claude</span><span class="badge">Codex</span>
+        <span class="badge">Cursor</span><span class="badge">Free</span>
+      </div>
     </div>
   </section>
   <section class="shots">
