@@ -4,6 +4,22 @@ import { MediaIdSchema, makeMediaId } from '../src/timeline/schema.js';
 import { IngestInput } from '../src/tools/ingest.js';
 
 describe('parseProbeOutput', () => {
+  it('reads the first complete rate token and its channel layout', () => {
+    const probe = parseProbeOutput(
+      [
+        'Stream #0:0: Video: h264, 320x180, ... fps, 29.97 fps, 30 tbr',
+        'Stream #0:1: Audio: aac, tag1234567 Hz, mono, 48000 Hz, 5.1(side), fltp',
+      ].join('\n'),
+    );
+    expect(probe.video?.fps).toBe(29.97);
+    expect(probe.audio).toEqual({ codec: 'aac', sampleRate: 48000, channels: '5.1(side)' });
+  });
+
+  it.each([500, 1_024_000])('reads a mono WAV at %i Hz', (sampleRate) => {
+    const probe = parseProbeOutput(`Stream #0:0: Audio: pcm_s16le, ${sampleRate} Hz, mono, s16`);
+    expect(probe.audio).toEqual({ codec: 'pcm_s16le', sampleRate, channels: 'mono' });
+  });
+
   it('parses a standard mp4 with video + audio', () => {
     const stderr = `
 Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'test.mp4':

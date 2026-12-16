@@ -120,11 +120,18 @@ const FIELDS = {
  * or too short to measure) parses to null, as does stderr with no block.
  */
 export function parseLoudnormJson(stderr: string): LoudnormMeasurement | null {
-  const match = /\{[^{}]*"input_i"[^{}]*\}/.exec(stderr);
-  if (!match) return null;
+  // Scan each flat block once, even when stderr contains repeated field names.
+  let measurement: string | undefined;
+  for (const [block] of stderr.matchAll(/\{[^{}]*\}/g)) {
+    if (/"input_i"\s*:/.test(block)) {
+      measurement = block;
+      break;
+    }
+  }
+  if (!measurement) return null;
   let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(match[0]) as Record<string, unknown>;
+    raw = JSON.parse(measurement) as Record<string, unknown>;
   } catch {
     return null;
   }

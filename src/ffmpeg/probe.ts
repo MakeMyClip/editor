@@ -116,7 +116,7 @@ function parseVideoStream(stderr: string): VideoStream | null {
       .match(/(?<!\w)([1-9]\d{0,4})x([1-9]\d{0,4})(?!\w)/);
     // fps appears as "30 fps" or "29.97 fps" — take the first match since
     // ffmpeg may also print "tbr" with a similar shape but a different keyword.
-    const fps = line.match(/([\d.]+)\s+fps\b/)?.[1];
+    const fps = line.match(/(?:^|[\s,])(\d+(?:\.\d+)?)\s+fps\b/)?.[1];
 
     if (!codec || !dims?.[1] || !dims[2]) continue;
 
@@ -135,18 +135,17 @@ function parseAudioStream(stderr: string): AudioStream | null {
     if (!/Stream\s+#\d+:\d+/.test(line) || !/\bAudio:/.test(line)) continue;
 
     const codec = line.match(/Audio:\s+([a-z0-9_]+)/i)?.[1];
-    const sampleRate = line.match(/(\d{4,6})\s*Hz/)?.[1];
-    // Channels are always listed right after "<rate> Hz, " so we anchor the
-    // match there. Without the anchor the bare-digit alternative happily eats
-    // the sample rate itself ("48000") and we'd never reach "stereo".
-    const channels = line.match(/\d+\s*Hz,\s*((?:mono|stereo|[\d.]+)(?:\([^)]+\))?)/)?.[1];
+    // Read the layout after the same complete rate token, never a numeric suffix.
+    const rate = line.match(
+      /(?:^|[\s,])(\d{1,10})\s*Hz\b(?:,\s*((?:mono|stereo|[\d.]+)(?:\([^)]+\))?))?/,
+    );
 
     if (!codec) continue;
 
     return {
       codec,
-      sampleRate: sampleRate ? Number(sampleRate) : 0,
-      channels: channels ?? 'unknown',
+      sampleRate: rate ? Number(rate[1]) : 0,
+      channels: rate?.[2] ?? 'unknown',
     };
   }
   return null;

@@ -38,6 +38,12 @@ const PKG = {
 };
 
 describe('waitForNpmVersion', () => {
+  it('keeps the entire package identifier in one URL segment', async () => {
+    const npm = fakeNpm([200]);
+    await waitForNpmVersion({ ...PKG, ...npm, identifier: '@scope/sub/name' });
+    expect(npm.urls).toEqual(['https://registry.npmjs.org/@scope%2fsub%2fname/0.5.0']);
+  });
+
   it('polls the version metadata until npm serves it', async () => {
     const npm = fakeNpm([404, 404, 200]);
     await waitForNpmVersion({ ...PKG, ...npm, intervalMs: 20_000 });

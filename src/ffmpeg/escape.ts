@@ -47,9 +47,10 @@ export class ConcatPathError extends Error {
 // The option parser trims unescaped whitespace at both ends of a value, so
 // edge whitespace is escaped along with the characters it treats as syntax.
 function escapeOptionValue(value: string): string {
-  return value
-    .replace(/[\\':]/g, '\\$&')
-    .replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, (run) => run.replace(/[\s\S]/g, '\\$&'));
+  const escaped = value.replace(/[\\':]/g, '\\$&');
+  return escaped.replace(/[ \t\n\r]+/g, (run, offset: number) =>
+    offset === 0 || offset + run.length === escaped.length ? run.replace(/[\s\S]/g, '\\$&') : run,
+  );
 }
 
 // Inside '…' nothing is special, not even a backslash, so a literal quote has

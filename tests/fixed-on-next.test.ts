@@ -4,6 +4,11 @@ import { closingRefs } from '../scripts/fixed-on-next.js';
 const REPO = 'MakeMyClip/editor';
 
 describe('closingRefs', () => {
+  it('keeps visible references after line breaks inside consecutive HTML comments', () => {
+    const body = 'Fixes #1 <!-- Closes #2\r --> Fixes #3 <!--\nFixes #4 --> Closes #5';
+    expect(closingRefs(body, REPO)).toEqual([1, 3, 5]);
+  });
+
   it('reads every closing keyword, any case, with or without a colon', () => {
     const body = [
       'Closes #1',
