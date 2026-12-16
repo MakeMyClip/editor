@@ -23,7 +23,7 @@ editor/
 │   ├── cli-timeline.ts  # `clip timeline …` subcommands
 │   └── index.ts      # library exports (package `main`)
 ├── tests/
-├── SKILL.md          # Claude Code skill: triggers + shell-out instructions
+├── skills/editor/SKILL.md  # Codex and Claude Code skill: triggers + shell-out instructions
 ├── AGENTS.md
 ├── CONTRIBUTING.md
 ├── CLAUDE.md
@@ -92,7 +92,7 @@ Each tool lives in `src/tools/<name>.ts` and exports:
 - A **Zod input schema** (`FooInput`) — validates arguments at the boundary
 - A **handler function** (`foo(input) -> Promise<FooResult>`) — does the work, returns a typed result
 - The CLI wires tools into subcommands in `src/cli.ts` (`clip timeline …` in `src/cli-timeline.ts`); the UI exposes them through `src/ui/tool-registry.ts`
-- The skill (`SKILL.md`) instructs Claude Code to invoke them via `npx -y @makemyclip/editor <tool>`
+- The [editor skill](./skills/editor/SKILL.md) instructs Codex and Claude Code to invoke them via `npx -y @makemyclip/editor <tool>`
 
 Rules:
 - One tool per file.

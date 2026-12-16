@@ -78,7 +78,7 @@ Plus session meta-ops not in the tool registry: snapshot, undo, inspect, delete.
 ## Documentation
 
 - [README](https://github.com/MakeMyClip/editor/blob/main/README.md): features, install, quick start, comparison table, Q&A
-- [SKILL.md](https://github.com/MakeMyClip/editor/blob/main/SKILL.md): the Claude Code skill, with every command and its JSON output
+- [SKILL.md](https://github.com/MakeMyClip/editor/blob/main/skills/editor/SKILL.md): the Codex and Claude Code skill, with every command and its JSON output
 - [AGENTS.md](https://github.com/MakeMyClip/editor/blob/main/AGENTS.md): contribution conventions, project shape, non-negotiables
 - [CONTRIBUTING.md](https://github.com/MakeMyClip/editor/blob/main/CONTRIBUTING.md): branch / commit / PR policy
 - [docs/ROADMAP.md](https://github.com/MakeMyClip/editor/blob/main/docs/ROADMAP.md): v1 tool roadmap

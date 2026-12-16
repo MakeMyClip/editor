@@ -388,4 +388,4 @@ That's it. Or, as a Claude Code plugin: `/plugin marketplace add MakeMyClip/edit
 
 ## License
 
-MIT. See [LICENSE](./LICENSE).
+MIT. See [LICENSE](https://github.com/MakeMyClip/editor/blob/main/LICENSE).
