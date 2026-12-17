@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clipLabel, mediaNames } from '../src/ui/web/src/lib/composition.js';
+import { bottomVideos, clipLabel, mediaNames } from '../src/ui/web/src/lib/composition.js';
 import type { Clip, SessionEntry } from '../src/ui/web/src/types.js';
 
 function ingest(mediaId: string, path: string): SessionEntry {
@@ -51,6 +51,38 @@ describe('mediaNames', () => {
       },
     ]);
     expect(names.size).toBe(0);
+  });
+});
+
+describe('bottomVideos', () => {
+  it('removes a camera when the same path is re-ingested as audio only', () => {
+    const path = '/work/camera.mp4';
+    const original = ingest('cam', path);
+    original.result.ref = { path, video: { width: 640, height: 360 } };
+    const replacement = ingest('cam', path);
+    replacement.result.ref = { path, video: null, audio: { channels: 2 } };
+    expect(bottomVideos([original, replacement], 'speaker')).toEqual([]);
+  });
+
+  it('offers each imported second camera once and keeps the original path', () => {
+    function video(id: string, path: string, isImage = false): SessionEntry {
+      const entry = ingest(id, path);
+      entry.result.ref = { path, video: { width: 640, height: 360 }, isImage };
+      return entry;
+    }
+    const camera = video('cam', '/work/imports/2e0d99ef-camera.mov');
+    const entries = [
+      video('speaker', '/work/main.mp4'),
+      camera,
+      ingest('music', '/work/music.mp3'),
+      video('still', '/work/photo.jpg', true),
+      { ...video('output', '/work/out.mp4'), tool: 'trim' },
+      camera,
+    ];
+    expect(bottomVideos(entries, 'speaker')).toEqual([
+      { path: '/work/imports/2e0d99ef-camera.mov', label: 'camera.mov' },
+    ]);
+    expect(bottomVideos([camera], 'cam')).toEqual([]);
   });
 });
 

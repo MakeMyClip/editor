@@ -183,7 +183,7 @@ By contributing, you agree that your contributions will be licensed under the [M
 ## Questions?
 
 - Read [AGENTS.md](./AGENTS.md) for architecture and dev guidelines
-- Read [SKILL.md](./SKILL.md) for the agent-skill contract
+- Read [SKILL.md](./skills/editor/SKILL.md) for the agent-skill contract
 - Open an [issue](https://github.com/MakeMyClip/editor/issues) for discussion
 
 Thanks for contributing to MakeMyClip Editor!

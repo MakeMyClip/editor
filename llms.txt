@@ -26,6 +26,7 @@
 - **Loudness:** `clip timeline loudness -14` normalizes the exported mp4 to -14 LUFS (or `-16` for podcasts) in two passes
 - **Platform targets:** `clip timeline target tiktok|reels|shorts|youtube` (MCP: the `set_target` verb) sets the canvas (1080x1920 cropped to fill, or 1920x1080 with blurred fill for YouTube), the frame rate where the platform asks for one and the editor's -14 LUFS in one undoable edit, and warns when the video runs past a length limit or a frame rate can't be applied; `clip timeline targets <name>` lists each value with the platform page it comes from
 - **Shorts from a long recording:** `clip timeline short best-1 <clipId> <fromIndex> <toIndex>` (MCP: the `make_short` verb) turns a range of transcript words into a 9:16 short on a timeline of its own, captioned and at -14 LUFS, keeping the cuts made on the main timeline; `--timeline <id>` points any command at a short, and `clip timeline export --all <dir>` renders every short. In `clip ui`, Make short works from a transcript selection and each short gets a tab
+- **Short layouts** — use `--layout crop` (default), `--layout blur` or `--layout split --bottom camera-b.mp4 --offset 0.5`. MCP `make_short` accepts `layout`, `bottomPath` and `offsetSec`. The muted bottom recording follows each cut at primary source time plus the offset in seconds. Export split screens as MP4.
 - **Zoom presets:** `clip timeline preset punch-in|push-in|pull-back <fromSec> <toSec>` (MCP: the `apply_preset` verb) zooms over a stretch of the timeline, moving its cuts into nearby pauses; `clip timeline presets` lists when each fits; zooms render in the mp4, not in the pro-editor exports
 - **Name tag and end card:** `clip timeline preset name-tag <fromSec> <toSec> --name N [--role R]` shows who is talking just above the caption line; `clip timeline preset end-card <fromSec> <toSec> --name N [--handle H] [--cta C]` adds a silent full-frame card after the picture (`fromSec` is where the picture ends); the lines come from the user, never made up; MCP: `apply_preset` with `name`, `role`, `handle`, `cta`
 - **Hook title:** `clip timeline preset hook-title|hook-card <fromSec> <toSec> --text T` shows a short's opening line over its first seconds: outlined white capitals at the top, below the feeds' top bar, or yellow capitals on dark boxes, centered; it wraps into up to 3 balanced lines (a line break sets one), the card sits above where a name tag goes when the frame has room for both, and the warnings name other text a hook meets; the text comes from the user, never made up; MCP: `apply_preset` with `text`
@@ -33,12 +34,13 @@
 - **J- and L-cuts:** `clip timeline split-edit <clipId> J|L` (MCP: the `split_edit` verb) lets the sound run across a cut, timed from the transcript; renders in the mp4, not in the pro-editor exports
 - **Cut check:** `clip timeline check --sheet cuts.jpg` flags cuts that may clip a word and writes a contact sheet
 - **Export:** `clip timeline export out.mp4` joins the clips losslessly and encodes once (H.264, AAC at 192 kbps), so a video cut into many clips keeps the quality of one exported whole
-- **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro, DaVinci Resolve) or `--format xmeml` (Premiere Pro; captions as .srt)
+- **Export to pro editors:** `clip timeline export --format fcpxml` (Final Cut Pro) or `--format xmeml` (Premiere Pro, DaVinci Resolve; captions as .srt)
 - Every timeline edit is one undoable step (`clip timeline undo` / `redo`), from the CLI, the MCP server or the browser UI
 
 ## How to install
 
 - Claude Code skill: `npx skills add MakeMyClip/editor`, or as a plugin: `/plugin marketplace add MakeMyClip/editor` then `/plugin install makemyclip-editor@makemyclip`
+- Google Antigravity plugin: `agy plugin install https://github.com/MakeMyClip/editor`
 - CLI: `npm i -g @makemyclip/editor` then `clip --help`
 - Browser UI: `clip ui` (opens http://127.0.0.1:5573)
 - MCP server: `npx -y @makemyclip/editor mcp` (stdio), with `MAKEMYCLIP_WORKSPACE` set to the media folder
@@ -78,7 +80,7 @@ Plus session meta-ops not in the tool registry: snapshot, undo, inspect, delete.
 ## Documentation
 
 - [README](https://github.com/MakeMyClip/editor/blob/main/README.md): features, install, quick start, comparison table, Q&A
-- [SKILL.md](https://github.com/MakeMyClip/editor/blob/main/SKILL.md): the Claude Code skill, with every command and its JSON output
+- [Editor skill](https://github.com/MakeMyClip/editor/blob/main/skills/editor/SKILL.md) for Antigravity, Codex and Claude Code, with links to the command references
 - [AGENTS.md](https://github.com/MakeMyClip/editor/blob/main/AGENTS.md): contribution conventions, project shape, non-negotiables
 - [CONTRIBUTING.md](https://github.com/MakeMyClip/editor/blob/main/CONTRIBUTING.md): branch / commit / PR policy
 - [docs/ROADMAP.md](https://github.com/MakeMyClip/editor/blob/main/docs/ROADMAP.md): v1 tool roadmap

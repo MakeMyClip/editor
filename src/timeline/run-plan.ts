@@ -18,7 +18,7 @@ import {
   type MediaInfo,
   picturesPastHighlightBudget,
 } from './compile.js';
-import type { Composition } from './composition.js';
+import { type Composition, mediaInputs } from './composition.js';
 import { readComposition } from './document-store.js';
 import { buildMediaMap } from './media-registry.js';
 import type { MediaId } from './schema.js';
@@ -267,10 +267,10 @@ function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
   const statOptions = { bigint: true, throwIfNoEntry: false } as const;
   const target = statSync(ctx.output, statOptions);
   const seen = new Set<MediaId>();
-  for (const clip of comp.tracks.flatMap((track) => track.clips)) {
-    if (clip.kind !== 'media' || seen.has(clip.mediaId)) continue;
-    seen.add(clip.mediaId);
-    const info = ctx.media.get(clip.mediaId);
+  for (const { clipId, mediaId } of mediaInputs(comp)) {
+    if (seen.has(mediaId)) continue;
+    seen.add(mediaId);
+    const info = ctx.media.get(mediaId);
     if (!info) continue;
     const source = target && statSync(info.path, statOptions);
     // A different spelling, symlink, or hard link can refer to the same file.
@@ -279,7 +279,7 @@ function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
       (source && source.dev === target.dev && source.ino === target.ino)
     ) {
       throw new CompileError(
-        `The output ${ctx.output} is a source of clip ${clip.id}; export to another path so it isn't overwritten.`,
+        `The output ${ctx.output} is a source of clip ${clipId}; export to another path so it isn't overwritten.`,
       );
     }
   }

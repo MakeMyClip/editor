@@ -50,6 +50,9 @@ export type Verb =
       verb: 'make_short';
       ranges: { clipId: string; fromIndex: number; toIndex: number; transcriptId?: string }[];
       source?: string;
+      layout?: 'crop' | 'blur' | 'split';
+      bottomPath?: string;
+      offsetSec?: number;
       x?: number;
     };
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { clipDuration, clipEndSec, clipLabel } from '../lib/composition.js';
+import { type BottomVideo, clipDuration, clipEndSec, clipLabel } from '../lib/composition.js';
 import type { Verb } from '../lib/verbs.js';
 import type { Clip, Fit } from '../types.js';
 import { FramingSection } from './FramingSection.js';
@@ -44,6 +44,7 @@ export function ClipInspector({
   timeline,
   clip,
   mediaNames,
+  cameras,
   playheadSec,
   hasNext,
   canvasFit,
@@ -61,6 +62,7 @@ export function ClipInspector({
   clip: Clip;
   /** File name of each media id, for the heading of a media clip. */
   mediaNames: ReadonlyMap<string, string>;
+  cameras: BottomVideo[];
   playheadSec: number;
   hasNext: boolean;
   /** The timeline's fit, which a clip without its own follows. */
@@ -73,8 +75,7 @@ export function ClipInspector({
   nextShortId: string;
   /** Resolves to the number of ops applied, or null if the edit failed. */
   onApply: (verbs: Verb[]) => Promise<number | null>;
-  /** Make a short on timeline `id` and open it; resolves false when that failed. */
-  onMakeShort: (id: string, verb: Verb) => Promise<boolean>;
+  onMakeShort: (id: string, verb: Verb) => Promise<string | null>;
   /** Move the playhead to a timeline time. */
   onSeek: (sec: number) => void;
   onClose: () => void;
@@ -206,6 +207,7 @@ export function ClipInspector({
         <TranscriptSection
           timeline={timeline}
           clip={clip}
+          cameras={cameras}
           busy={busy}
           nextShortId={nextShortId}
           onApply={onApply}

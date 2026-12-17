@@ -328,6 +328,11 @@ function assertCarried(clip: Clip): void {
  * cropped in the mp4 but not in the editor.
  */
 function assertFramingCarried(comp: Composition, clip: Clip): void {
+  if (clip.kind === 'media' && clip.bottom) {
+    throw new InterchangeError(
+      `Clip "${clip.id}" uses split screen, which interchange export cannot preserve. Export an MP4 or rebuild the short with crop.`,
+    );
+  }
   const f = clipFraming(comp, clip);
   if (isDefaultFraming(f)) return;
   if (f.motion) {

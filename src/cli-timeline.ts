@@ -53,7 +53,12 @@ import {
   interchangeExtension,
   interchangeFormatFor,
 } from './timeline/interchange.js';
-import { buildMediaMap, buildMediaRefs } from './timeline/media-registry.js';
+import {
+  buildMediaMap,
+  buildMediaRefs,
+  type PreparedMedia,
+  prepareMedia,
+} from './timeline/media-registry.js';
 import { colorClip, mediaClip, textClip } from './timeline/ops.js';
 import { measureSpeechLevels } from './timeline/pauses.js';
 import { PRESET_CATALOG, PresetNameSchema, planPreset, presetEntry } from './timeline/presets.js';
@@ -79,8 +84,19 @@ import {
 import { reviewCuts } from './timeline/review.js';
 import { compileExport, exportTimelines, runPlan } from './timeline/run-plan.js';
 import { MAIN_TIMELINE, TimelineIdSchema } from './timeline/schema.js';
-import { checkShortTimelines, planShort, type ShortRange } from './timeline/shorts.js';
-import { analyzeSilence, DEFAULT_SENSITIVITY, SensitivitySchema } from './timeline/silence.js';
+import {
+  checkShortTimelines,
+  hasSplitPicture,
+  planShort,
+  ShortLayoutSchema,
+  type ShortRange,
+} from './timeline/shorts.js';
+import {
+  analyzeSilence,
+  DEFAULT_SENSITIVITY,
+  detectSilenceGaps,
+  SensitivitySchema,
+} from './timeline/silence.js';
 import { planSplitEdit, SplitEditKindSchema, splitEditOf } from './timeline/split-edit.js';
 import {
   needsRecordedRates,
@@ -135,7 +151,7 @@ Every command works on the main timeline unless --timeline <id> names another
   clip timeline loudness <-14|-16|LUFS|off>
   clip timeline targets [tiktok|reels|shorts|youtube]
   clip timeline target <tiktok|reels|shorts|youtube> [--x 0..1] [--dry-run]
-  clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
+  clip timeline short <id> <clipId> <from> <to> [<clipId> <from> <to> …] [--source T] [--aspect 9:16|1:1|4:5|16:9] [--layout crop|blur|split] [--bottom <file>] [--offset <seconds>] [--x 0..1] [--y 0..1] [--words N] [--no-captions] [--loudness LUFS|off] [--replace] [--dry-run]
   clip timeline list
   clip timeline delete <id>
   clip timeline show
@@ -883,10 +899,36 @@ export async function runTimeline(args: string[]): Promise<void> {
     }
 
     case 'short': {
+      // A misspelled option (including --offset=...) can consume --dry-run as
+      // its value in the shared parser. Refuse it before planning a replacement.
+      const options = [
+        'timeline',
+        'source',
+        'aspect',
+        'layout',
+        'bottom',
+        'offset',
+        'x',
+        'y',
+        'words',
+        'no-captions',
+        'loudness',
+        'replace',
+        'dry-run',
+      ];
+      for (const [index, arg] of args.entries()) {
+        if (!arg.startsWith('--')) continue;
+        const name = arg.slice(2);
+        if (!options.includes(name)) throw new Error(`Unknown short option "--${name}".`);
+        if (BOOLEAN_FLAGS.has(name)) continue;
+        const value = args[index + 1];
+        if (!value?.trim() || value.startsWith('--')) throw new Error(`--${name} needs a value.`);
+      }
       const [id, ...rangeArgs] = positional;
       const usage =
         'Usage: clip timeline short <id> <clipId> <fromIndex> <toIndex> [<clipId> <fromIndex> <toIndex> …] ' +
-        '[--source T] [--aspect 9:16|1:1|4:5|16:9] [--x 0..1] [--y 0..1] [--words N] [--no-captions] ' +
+        '[--source T] [--aspect 9:16|1:1|4:5|16:9] [--layout crop|blur|split] [--bottom <file>] [--offset <seconds>] ' +
+        '[--x 0..1] [--y 0..1] [--words N] [--no-captions] ' +
         '[--loudness LUFS|off] [--replace] [--dry-run]';
       if (!id || rangeArgs.length === 0 || rangeArgs.length % 3 !== 0) throw new Error(usage);
       const target = timelineId(id);
@@ -909,6 +951,12 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (aspect && !aspect.success) {
         throw new Error(`--aspect must be 9:16, 1:1, 4:5 or 16:9, got "${flags.aspect}".`);
       }
+      const layout = ShortLayoutSchema.safeParse(flags.layout ?? 'crop');
+      if (!layout.success) throw new Error('--layout must be crop, blur or split.');
+      const offsetSec = optionalNum('offset', flags.offset);
+      if (offsetSec !== undefined && !Number.isFinite(offsetSec)) {
+        throw new Error('--offset needs a finite number of seconds.');
+      }
       const maxWords = num(flags.words, DEFAULT_CAPTION_WORDS);
       if (!Number.isInteger(maxWords) || maxWords < 1 || maxWords > 12) {
         throw new CaptionError(
@@ -924,12 +972,16 @@ export async function runTimeline(args: string[]): Promise<void> {
         current = emptyComposition();
       }
       const media = await buildMediaMap();
+      let bottom: PreparedMedia | undefined;
       const plan = await planShort(
         current,
         await readComposition(sourceId),
         {
           ranges,
           aspect: aspect?.data,
+          layout: layout.data,
+          bottomPath: flags.bottom,
+          offsetSec,
           x: optionalNum('x', flags.x),
           y: optionalNum('y', flags.y),
           captions: flags['no-captions'] !== 'true',
@@ -939,8 +991,23 @@ export async function runTimeline(args: string[]): Promise<void> {
           replace: flags.replace === 'true',
         },
         {
-          transcript: (comp, clipId, transcriptId) =>
-            storedTranscriptForClip(comp, clipId, media, transcriptId),
+          hasSplitPicture,
+          ingest: async (path) => {
+            bottom = await prepareMedia(path);
+            return bottom;
+          },
+          transcript: async (comp, clipId, transcriptId) => ({
+            ...(await storedTranscriptForClip(comp, clipId, media, transcriptId)),
+            media,
+          }),
+          silenceGaps: (comp, clipId, start, end) => {
+            const clip = findClip(comp, clipId)?.clip;
+            return detectSilenceGaps(
+              clip?.kind === 'media' ? media.get(clip.mediaId) : undefined,
+              start,
+              end,
+            );
+          },
           levels: async (comp, clipId, aroundSec) => {
             const clip = findClip(comp, clipId)?.clip;
             const info = clip?.kind === 'media' ? media.get(clip.mediaId) : undefined;
@@ -951,6 +1018,8 @@ export async function runTimeline(args: string[]): Promise<void> {
       const report = {
         timeline: target,
         source: sourceId,
+        layout: layout.data,
+        ...(bottom && { bottom: { mediaId: bottom.mediaId, offsetSec: offsetSec ?? 0 } }),
         durationSec: plan.durationSec,
         pieces: plan.pieces,
         captions: plan.captions,
@@ -960,6 +1029,7 @@ export async function runTimeline(args: string[]): Promise<void> {
         out({ ...report, applied: false, dryRun: true });
         return;
       }
+      await bottom?.register();
       // The source and transcripts were read outside the write lock; reject if
       // the short's timeline moved since.
       const doc = await mutateComposition(plan.ops, {
@@ -1208,6 +1278,7 @@ export async function runTimeline(args: string[]): Promise<void> {
               endSec: clipEndSec(c),
               durationSec: clipDuration(c),
               label: clipLabel(c),
+              ...(c.kind === 'media' && c.bottom ? { bottom: c.bottom } : {}),
               ...(framing ? { framing } : {}),
               ...splitEditOf(c),
             };
@@ -1235,6 +1306,7 @@ export async function runTimeline(args: string[]): Promise<void> {
           kind: h.clip.kind,
           localOffsetSec: h.localOffsetSec,
           label: clipLabel(h.clip),
+          ...(h.clip.kind === 'media' && h.clip.bottom ? { bottom: h.clip.bottom } : {}),
         })),
       });
       return;

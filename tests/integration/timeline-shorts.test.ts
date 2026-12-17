@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runTimeline } from '../../src/cli-timeline.js';
 import { probe } from '../../src/ffmpeg/probe.js';
 import { listFilters, runFfmpeg } from '../../src/ffmpeg/run.js';
-import { readComposition } from '../../src/timeline/document-store.js';
+import { readSession } from '../../src/session/store.js';
+import { applyVerbs, listTimelines, readComposition } from '../../src/timeline/document-store.js';
 import type { Transcript } from '../../src/timeline/transcript.js';
+import { makeVerbContext } from '../../src/ui/timeline-tools.js';
 
 // A short cut from a 10-minute recording, end to end through the CLI: the
 // source's cuts carry in, the export is 9:16 at -14 LUFS, main is untouched and
@@ -100,6 +102,198 @@ async function storeTranscript(mediaId: string, source: string): Promise<void> {
 }
 
 describe.skipIf(!IS_CI)('shorts against real FFmpeg', () => {
+  it('registers a second recording only after the agent or browser can use it', async () => {
+    const source = join(workspace, 'talk.mp4');
+    const second = join(workspace, 'camera.mp4');
+    for (const file of [source, second]) {
+      await runFfmpeg(['-f', 'lavfi', '-i', 'color=s=320x180:r=30:d=5', '-c:v', 'libx264', file]);
+    }
+    const { clipId, mediaId } = await cli<{ clipId: string; mediaId: string }>([
+      'add-media',
+      source,
+    ]);
+    await storeTranscript(mediaId, source);
+    const before = await readSession();
+    const make = (offsetSec: number) =>
+      applyVerbs(
+        [
+          {
+            verb: 'make_short',
+            layout: 'split',
+            bottomPath: 'camera.mp4',
+            offsetSec,
+            ranges: [{ clipId, fromIndex: 1, toIndex: 3 }],
+            captions: false,
+          },
+        ],
+        makeVerbContext(),
+        'pair',
+      );
+    await expect(make(3)).rejects.toThrow(/bottom video/);
+    expect((await listTimelines()).map(({ id }) => id)).toEqual(['main']);
+    expect(await readSession()).toEqual(before);
+    const { doc } = await make(0.5);
+    const entries = (await readSession()).entries;
+    expect(entries).toHaveLength(before.entries.length + 1);
+    expect(doc.tracks[0]?.clips[0]).toMatchObject({
+      bottom: { mediaId: entries.at(-1)?.result.mediaId, offsetSec: 0.5 },
+    });
+  }, 30_000);
+
+  it('rejects a split that starts before the first picture, even if its audio starts earlier', async () => {
+    const source = join(workspace, 'talk.mp4');
+    const second = join(workspace, 'late.mp4');
+    await runFfmpeg(['-f', 'lavfi', '-i', 'color=s=64x64:r=30:d=4', '-c:v', 'libx264', source]);
+    await runFfmpeg([
+      ...['-f', 'lavfi', '-i', 'color=red:s=64x64:r=30:d=2'],
+      ...['-f', 'lavfi', '-i', 'sine=duration=4'],
+      ...['-vf', 'setpts=PTS+2/TB', '-fps_mode', 'passthrough'],
+      ...['-c:v', 'libx264', '-c:a', 'aac', second],
+    ]);
+    const { clipId, mediaId } = await cli<{ clipId: string; mediaId: string }>([
+      'add-media',
+      source,
+    ]);
+    await storeTranscript(mediaId, source);
+    const args = ['--no-captions', '--layout', 'split', '--bottom', second, '--dry-run'];
+    // Refuse a range entirely before the picture and one that straddles its start.
+    await expect(cli(['short', 'pair', clipId, '0', '0', ...args])).rejects.toThrow(/bottom video/);
+    await expect(cli(['short', 'pair', clipId, '1', '2', ...args])).rejects.toThrow(/bottom video/);
+    // Word 1 starts at 1.2s, with 0.25s lead. Shift its start to the first video frame at 2s.
+    await expect(
+      cli(['short', 'pair', clipId, '1', '2', ...args, '--offset', '1.05']),
+    ).resolves.toMatchObject({ dryRun: true });
+  }, 30_000);
+
+  it('refuses short bottom footage even when its soundtrack continues', async () => {
+    const source = join(workspace, 'talk.mp4');
+    const second = join(workspace, 'second.mp4');
+    await runFfmpeg([
+      '-f',
+      'lavfi',
+      '-i',
+      'color=red:s=320x180:r=30:d=5',
+      '-c:v',
+      'libx264',
+      source,
+    ]);
+    await runFfmpeg([
+      ...['-f', 'lavfi', '-i', 'color=blue:s=320x180:r=10:d=2'],
+      ...['-f', 'lavfi', '-i', 'sine=duration=5'],
+      ...['-c:v', 'libx264', '-c:a', 'aac', second],
+    ]);
+    await cli(['new', '--width', '320', '--height', '180']);
+    const { clipId, mediaId } = await cli<{ clipId: string; mediaId: string }>([
+      'add-media',
+      source,
+    ]);
+    await storeTranscript(mediaId, source);
+    const args = ['--no-captions', '--layout', 'split', '--bottom', second];
+    // Word 1 ends at 1.7s. A 0.3s offset uses the last frame of the 10 fps video.
+    await cli(['short', 'pair', clipId, '1', '1', ...args, '--offset', '0.3']);
+    const before = await readComposition('pair');
+    const session = await readSession();
+    await expect(cli(['short', 'pair', clipId, '1', '3', ...args, '--replace'])).rejects.toThrow(
+      /bottom video/,
+    );
+    expect(await readComposition('pair')).toEqual(before);
+    expect(await readSession()).toEqual(session);
+  }, 30_000);
+
+  it('checks the second video on dry runs and registers it only when building the short', async () => {
+    const source = join(workspace, 'talk.mp4');
+    const second = join(workspace, 'second camera.mp4');
+    for (const [file, color] of [
+      [source, 'red'],
+      [second, 'blue'],
+    ] as const) {
+      await runFfmpeg([
+        '-f',
+        'lavfi',
+        '-i',
+        `color=${color}:s=320x180:r=30:d=5`,
+        '-c:v',
+        'libx264',
+        file,
+      ]);
+    }
+    await cli(['new', '--width', '320', '--height', '180']);
+    const { clipId, mediaId } = await cli<{ clipId: string; mediaId: string }>([
+      'add-media',
+      source,
+    ]);
+    await storeTranscript(mediaId, source);
+    const args = [
+      'short',
+      'pair',
+      clipId,
+      '1',
+      '3',
+      '--no-captions',
+      '--layout',
+      'split',
+      '--bottom',
+      second,
+      '--offset',
+      '-0.5',
+    ];
+    const before = await readSession();
+    // A malformed layout option must not consume --dry-run as its value.
+    await expect(cli([...args.slice(0, -2), '--offset=-0.5', '--dry-run'])).rejects.toThrow(
+      /offset/,
+    );
+    await expect(cli([...args.slice(0, -1), '--dry-run', '--offset', '0'])).rejects.toThrow(
+      /offset/,
+    );
+    expect(await readSession()).toEqual(before);
+    const dry = await cli([...args, '--dry-run']);
+    expect(dry).toMatchObject({ applied: false, layout: 'split', bottom: { offsetSec: -0.5 } });
+    expect(await readSession()).toEqual(before);
+    await cli(args);
+    const shown = await cli(['--timeline', 'pair', 'show']);
+    expect(shown).toMatchObject({
+      exportable: true,
+      tracks: [{ clips: [{ bottom: dry.bottom }] }],
+    });
+    const out = join(workspace, 'pair.mp4');
+    await cli(['--timeline', 'pair', 'export', out]);
+    expect((await probe(out)).durationSec).toBeCloseTo(2.75, 1);
+    await cli(['--timeline', 'pair', 'undo']);
+    expect((await readComposition('pair')).tracks).toHaveLength(0);
+    await cli(['--timeline', 'pair', 'redo']);
+    expect((await readComposition('pair')).tracks[0]?.clips[0]).toMatchObject({
+      bottom: dry.bottom,
+    });
+  }, 30_000);
+
+  it('captions a word timed inside a pause cut from the recording', async () => {
+    const source = join(workspace, 'pause.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', 'color=size=320x180:duration=4'],
+      // A 40 ms click inside the pause is too short to keep as a clip.
+      ...[
+        '-f',
+        'lavfi',
+        '-i',
+        "aevalsrc='0.25*sin(2*PI*220*t)*(not(between(t,1,2.4))+between(t,1.7,1.74))':s=48000:d=4",
+      ],
+      ...['-c:v', 'libx264', '-c:a', 'aac', source],
+    ]);
+    await cli(['new']);
+    const { clipId, mediaId } = await cli<{ clipId: string; mediaId: string }>([
+      'add-media',
+      source,
+    ]);
+    await storeTranscript(mediaId, source);
+    await cli(['silence', clipId]);
+    await cli(['short', 'test', clipId, '0', '3']);
+    const captions = (await readComposition('test')).tracks.find((t) => t.id === 'captions');
+    expect(captions?.clips.flatMap((c) => (c.kind === 'text' ? [c.text] : [])).join(' ')).toBe(
+      'word0 word1 word2 word3',
+    );
+  }, 30_000);
+
   it('cuts a 9:16 short at -14 LUFS from a 10-minute recording, leaving main alone', async () => {
     const source = join(workspace, 'podcast.mp4');
     await tenMinuteRecording(source);

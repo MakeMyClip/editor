@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { BottomVideo } from '../lib/composition.js';
 import { isTimelineId, MAIN_TIMELINE, withTimeline } from '../lib/timelines.js';
 import type { Verb } from '../lib/verbs.js';
 import type { MediaClip } from '../types.js';
 import { Slider } from './FramingSection.js';
+
+const SHORT_LAYOUTS = [
+  { layout: 'crop', label: 'Crop' },
+  { layout: 'blur', label: 'Blurred fill' },
+  { layout: 'split', label: 'Split screen' },
+] as const;
 
 /** Mirrors ClipTranscript in src/timeline/transcript.ts. */
 interface ClipWord {
@@ -28,6 +35,7 @@ interface ClipTranscript {
 export function TranscriptSection({
   timeline,
   clip,
+  cameras,
   busy,
   nextShortId,
   onApply,
@@ -37,12 +45,12 @@ export function TranscriptSection({
   /** The timeline the clip is on, which a short is cut from. */
   timeline: string;
   clip: MediaClip;
+  cameras: BottomVideo[];
   busy: boolean;
   /** A name no timeline uses yet, offered for a new short. */
   nextShortId: string;
   onApply: (verbs: Verb[]) => Promise<number | null>;
-  /** Make a short on timeline `id` and open it; resolves false when that failed. */
-  onMakeShort: (id: string, verb: Verb) => Promise<boolean>;
+  onMakeShort: (id: string, verb: Verb) => Promise<string | null>;
   onSeek: (sec: number) => void;
 }) {
   const [transcript, setTranscript] = useState<ClipTranscript | null>(null);
@@ -53,7 +61,14 @@ export function TranscriptSection({
   // null until the name is edited, so the offered name follows the timelines.
   const [shortName, setShortName] = useState<string | null>(null);
   const [shortX, setShortX] = useState(0.5);
-  const [nameError, setNameError] = useState<string | null>(null);
+  const [layout, setLayout] = useState<(typeof SHORT_LAYOUTS)[number]['layout']>('crop');
+  const [camera, setCamera] = useState<string | null>(null);
+  const [offset, setOffset] = useState('0.00');
+  const [shortError, setShortError] = useState<string | null>(null);
+  const shortAlert = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (shortError) shortAlert.current?.scrollIntoView({ block: 'nearest' });
+  }, [shortError]);
   // Set once the transcript has been asked for; `latest` numbers requests so a
   // response for an older clip window is dropped instead of shown.
   const wanted = useRef(false);
@@ -101,27 +116,40 @@ export function TranscriptSection({
   const inRetake = (index: number): boolean =>
     retakes.some((r) => index >= r.fromIndex && index <= r.toIndex);
   const name = shortName ?? nextShortId;
+  const bottomPath =
+    camera === null && cameras.length === 1
+      ? cameras[0]?.path
+      : cameras.find(({ path }) => path === camera)?.path;
+  const offsetSec = Number(offset);
+  const validOffset =
+    /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(offset.trim()) && Number.isFinite(offsetSec);
+  const splitReady = layout !== 'split' || (bottomPath !== undefined && validOffset);
 
   const makeShort = async (): Promise<void> => {
-    if (from === null || to === null || !transcript) return;
+    if (from === null || to === null || !transcript || !splitReady) return;
     const id = name.trim();
     if (!isTimelineId(id)) {
-      setNameError('Name it with lowercase letters, digits and dashes, like best-1.');
+      setShortError('Name it with lowercase letters, digits and dashes, like best-1.');
       return;
     }
     if (id === MAIN_TIMELINE || id === timeline) {
-      setNameError(`A short needs a name of its own, not ${id}.`);
+      setShortError(`The name "${id}" is reserved. Give the short a name of its own.`);
       return;
     }
-    const made = await onMakeShort(id, {
+    setShortError(null);
+    const failure = await onMakeShort(id, {
       verb: 'make_short',
       ranges: [
         { clipId: clip.id, fromIndex: from, toIndex: to, transcriptId: transcript.transcriptId },
       ],
       source: timeline,
-      x: shortX,
+      layout,
+      ...(layout !== 'blur' && { x: shortX }),
+      ...(layout === 'split' && { bottomPath, offsetSec }),
     });
-    if (made) {
+    if (failure) {
+      setShortError(failure);
+    } else {
       setAnchor(null);
       setFocus(null);
       setShortName(null);
@@ -161,6 +189,7 @@ export function TranscriptSection({
                   className={cls}
                   title={`${w.startSec.toFixed(2)}s`}
                   onClick={(e) => {
+                    setShortError(null);
                     if (e.shiftKey && anchor !== null) {
                       setFocus(w.index);
                     } else {
@@ -227,7 +256,7 @@ export function TranscriptSection({
             ) : null}
           </div>
           {selectedCount > 0 ? (
-            <div className="ci-short">
+            <div className="ci-short" onChange={() => setShortError(null)}>
               <label className="ci-slider">
                 <span className="cap-row-label">Short</span>
                 <input
@@ -235,26 +264,93 @@ export function TranscriptSection({
                   value={name}
                   aria-label="Name of the new short"
                   spellCheck={false}
-                  onChange={(e) => {
-                    setShortName(e.target.value);
-                    setNameError(null);
-                  }}
+                  onChange={(e) => setShortName(e.target.value)}
                 />
               </label>
-              <Slider
-                label="Left–right"
-                value={shortX}
-                min={0}
-                max={1}
-                step={0.01}
-                onChange={setShortX}
-                percent
-              />
-              {nameError ? <div className="form-error">{nameError}</div> : null}
+              <fieldset
+                className="cap-row ci-layouts"
+                aria-label="Short layout"
+                disabled={busy || loading}
+              >
+                {SHORT_LAYOUTS.map((choice) => (
+                  <button
+                    type="button"
+                    key={choice.layout}
+                    className={`cap-seg${layout === choice.layout ? ' is-on' : ''}`}
+                    data-layout={choice.layout}
+                    aria-pressed={layout === choice.layout}
+                    onClick={() => {
+                      setLayout(choice.layout);
+                      setShortError(null);
+                    }}
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </fieldset>
+              {layout !== 'blur' ? (
+                <Slider
+                  label={layout === 'split' ? 'Top framing' : 'Left–right'}
+                  value={shortX}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  onChange={setShortX}
+                  percent
+                />
+              ) : null}
+              {layout === 'split' ? (
+                cameras.length === 0 ? (
+                  <p className="form-hint">Import a second video above to use split screen.</p>
+                ) : (
+                  <>
+                    <label className="ci-slider">
+                      <span className="cap-row-label">Bottom video</span>
+                      <select
+                        className="form-input ci-short-name"
+                        value={bottomPath ?? ''}
+                        disabled={busy || loading}
+                        onChange={(e) => setCamera(e.target.value)}
+                      >
+                        <option value="" disabled>
+                          Choose a video
+                        </option>
+                        {cameras.map(({ path, label }) => (
+                          <option key={path} value={path} title={path}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="ci-slider">
+                      <span className="cap-row-label">Offset (s)</span>
+                      <input
+                        className="form-input ci-short-name"
+                        value={offset}
+                        aria-invalid={!validOffset}
+                        disabled={busy || loading}
+                        onChange={(e) => setOffset(e.target.value)}
+                      />
+                    </label>
+                    {!validOffset ? (
+                      <div className="form-error">Enter seconds, such as 0, 0.5 or -0.5.</div>
+                    ) : null}
+                    <p className="form-hint">
+                      Positive offsets start the bottom video later in its recording. Audio and
+                      captions come from the top video.
+                    </p>
+                  </>
+                )
+              ) : null}
+              {shortError ? (
+                <div className="form-error" role="alert" ref={shortAlert}>
+                  {shortError}
+                </div>
+              ) : null}
               <button
                 type="button"
                 className="btn-primary"
-                disabled={busy || loading}
+                disabled={busy || loading || !splitReady}
                 onClick={() => void makeShort()}
               >
                 Make short from {selectedCount} word{selectedCount === 1 ? '' : 's'}

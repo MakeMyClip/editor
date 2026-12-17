@@ -812,6 +812,20 @@ describe('interchange — refusals', () => {
     refuse(one({ width: 1080, height: 1920 }, { x: 0 }), /reframed/);
   });
 
+  it('refuses to drop the second video in interchange exports even after reframing', () => {
+    const clip = mediaClip({
+      id: 'a',
+      mediaId: A,
+      startSec: 0,
+      sourceOutSec: 3,
+      bottom: { mediaId: B, offsetSec: 0.5 },
+    });
+    const stacked = doc([{ id: 'v0', clips: [clip] }], { fit: 'contain' });
+    for (const format of ['fcpxml', 'xmeml'] as const) {
+      expect(() => exportAs(format, stacked)).toThrow(/split screen.*MP4/i);
+    }
+  });
+
   it('refuses blurred fill on the timeline or a clip, naming the fix for each, in both formats', () => {
     const one = (canvas: Partial<Composition>, transform?: Record<string, unknown>): Composition =>
       doc(

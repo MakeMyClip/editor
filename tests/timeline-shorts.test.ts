@@ -549,6 +549,86 @@ function levelsFrom(spans: [number, number][]): SpeechLevelsLookup {
 }
 
 describe('planShort: edges in the pauses', () => {
+  it('keeps late words in the captions when silence removal already shortened the pauses', async () => {
+    const source = sourceOf([clipOf('a', 0, 1, 0), clipOf('b', 2, 3, 1), clipOf('c', 4, 5, 2)]);
+    const transcript = transcriptOf(M, [
+      [0.1, 1.15],
+      [1.15, 2.05],
+      [2.05, 3.15],
+      [3.15, 4.05],
+      [4.05, 5],
+    ]);
+    const range = { clipId: 'a', fromIndex: 0, toIndex: 3 };
+    const short = await planShort(
+      emptyComposition(),
+      source,
+      { ranges: [range] },
+      {
+        transcript: lookupFor([transcript]),
+        levels: levelsFrom([
+          [0.1, 0.9],
+          [2.1, 3.08],
+          [4.1, 4.8],
+        ]),
+        silenceGaps: async () => [
+          { start: 1, end: 2 },
+          { start: 3, end: 4 },
+        ],
+      },
+    );
+    expect(short.pieces).toEqual([
+      { mediaId: M, sourceInSec: 0.05, sourceOutSec: 1 },
+      { mediaId: M, sourceInSec: 2, sourceOutSec: 3 },
+    ]);
+    const texts = addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []));
+    expect(texts.join(' ')).toBe('w0 w1 w2 w3');
+  });
+
+  it('keeps an early first word when only the clip after the pause plays', async () => {
+    const source = sourceOf([clipOf('a', 0, 1, 0), clipOf('b', 2, 3, 1)]);
+    const transcript = transcriptOf(M, [
+      [0.1, 1.6],
+      [1.6, 2.03],
+      [2.03, 2.8],
+    ]);
+    const short = await planShort(
+      emptyComposition(),
+      source,
+      { ranges: [{ clipId: 'b', fromIndex: 1, toIndex: 2 }] },
+      { transcript: lookupFor([transcript]), silenceGaps: async () => [{ start: 1, end: 2 }] },
+    );
+    expect(addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []))).toEqual([
+      'w1 w2',
+    ]);
+  });
+
+  it('leaves cut speech out if either edge differs or the silence check fails', async () => {
+    const source = sourceOf([clipOf('a', 0, 1, 0), clipOf('b', 2, 3, 1)]);
+    const transcript = transcriptOf(M, [
+      [0.1, 1.1],
+      [1.1, 1.75],
+      [2.1, 2.7],
+    ]);
+    for (const silenceGaps of [
+      async () => [{ start: 1, end: 1.5 }],
+      async () => [{ start: 1.5, end: 2 }],
+      async () => {
+        throw new Error('audio unavailable');
+      },
+    ]) {
+      const short = await planShort(
+        emptyComposition(),
+        source,
+        { ranges: [{ clipId: 'a', fromIndex: 0, toIndex: 2 }] },
+        { transcript: lookupFor([transcript]), silenceGaps },
+      );
+      expect(addedClips(short.ops).flatMap((c) => (c.kind === 'text' ? [c.text] : []))).toEqual([
+        'w0',
+        'w2',
+      ]);
+    }
+  });
+
   const whole = sourceOf([clipOf('c1', 0, 30, 0)]);
   // Word i is spoken from i+0.1 to i+0.9 s; whisper, 0.3 s late as at sentence
   // ends, puts it at [i+0.3, i+1.3), each word running into the next.
@@ -778,6 +858,87 @@ describe('make_short verb', () => {
     verb: 'make_short' as const,
     ranges: [{ clipId: 'c1', fromIndex: 2, toIndex: 4 }],
   };
+
+  const split = { ...verb, layout: 'split' as const, bottomPath: 'camera-b.mp4', offsetSec: 0.5 };
+  const withCamera = (source = whole, durationSec = 6): VerbContext => ({
+    ...ctxFor('best-1', { main: source }),
+    ingest: async (path) => {
+      expect(path).toBe(split.bottomPath);
+      return { mediaId: N, durationSec, hasVideo: true };
+    },
+  });
+
+  it('offers blurred fill directly and keeps it when positioning the picture', async () => {
+    const request = EditableVerbSchema.parse({ ...verb, layout: 'blur', x: 0.5 });
+    const ops = await lowerVerb(emptyComposition(), request, ctxFor('best-1', { main: whole }));
+    expect(applyOps(emptyComposition(), ops).fit).toBe('blur');
+  });
+
+  it('links the muted bottom video to every retained source window, including after a cut', async () => {
+    const source = sourceOf([clipOf('c1', 0, 3.6, 0), clipOf('c2', 4, 30, 3.6)]);
+    const request = EditableVerbSchema.parse(split);
+    const ops = await lowerVerb(emptyComposition(), request, withCamera(source));
+    const doc = applyOps(emptyComposition(), ops);
+    const bottom = { mediaId: N, offsetSec: 0.5 };
+    expect(doc.tracks[0]?.clips).toMatchObject([
+      { mediaId: M, sourceInSec: 2.75, sourceOutSec: 3.6, bottom },
+      { mediaId: M, sourceInSec: 4, sourceOutSec: 5.5, bottom },
+    ]);
+    expect(doc.tracks[1]?.clips.length).toBeGreaterThan(0);
+    expect(source.tracks[0]?.clips[0]).not.toHaveProperty('bottom');
+  });
+
+  it('checks the padded start and the end of the requested bottom recording', async () => {
+    await expect(lowerVerb(emptyComposition(), split, withCamera(whole, 5.99))).rejects.toThrow(
+      /bottom/i,
+    );
+    await expect(
+      lowerVerb(emptyComposition(), { ...split, offsetSec: -2.8 }, withCamera()),
+    ).rejects.toThrow(/bottom/i);
+    const ops = await lowerVerb(emptyComposition(), { ...split, offsetSec: -2.75 }, withCamera());
+    expect(addedClips(ops)[0]).toMatchObject({ bottom: { mediaId: N, offsetSec: -2.75 } });
+  });
+
+  it.each([{ hasVideo: false }, { isStill: true }, { durationSec: 5.49 }])(
+    'refuses to replace a short when the top recording cannot supply the picture (%o)',
+    async (info) => {
+      const ctx = withCamera();
+      await expect(
+        lowerVerb(
+          whole,
+          { ...split, replace: true },
+          {
+            ...ctx,
+            transcript: async (...args) => ({
+              ...(await ctx.transcript(...args)),
+              media: new Map([[M, { path: 'a.mp4', hasAudio: true, durationSec: 6, ...info }]]),
+            }),
+          },
+        ),
+      ).rejects.toThrow(/top video/);
+    },
+  );
+
+  it('refuses missing or irrelevant layout settings and non-video sources', async () => {
+    expect(EditableVerbSchema.safeParse({ ...verb, layout: 'unknown' }).success).toBe(false);
+    for (const request of [
+      { ...verb, layout: 'split' as const },
+      { ...verb, offsetSec: 1 },
+      { ...split, layout: 'blur' as const },
+    ]) {
+      await expect(lowerVerb(emptyComposition(), request, withCamera())).rejects.toThrow(
+        ShortError,
+      );
+    }
+    for (const info of [{ hasVideo: false }, { hasVideo: true, isStill: true }]) {
+      await expect(
+        lowerVerb(emptyComposition(), split, {
+          ...withCamera(),
+          ingest: async () => ({ mediaId: N, durationSec: 8, ...info }),
+        }),
+      ).rejects.toThrow(/video/i);
+    }
+  });
 
   it('lowers to the planned short, cut from main by default', async () => {
     const ops = await lowerVerb(emptyComposition(), verb, ctxFor('best-1', { main: whole }));

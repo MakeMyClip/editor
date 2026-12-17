@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { runFfmpeg } from '../ffmpeg/run.js';
 import {
   captionFonts,
   captionFrameMs,
@@ -9,7 +11,7 @@ import {
   groupCaptions,
   midSentence,
 } from './captions.js';
-import { speedFactor, videoLayers } from './compile.js';
+import { type MediaInfo, speedFactor, splitScreenIssue, videoLayers } from './compile.js';
 import {
   type Clip,
   type Composition,
@@ -22,7 +24,7 @@ import { applyOps, type CompositionOp, mediaClip, textClip, videoTrack } from '.
 import { endInPause, pauseAt, type SpeechLevels, startInPause } from './pauses.js';
 import { type Aspect, canvasFor, planReframe } from './reframe.js';
 import { MAIN_TIMELINE, type MediaId } from './schema.js';
-import { clipWords, type Transcript } from './transcript.js';
+import { clipWords, recoverPauseWords, type Transcript } from './transcript.js';
 
 /**
  * Shorts: a vertical clip cut out of a longer timeline by transcript word ranges,
@@ -64,10 +66,15 @@ export interface ShortRange {
   transcriptId?: string;
 }
 
+export const ShortLayoutSchema = z.enum(['crop', 'blur', 'split']);
+
 export interface ShortRequest {
   /** Played in this order, so a later moment can open the short as its hook. */
   ranges: ShortRange[];
   aspect?: Aspect;
+  layout?: z.infer<typeof ShortLayoutSchema>;
+  bottomPath?: string;
+  offsetSec?: number;
   /** Horizontal position of the picture in the frame: 0 left, 0.5 center, 1 right. */
   x?: number;
   y?: number;
@@ -109,7 +116,7 @@ export type ShortTranscriptLookup = (
   comp: Composition,
   clipId: string,
   transcriptId?: string,
-) => Promise<{ clip: MediaClip; transcript: Transcript }>;
+) => Promise<{ clip: MediaClip; transcript: Transcript; media?: ReadonlyMap<MediaId, MediaInfo> }>;
 
 /** The audio levels of a media clip's source around a time, in source seconds
  *  (runs FFmpeg); null when the source has no sound. */
@@ -122,9 +129,20 @@ export type SpeechLevelsLookup = (
 /** What `planShort` reads beyond the documents. */
 export interface ShortSources {
   transcript: ShortTranscriptLookup;
+  ingest?: (
+    path: string,
+  ) => Promise<{ mediaId: MediaId; durationSec: number } & Partial<MediaInfo>>;
+  hasSplitPicture?: typeof hasSplitPicture;
   /** Moves each edge into the pause the audio shows there. Without it, edges
    *  follow the transcript. */
   levels?: SpeechLevelsLookup;
+  /** Verify gaps against the default silence detector before recovering captions. */
+  silenceGaps?: (
+    comp: Composition,
+    clipId: string,
+    startSec: number,
+    endSec: number,
+  ) => Promise<{ start: number; end: number }[]>;
   mintId?: () => string;
 }
 
@@ -148,7 +166,7 @@ interface WordWindow {
   /** The range's words, by index into its transcript. */
   fromIndex: number;
   toIndex: number;
-  words: { startSec: number; endSec: number }[];
+  words: Transcript['words'];
   /** Padded edges, source seconds. */
   start: number;
   end: number;
@@ -163,9 +181,93 @@ interface Piece extends ShortPiece {
   speed: number;
   sourceClipId: string;
   transcript: Transcript;
-  /** The word ranges the piece plays, which are what it captions, with the
-   *  source window each was cut to. */
-  asked: { fromIndex: number; toIndex: number; start: number; end: number }[];
+  /** Only caption the words requested, even where padding reaches another range. */
+  asked: WordWindow[];
+}
+
+/** Audio can extend beyond either end of a video. Keep the preceding keyframe
+ * so fps can sample slower sources, but accept only the canvas tick at the seek. */
+export async function hasSplitPicture(path: string, atSec: number, fps: number): Promise<boolean> {
+  const seek = Math.max(0, atSec).toFixed(6);
+  const { stdout } = await runFfmpeg([
+    ...['-noaccurate_seek', '-ss', seek, '-i', path, '-map', '0:v:0'],
+    ...[
+      '-vf',
+      `fps=${fps},trim=start_pts=0:end_pts=1`,
+      '-frames:v',
+      '1',
+      '-progress',
+      'pipe:1',
+      '-f',
+      'null',
+      '-',
+    ],
+  ]);
+  return /^frame=1$/m.test(stdout);
+}
+
+async function bottomForShort(
+  request: ShortRequest,
+  sources: ShortSources,
+  pieces: ShortPiece[],
+  primary: ReadonlyMap<MediaId, MediaInfo>,
+  fps: number,
+): Promise<MediaClip['bottom']> {
+  if (request.layout !== 'split') {
+    if (request.bottomPath !== undefined || request.offsetSec !== undefined) {
+      throw new ShortError('A bottom video and sync offset require the split layout.');
+    }
+    return undefined;
+  }
+  if (!request.bottomPath?.trim() || !sources.ingest) {
+    throw new ShortError(
+      'Split screen needs a bottom video. Supply bottomPath or --bottom <file>.',
+    );
+  }
+  const windows = new Map<MediaId, { start: number; end: number }>();
+  for (const piece of pieces) {
+    const top = primary.get(piece.mediaId);
+    const issue = top && splitScreenIssue(piece, top);
+    if (issue) throw new ShortError(issue);
+    const prior = windows.get(piece.mediaId);
+    windows.set(piece.mediaId, {
+      start: Math.min(prior?.start ?? Infinity, piece.sourceInSec),
+      end: Math.max(prior?.end ?? 0, piece.sourceOutSec),
+    });
+  }
+  const info = await sources.ingest(request.bottomPath);
+  const bottom = { mediaId: info.mediaId, offsetSec: request.offsetSec ?? 0 };
+  for (const piece of pieces) {
+    const issue = splitScreenIssue(piece, info, bottom);
+    if (issue) throw new ShortError(issue);
+  }
+  const checkWindow = async (
+    panel: string,
+    file: Partial<MediaInfo> | undefined,
+    start: number,
+    end: number,
+  ) => {
+    if (!file?.hasAudio || !file.path || !sources.hasSplitPicture) return;
+    if (!(await sources.hasSplitPicture(file.path, start, fps))) {
+      throw new ShortError(
+        `The ${panel} video has no picture at ${start.toFixed(3)}s. Adjust the offset or trim the range.`,
+      );
+    }
+    if (!(await sources.hasSplitPicture(file.path, Math.max(start, end - 1 / fps), fps))) {
+      throw new ShortError(
+        `The ${panel} video ends before ${end.toFixed(3)}s. Choose a longer recording or trim the range.`,
+      );
+    }
+  };
+  let start = Infinity;
+  let end = 0;
+  for (const [id, window] of windows) {
+    await checkWindow('top', primary.get(id), window.start, window.end);
+    start = Math.min(start, window.start);
+    end = Math.max(end, window.end);
+  }
+  await checkWindow('bottom', info, start + bottom.offsetSec, end + bottom.offsetSec);
+  return bottom;
 }
 
 /**
@@ -195,9 +297,16 @@ export async function planShort(
   }
 
   const windows: WordWindow[] = [];
+  const primary = new Map<MediaId, MediaInfo>();
   const warnings: string[] = [];
   for (const [i, range] of request.ranges.entries()) {
-    const { clip, transcript } = await sources.transcript(source, range.clipId, range.transcriptId);
+    const { clip, transcript, media } = await sources.transcript(
+      source,
+      range.clipId,
+      range.transcriptId,
+    );
+    const info = media?.get(clip.mediaId);
+    if (info) primary.set(clip.mediaId, info);
     const window = wordWindow(transcript, range, clip);
     warnings.push(...sentenceEdgeWarnings(window, i + 1));
     windows.push(
@@ -207,16 +316,38 @@ export async function planShort(
     );
   }
   const pieces: Piece[] = [];
-  windows.forEach((window, i) => {
+  for (const [i, window] of windows.entries()) {
     const range = request.ranges[i];
-    const found = piecesUnder(picture.clips, withoutReplay(window, windows[i - 1]));
+    const adjusted = withoutReplay(window, windows[i - 1]);
+    const found = piecesUnder(picture.clips, adjusted);
     if (found.length === 0) {
       throw new ShortError(
         `Words ${range?.fromIndex}..${range?.toIndex} were cut out of the source timeline, so there is nothing to play. Pick words that are still on it.`,
       );
     }
+    if (request.captions !== false) {
+      // All pieces share this range's caption words, adjusted only after the
+      // source windows are final so timing corrections cannot change the cut.
+      const words = wordsInside(
+        adjusted.transcript.words.slice(adjusted.fromIndex, adjusted.toIndex + 1),
+        adjusted.start,
+        adjusted.end,
+      );
+      const detect = sources.silenceGaps;
+      if (range && detect) {
+        const changes = await recoverPauseWords(
+          picture.clips,
+          adjusted.mediaId,
+          words,
+          (start, end) => detect(source, range.clipId, start, end),
+          found,
+        );
+        for (const change of changes) words[change.index] = change.word;
+      }
+      adjusted.words = words;
+    }
     pieces.push(...found);
-  });
+  }
   const sped = pieces.find((p) => p.speed !== 1);
   if (sped) {
     throw new ShortError(
@@ -225,6 +356,8 @@ export async function planShort(
     );
   }
   const joined = joinContinuous(pieces);
+  const bottom = await bottomForShort(request, sources, joined, primary, source.fps);
+  const fit = request.layout === 'blur' ? 'blur' : 'cover';
   warnings.push(...splitEditWarnings(picture.clips, pieces));
 
   const ops: CompositionOp[] = target.tracks.map(
@@ -238,7 +371,7 @@ export async function planShort(
       height: canvas.height,
       fps: source.fps,
       background: source.background,
-      fit: 'cover',
+      fit,
     },
     { op: 'addTrack', track: videoTrack({ id: SHORT_TRACK }) },
   );
@@ -247,6 +380,7 @@ export async function planShort(
     const clip = mediaClip({
       id: mintId(),
       mediaId: piece.mediaId,
+      bottom,
       sourceInSec: piece.sourceInSec,
       sourceOutSec: piece.sourceOutSec,
       // Rounded to the microsecond: clean numbers, far inside the export's
@@ -263,7 +397,7 @@ export async function planShort(
     const framed = planReframe(applyOps(target, ops), {
       width: canvas.width,
       height: canvas.height,
-      fit: 'cover',
+      fit,
       x: request.x,
       y: request.y,
     });
@@ -285,9 +419,7 @@ export async function planShort(
     const maxWidth = captionWidthBudget(built, style);
     const widthsFor = captionFonts();
     const cues = placed.flatMap(({ piece, clip }) => {
-      const words = piece.asked.flatMap((r) =>
-        wordsInside(piece.transcript.words.slice(r.fromIndex, r.toIndex + 1), r.start, r.end),
-      );
+      const words = piece.asked.flatMap((r) => r.words);
       return groupCaptions(
         clipWords({ ...piece.transcript, words }, clip),
         clipEndSec(clip),
@@ -544,14 +676,7 @@ function piecesUnder(clips: readonly Clip[], window: WordWindow): Piece[] {
         speed: speedFactor(clip.effects),
         sourceClipId: clip.id,
         transcript: window.transcript,
-        asked: [
-          {
-            fromIndex: window.fromIndex,
-            toIndex: window.toIndex,
-            start: window.start,
-            end: window.end,
-          },
-        ],
+        asked: [window],
       });
       taken.push([a, b]);
     }

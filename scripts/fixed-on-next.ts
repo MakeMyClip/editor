@@ -74,7 +74,7 @@ function visibleText(text: string): string {
       }
     }
     // Code spans first, so a `<!--` inside one doesn't open a comment.
-    line = line.replace(/(`+).*?\1/g, ' ').replace(/<!--.*?-->/g, ' ');
+    line = line.replace(/(`+).*?\1/g, ' ').replace(/<!--.*?-->/gs, ' ');
     const start = line.indexOf('<!--');
     if (start !== -1) {
       comment = true;

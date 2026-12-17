@@ -2,3 +2,9 @@ allowBuilds:
   "@biomejs/biome": true
   esbuild: true
   ffmpeg-static: true
+overrides:
+  # GHSA-ph9p-34f9-6g65, GHSA-52f5-9888-hmc6: external-editor@3.1.0 (the latest) pins tmp ^0.0.33.
+  # Remove once @inquirer/prompts under @anthropic-ai/mcpb no longer depends on external-editor.
+  tmp: ^0.2.6
+  # The bundle tool still requests Zod 3. Remove once it uses a patched Zod release.
+  '@anthropic-ai/mcpb@2.1.2>zod': ^4.6.7

@@ -63,4 +63,4 @@ Run this right after listing the sentences so the clip IDs still match. It creat
 
 Other `clip timeline short` options pass through. Use `--x 0..1` to keep the speaker in frame, `--aspect 1:1` for a square video, or `--words N` to set the words per caption.
 
-From chat, the same steps are the `apply_recipe` and `make_short` verbs; [SKILL.md](../../SKILL.md) covers each command.
+From chat, the same steps use the `apply_recipe` and `make_short` verbs. See the [recipe](../../skills/editor/references/presets.md) and [short](../../skills/editor/references/delivery.md) guides for the commands.
