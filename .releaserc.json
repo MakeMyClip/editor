@@ -12,12 +12,18 @@
             "hash": "60577561658b7a37109c8c18fee418be314bc528",
             "release": "patch"
           },
+          {
+            "type": "feat",
+            "scope": "timeline",
+            "hash": "cca93cf58f296d9191c1f925a46f26ab44f8614d",
+            "release": "patch"
+          },
           { "type": "chore", "scope": "deps", "release": "patch" },
           { "type": "chore", "scope": "security", "release": "patch" }
         ]
       }
     ],
-    "@semantic-release/release-notes-generator",
+    ["@semantic-release/release-notes-generator", { "parserOpts": { "issuePrefixes": null } }],
     ["@semantic-release/changelog", { "changelogFile": "CHANGELOG.md" }],
     ["@semantic-release/npm", { "tarballDir": "release", "npmPublish": false }],
     [
