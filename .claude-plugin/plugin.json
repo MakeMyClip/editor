@@ -10,7 +10,6 @@
   "homepage": "https://github.com/MakeMyClip/editor#readme",
   "repository": "https://github.com/MakeMyClip/editor",
   "license": "MIT",
-  "icon": "./logo.png",
   "keywords": [
     "video",
     "video-editing",
