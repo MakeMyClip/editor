@@ -1,8 +1,24 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { posix } from 'node:path';
-import { assert, describe, expect, it } from 'vitest';
+import { globSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, posix, relative, resolve } from 'node:path';
+import { assert, describe, expect, it, onTestFinished } from 'vitest';
 import marketplace from '../.claude-plugin/marketplace.json';
+import pluginManifest from '../.claude-plugin/plugin.json';
 import pkg from '../package.json';
+import directoryManifest from '../plugins/makemyclip-editor/.claude-plugin/plugin.json';
+import { copyPluginSkill } from '../scripts/copy-plugin-skill.js';
+
+function readTree(root: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory() && entry.name !== '.DS_Store')
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        const content = entry.isSymbolicLink() ? 'symbolic link' : readFileSync(path, 'latin1');
+        return [relative(root, path), content];
+      }),
+  );
+}
 
 describe('MakeMyClip editor skill', () => {
   const plugin = marketplace.plugins.find(({ name }) => name === 'makemyclip-editor');
@@ -29,6 +45,26 @@ describe('MakeMyClip editor skill', () => {
 
   it('ships the whole skill directory in the npm package', () => {
     expect(pkg.files).toContain(directory);
+  });
+
+  it('keeps the plugin directory copy of the skill in step', () => {
+    const expected = mkdtempSync(join(tmpdir(), 'plugin-skill-'));
+    onTestFinished(() => rmSync(expected, { recursive: true }));
+    copyPluginSkill(join(expected, 'video-editor'));
+    const copy = resolve(import.meta.dirname, '../plugins/makemyclip-editor/skills');
+    expect(readTree(copy), 'Edit skills/editor, then run pnpm plugin:copy').toEqual(
+      readTree(expected),
+    );
+  });
+
+  it('gives every skill in the repo its own name', () => {
+    const files = globSync('{skills,plugins/*/skills}/*/SKILL.md');
+    const names = files.map((path) => /^name: (.+)$/m.exec(readFileSync(path, 'utf8'))?.[1]);
+    expect(names.sort()).toEqual(['editor', 'video-editor']);
+  });
+
+  it('describes the plugin directory copy like the marketplace plugin', () => {
+    expect(directoryManifest).toMatchObject(pluginManifest);
   });
 
   it('declares a versioned Antigravity plugin with the same name', () => {

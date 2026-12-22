@@ -24,6 +24,7 @@ editor/
 │   └── index.ts      # library exports (package `main`)
 ├── tests/
 ├── skills/editor/    # SKILL.md and references/ for Antigravity, Codex and Claude Code
+├── plugins/          # plugin-only folder for Anthropic's plugin directory, with a copy of skills/editor
 ├── AGENTS.md
 ├── CONTRIBUTING.md
 ├── CLAUDE.md
@@ -93,6 +94,7 @@ Each tool lives in `src/tools/<name>.ts` and exports:
 - A **handler function** (`foo(input) -> Promise<FooResult>`) — does the work, returns a typed result
 - The CLI wires tools into subcommands in `src/cli.ts` (`clip timeline …` in `src/cli-timeline.ts`); the UI exposes them through `src/ui/tool-registry.ts`
 - The [editor skill](./skills/editor/SKILL.md) invokes tools via `npx -y @makemyclip/editor <tool>`. Keep detailed commands in [references/](./skills/editor/references/) and link them from the skill. Antigravity loads only the first 24,000 bytes of the skill body.
+- Anthropic's plugin directory takes source code and `AGENTS.md` only from Verified organizations, so `plugins/makemyclip-editor/` holds only the plugin. Edit the skill in `skills/editor/`, then run `pnpm plugin:copy`. The copy is named `video-editor`, because `npx skills` can't update or restore older installs when two skills share a name. A test fails when the copy is out of step, or when a field of `.claude-plugin/plugin.json` differs in the folder's manifest.
 
 Rules:
 - One tool per file.

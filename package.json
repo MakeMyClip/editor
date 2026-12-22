@@ -62,6 +62,7 @@
     "build:mcpb": "tsx scripts/build-mcpb.ts",
     "gallery": "tsx scripts/gallery.ts",
     "hero": "tsx scripts/hero.ts",
+    "plugin:copy": "tsx scripts/copy-plugin-skill.ts",
     "registry:prepare": "tsx scripts/mcp-registry.ts prepare",
     "registry:publish": "tsx scripts/mcp-registry.ts publish",
     "dev": "tsx src/cli.ts",
