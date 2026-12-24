@@ -10,6 +10,7 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 <p align="center">
   <a href="https://skills.sh/makemyclip/editor"><img src="https://skills.sh/b/makemyclip/editor" alt="skills.sh"></a>
   <a href="https://www.npmjs.com/package/@makemyclip/editor"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.npmjs.org%2Fdownloads%2Fpoint%2Flast-week%2F%40makemyclip%2Feditor&query=%24.downloads&label=npm&labelColor=CB3837&color=CB3837&logo=npm&logoColor=white" alt="npm weekly downloads"></a>
+  <a href="https://glama.ai/mcp/servers/MakeMyClip/editor"><img src="https://glama.ai/mcp/servers/MakeMyClip/editor/badges/score.svg" alt="MakeMyClip/editor on Glama"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="./package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-brightgreen" alt="Node 24+"></a>
   <img src="https://img.shields.io/badge/tests-1684%20passing-brightgreen" alt="Tests: 1684 passing">
