@@ -75,7 +75,6 @@ async function decodeForProbe(
       env: { ...process.env, LC_ALL: 'C' },
     },
   );
-
   if (result.code === 'ENOENT') throw new MissingFfmpegError(resolution);
   return result;
 }

@@ -160,7 +160,9 @@ export function parseFfmpegMajor(stdout: string): number | null {
  * while its help still lists it.
  */
 export const filterGraphFileOption: () => Promise<string> = perBinary(async (resolution) => {
-  const major = parseFfmpegMajor((await runFfmpegAt(resolution, ['-hide_banner', '-version'])).stdout);
+  const major = parseFfmpegMajor(
+    (await runFfmpegAt(resolution, ['-hide_banner', '-version'])).stdout,
+  );
   if (major !== null) return major < 7 ? '-filter_complex_script' : '-/filter_complex';
   const help = (await runFfmpegAt(resolution, ['-hide_banner', '-h', 'full'])).stdout;
   return help.includes('-filter_complex_script') ? '-filter_complex_script' : '-/filter_complex';
