@@ -2,7 +2,7 @@
 name: editor
 description: Local, open-source video editor that agents drive with FFmpeg and whisper.cpp. Use when the user wants to edit a video file - cut out silence, pauses or dead air; remove repeated takes or cut words using the transcript; add captions or subtitles; make a vertical 9:16 (Shorts, Reels, TikTok), square or 4:5 version, or get a video ready for TikTok, Reels, Shorts or YouTube; cut clips or shorts from a long video or podcast; even out the volume (loudness normalization); trim, split, join or crossfade clips; add text, title cards or zoom; clean up a talking-head video, screen recording, tutorial or podcast; render an mp4; or export the cut to Final Cut Pro, DaVinci Resolve or Premiere Pro (FCPXML / XML). Runs offline with no API key; every timeline edit can be undone; no generative AI.
 license: MIT
-compatibility: Requires Node 24+. FFmpeg is auto-downloaded via ffmpeg-static on first use; override with MAKEMYCLIP_FFMPEG_PATH. Transcription (transcript cuts, retakes, captions) needs a user-installed whisper.cpp and a model file set in MAKEMYCLIP_WHISPER_MODEL.
+compatibility: Requires Node 24+. FFmpeg is downloaded by the ffmpeg-static install script when the package installs, unless install scripts are blocked or skipped; if it is missing, rerun with --allow-scripts=ffmpeg-static, install FFmpeg, or override with MAKEMYCLIP_FFMPEG_PATH. Transcription (transcript cuts, retakes, captions) needs a user-installed whisper.cpp and a model file set in MAKEMYCLIP_WHISPER_MODEL.
 metadata:
   author: makemyclip
   homepage: https://github.com/MakeMyClip/editor
@@ -16,7 +16,7 @@ Use this skill to edit local video files. For transcription alone, use a speech-
 
 ## Start with the source
 
-Run the CLI with Node 24 or later. The first run downloads the package and FFmpeg. Editing runs locally without an API key, global install or MCP setup.
+Run the CLI with Node 24 or later. The first run downloads the package and, when install scripts are allowed, FFmpeg. If FFmpeg is missing because its install script was blocked, rerun with `--allow-scripts=ffmpeg-static`, install FFmpeg, or set `MAKEMYCLIP_FFMPEG_PATH`. Editing runs locally without an API key, global install or MCP setup.
 
 ```bash
 npx -y @makemyclip/editor ingest "talk.mp4"

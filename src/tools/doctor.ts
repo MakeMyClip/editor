@@ -188,8 +188,11 @@ async function checkFfmpeg(
     } else if (deps.bundledFfmpeg !== null) {
       fix =
         "ffmpeg-static's FFmpeg isn't installed: it downloads in an install script, which was skipped " +
-        "(npm's --ignore-scripts, or a package manager that blocks build scripts). " +
-        `Reinstall with install scripts allowed, or install FFmpeg (${install}). ${found}`;
+        '(npm 12 blocks it unless allowed, as does --ignore-scripts). ' +
+        'Rerun or reinstall with `--allow-scripts=ffmpeg-static` ' +
+        '(for example `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor` or ' +
+        '`npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`), ' +
+        `or install FFmpeg (${install}). ${found}`;
     } else {
       fix = `ffmpeg-static has no build for this platform. Install FFmpeg (${install}). ${found}`;
     }

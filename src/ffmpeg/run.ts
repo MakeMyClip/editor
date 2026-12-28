@@ -42,13 +42,62 @@ export interface FfmpegResult {
 export async function runFfmpeg(args: string[]): Promise<FfmpegResult> {
   // Resolved per run, so an FFmpeg installed while `clip mcp` or `clip ui`
   // runs is picked up without a restart.
-  return runFfmpegAt(resolveFfmpeg().path, args);
+  return runFfmpegAt(resolveFfmpeg(), args);
 }
 
-async function runFfmpegAt(path: string, args: string[]): Promise<FfmpegResult> {
+async function runFfmpegAt(resolution: FfmpegResolution, args: string[]): Promise<FfmpegResult> {
   const start = Date.now();
-  const { stdout, stderr } = await execa(path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  return { stdout, stderr, durationMs: Date.now() - start };
+  try {
+    const { stdout, stderr } = await execa(resolution.path, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { stdout, stderr, durationMs: Date.now() - start };
+  } catch (err) {
+    if (isNotFound(err)) throw new MissingFfmpegError(resolution);
+    throw err;
+  }
+}
+
+function isNotFound(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'ENOENT';
+}
+
+/**
+ * The recovery routes when no FFmpeg can be started. npm 12 blocks the
+ * `ffmpeg-static` install script unless it is allowed, so the bundled binary
+ * can be missing even though the package installed successfully.
+ */
+export function missingFfmpegMessage(resolution: FfmpegResolution): string {
+  if (resolution.source === 'env') {
+    return (
+      `FFmpeg could not be started: ${FFMPEG_PATH_ENV} points at ${resolution.path}, ` +
+      'which was not found. Point it at a working ffmpeg binary, or unset it to use ' +
+      'the bundled or installed FFmpeg. Run `clip doctor` to check the setup.'
+    );
+  }
+  return (
+    'FFmpeg could not be found. The bundled ffmpeg-static binary is missing, which ' +
+    'happens when its install script was blocked or skipped (for example by npm 12 ' +
+    'or --ignore-scripts), and no installed ffmpeg was found. Rerun or reinstall ' +
+    'with `--allow-scripts=ffmpeg-static` (for example ' +
+    '`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor` or ' +
+    '`npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`), install ' +
+    `FFmpeg yourself, or set ${FFMPEG_PATH_ENV} to an FFmpeg binary. ` +
+    'Run `clip doctor` to check the setup.'
+  );
+}
+
+/** Thrown when the resolved FFmpeg binary cannot be started because it is missing. */
+export class MissingFfmpegError extends Error {
+  readonly ffmpegPath: string;
+  readonly source: FfmpegResolution['source'];
+
+  constructor(resolution: FfmpegResolution) {
+    super(missingFfmpegMessage(resolution));
+    this.name = 'MissingFfmpegError';
+    this.ffmpegPath = resolution.path;
+    this.source = resolution.source;
+  }
 }
 
 /**
@@ -56,14 +105,16 @@ async function runFfmpegAt(path: string, args: string[]): Promise<FfmpegResult> 
  * resolved FFmpeg is asked again. A failure is retried on the next call, not
  * cached for the life of a long-running `clip ui` or `clip mcp` process.
  */
-function perBinary<T>(ask: (path: string) => Promise<T>): () => Promise<T> {
+function perBinary<T>(ask: (resolution: FfmpegResolution) => Promise<T>): () => Promise<T> {
   const answers = new Map<string, Promise<T>>();
   return () => {
-    const path = resolveFfmpeg().path;
+    const resolution = resolveFfmpeg();
+    const path = resolution.path;
     let answer = answers.get(path);
     if (!answer) {
-      answer = ask(path).catch((err: unknown) => {
+      answer = ask(resolution).catch((err: unknown) => {
         answers.delete(path);
+        if (isNotFound(err)) throw new MissingFfmpegError(resolution);
         throw err;
       });
       answers.set(path, answer);
@@ -91,8 +142,8 @@ export function parseFilterList(stdout: string): Set<string> {
 }
 
 /** The resolved FFmpeg's filters, listed once per binary. */
-export const listFilters: () => Promise<Set<string>> = perBinary(async (path) =>
-  parseFilterList((await runFfmpegAt(path, ['-hide_banner', '-filters'])).stdout),
+export const listFilters: () => Promise<Set<string>> = perBinary(async (resolution) =>
+  parseFilterList((await runFfmpegAt(resolution, ['-hide_banner', '-filters'])).stdout),
 );
 
 /** The major version from `ffmpeg -version` ("ffmpeg version 6.0", "n7.0.2"),
@@ -108,10 +159,10 @@ export function parseFfmpegMajor(stdout: string): number | null {
  * build that doesn't name its version (a git snapshot) gets the old option
  * while its help still lists it.
  */
-export const filterGraphFileOption: () => Promise<string> = perBinary(async (path) => {
-  const major = parseFfmpegMajor((await runFfmpegAt(path, ['-hide_banner', '-version'])).stdout);
+export const filterGraphFileOption: () => Promise<string> = perBinary(async (resolution) => {
+  const major = parseFfmpegMajor((await runFfmpegAt(resolution, ['-hide_banner', '-version'])).stdout);
   if (major !== null) return major < 7 ? '-filter_complex_script' : '-/filter_complex';
-  const help = (await runFfmpegAt(path, ['-hide_banner', '-h', 'full'])).stdout;
+  const help = (await runFfmpegAt(resolution, ['-hide_banner', '-h', 'full'])).stdout;
   return help.includes('-filter_complex_script') ? '-filter_complex_script' : '-/filter_complex';
 });
 
