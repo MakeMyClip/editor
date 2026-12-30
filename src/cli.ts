@@ -91,7 +91,8 @@ Setup:
 
 Session safety (these tools do not log themselves):
   clip snapshot [<label>]           Save the current session as a named snapshot.
-  clip undo [<snapshotLabel>]       Pop the last op, or restore a named snapshot.
+  clip undo [<snapshotLabel>]       Pop the last op, or restore a named snapshot. For one
+                                    named -h or --help: clip undo -- -h
   clip inspect [<limit>]            Show recent ops with one-line summaries.
   clip delete <id> [<removeFile>]   Remove an op from the session log.
                                     removeFile = 'true' also unlinks the output file.
@@ -142,7 +143,7 @@ const isHelpFlag = (arg: string | undefined): boolean => arg === '--help' || arg
 /** The command's lines in the help, with the ones under them that describe it. */
 function commandHelp(command: string): string | undefined {
   const lines = HELP.split('\n');
-  const start = lines.findIndex((line) => `${line} `.startsWith(`  clip ${command} `));
+  const start = lines.findIndex((line) => /^ {2}clip (\S+)/.exec(line)?.[1] === command);
   if (start === -1) return undefined;
   const length = lines.slice(start + 1).findIndex((line) => !line.startsWith('   '));
   return `Usage:\n${lines.slice(start, start + 1 + length).join('\n')}\n`;
@@ -664,7 +665,7 @@ async function main(argv: string[]): Promise<void> {
   }
 
   if (command === 'undo') {
-    const [snapshotLabel] = args;
+    const [snapshotLabel] = args[0] === '--' && args.length > 1 ? args.slice(1) : args;
     const result = await undo({ snapshotLabel });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return;

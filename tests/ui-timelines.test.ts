@@ -101,6 +101,25 @@ describe('?timeline= on the /api/timeline routes', () => {
     expect((await readComposition('best-1')).loudness).not.toEqual({ targetLufs: -16 });
   });
 
+  it('undoes only at the revision it is given', async () => {
+    await makeShort('best-1');
+    const seen = (await readComposition('best-1')).rev;
+    await mutateComposition([{ op: 'setLoudness', targetLufs: -16 }], {
+      timeline: 'best-1',
+    });
+
+    const outdated = await call('POST', `/api/timeline/undo?rev=${seen}&timeline=best-1`);
+    expect(outdated.status).toBe(409);
+    expect((await readComposition('best-1')).loudness).toEqual({ targetLufs: -16 });
+
+    const undo = await call('POST', `/api/timeline/undo?rev=${seen + 1}&timeline=best-1`);
+    expect(undo.json).toMatchObject({ undone: true, rev: seen + 2 });
+    const redo = await call('POST', '/api/timeline/redo?timeline=best-1');
+    expect(redo.json).toMatchObject({ redone: true, rev: seen + 3 });
+
+    expect((await call('POST', '/api/timeline/undo?rev=last')).status).toBe(400);
+  });
+
   it('answers 400 for a malformed id and 404 for a short that does not exist', async () => {
     for (const path of [
       '/api/timeline?timeline=Best%201',

@@ -62,13 +62,23 @@ export function useSideTabs({ hasDetail, hasError }: { hasDetail: boolean; hasEr
     }
   }, [current]);
 
+  // A window that grows wide drops the "Selected" tab. Read before it does.
+  const isDetailTabFocused = document.activeElement?.id === sideTabId('selected');
+  useLayoutEffect(() => {
+    if (!isNarrow && isDetailTabFocused) detailRef.current?.focus();
+  }, [isNarrow, isDetailTabFocused]);
+
   function open(tab: SideTab) {
     if (isNarrow) setIsDetailOpen(tab === 'selected');
     setIsErrorOpen(false);
     if (tab !== 'selected') setListTab(tab);
   }
 
-  const detailProps: ComponentPropsWithRef<'div'> = { ref: detailRef, hidden: isDetailHidden };
+  const detailProps: ComponentPropsWithRef<'div'> = {
+    ref: detailRef,
+    hidden: isDetailHidden,
+    tabIndex: -1,
+  };
   if (isNarrow) {
     detailProps.role = 'tabpanel';
     detailProps.id = sideContentId('selected');

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ClipInspector } from './components/ClipInspector.js';
 import { DetailPane } from './components/DetailPane.js';
 import { DocTimeline } from './components/DocTimeline.js';
@@ -28,6 +28,7 @@ import { useSideTabs } from './hooks/useSideTabs.js';
 import { useTimeline } from './hooks/useTimeline.js';
 import { useTimelines } from './hooks/useTimelines.js';
 import { bottomVideos, findClip, mediaNames, nextClipOnTrack } from './lib/composition.js';
+import { createHistoryQueue, type HistoryDirection } from './lib/history-queue.js';
 import type { SplitHalf } from './lib/playable-clips.js';
 import { MAIN_TIMELINE, nextShortId, withTimeline } from './lib/timelines.js';
 import { applyTimelineVerbs, type Verb } from './lib/verbs.js';
@@ -50,7 +51,8 @@ export function App() {
     select: selectTimeline,
     refresh: refreshTimelines,
   } = useTimelines();
-  const { composition, missing, refresh: refreshTimeline } = useTimeline(timeline);
+  const { composition, isLoaded, missing, refresh: refreshTimeline } = useTimeline(timeline);
+  const [historyQueue] = useState(createHistoryQueue);
   const safety = useSessionSafety();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedHalf, setSelectedHalf] = useState<SplitHalf>('before');
@@ -77,6 +79,10 @@ export function App() {
     error !== null || activeTool !== null || selected !== null || selectedEntry !== null;
   const sideTabs = useSideTabs({ hasDetail, hasError: error !== null });
   const freeShortId = nextShortId(timelines.map((t) => t.id));
+
+  useEffect(() => {
+    if (isLoaded) historyQueue.show(timeline, composition.rev);
+  }, [historyQueue, timeline, composition, isLoaded]);
 
   // Each timeline has its own clips and length, so switching starts clean.
   function openTimeline(id: string) {
@@ -114,19 +120,17 @@ export function App() {
     setVerbError(null);
   }
 
-  /** The edit being applied; resolves to whether it changed the open timeline. */
-  const pendingEdit = useRef<Promise<boolean> | null>(null);
-
   function applyVerbs(verbs: Verb[], id: string) {
     const edit = applyTimelineVerbs(verbs, id);
-    const landed = edit.then(
-      ({ applied }) => applied > 0 && id === timeline,
-      () => false,
+    // A short being made counts for the open timeline, which it is made from: an undo
+    // pressed meanwhile is meant for the short, not for that timeline's last edit.
+    historyQueue.addEdit(
+      timeline,
+      edit.then(
+        ({ applied, document }) => (applied > 0 && id === timeline ? document.rev : null),
+        () => null,
+      ),
     );
-    pendingEdit.current = landed;
-    void landed.then(() => {
-      if (pendingEdit.current === landed) pendingEdit.current = null;
-    });
     return edit;
   }
 
@@ -238,22 +242,35 @@ export function App() {
     }
   }
 
-  async function handleTimelineHistory(direction: 'undo' | 'redo'): Promise<void> {
-    setVerbError(null);
-    setSafetyError(null);
-    // ⌘Z while an edit runs is meant for that edit, not for the one before it.
-    if (pendingEdit.current && !(await pendingEdit.current)) return;
-    try {
-      const res = await fetch(withTimeline(`/api/timeline/${direction}`, timeline), {
-        method: 'POST',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await Promise.all([refreshTimeline(), refresh()]);
-    } catch (err) {
-      setSafetyError(
-        `Timeline ${direction} failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+  function handleTimelineHistory(direction: HistoryDirection, isRepeat = false) {
+    return historyQueue.press({
+      timeline,
+      direction,
+      isRepeat,
+      send: async (rev) => {
+        setVerbError(null);
+        setSafetyError(null);
+        try {
+          const forRev = direction === 'undo' && rev !== undefined ? `?rev=${rev}` : '';
+          const res = await fetch(withTimeline(`/api/timeline/${direction}${forRev}`, timeline), {
+            method: 'POST',
+          });
+          if (res.status === 409) {
+            setSafetyError('Nothing was undone: the timeline was changed at the same time.');
+            return null;
+          }
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = (await res.json()) as { undone?: boolean; redone?: boolean; rev: number };
+          return json.undone || json.redone ? json.rev : (rev ?? json.rev);
+        } catch (err) {
+          setSafetyError(
+            `Timeline ${direction} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return null;
+        }
+      },
+      refresh: () => Promise.all([refreshTimeline(), refresh()]),
+    });
   }
 
   async function handleExport(): Promise<void> {
@@ -344,8 +361,8 @@ export function App() {
   // closures here doesn't thrash the window event listener.
   useKeyboardShortcuts({
     // What the timeline's own arrows do. The header's Undo takes back a file step.
-    onUndo: () => void handleTimelineHistory('undo'),
-    onRedo: () => void handleTimelineHistory('redo'),
+    onUndo: (isRepeat) => void handleTimelineHistory('undo', isRepeat),
+    onRedo: (isRepeat) => void handleTimelineHistory('redo', isRepeat),
     onSnapshot: () => void handleSnapshot(),
     onNewOp: () => setPickerOpen(true),
     onEscape: () => {
