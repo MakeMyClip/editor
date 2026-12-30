@@ -971,6 +971,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     stop: () =>
       new Promise<void>((resolveStop) => {
         server.close(() => resolveStop());
+        // An open page polls on its connection, which would keep close() waiting.
+        if ('closeAllConnections' in server) server.closeAllConnections();
       }),
   };
 }

@@ -17,6 +17,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FOOTAGE, recordSpeaker, type SyntheticSpeaker, spokenWords } from '../src/demo/footage.js';
 import { quoteFilterArg } from '../src/ffmpeg/escape.js';
 import { familyFontFile, fontFamilyNotes } from '../src/ffmpeg/font.js';
 import { listFilters, runFfmpeg } from '../src/ffmpeg/run.js';
@@ -43,26 +44,10 @@ const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 export const GALLERY_DIR = join(ROOT, 'docs/gallery');
 export const GALLERY_PAGE = join(ROOT, 'docs/gallery.md');
 
-const W = 1080;
-const H = 1920;
-const FPS = 30;
+const { width: W, height: H, fps: FPS } = FOOTAGE;
 
-interface Line {
-  text: string;
-  fromSec: number;
-  toSec: number;
-}
-
-/** A synthetic speaker: a still figure, a tone while each line is said, and the words timed evenly. */
-interface Speaker {
+interface Speaker extends SyntheticSpeaker {
   mediaId: MediaId;
-  file: string;
-  lengthSec: number;
-  lines: Line[];
-  /** Background top and bottom colors and the figure's x, so two speakers tell apart. */
-  look: { top: [number, number, number]; bottom: [number, number, number]; faceX: number };
-  /** Tone pitch in Hz. */
-  pitch: number;
 }
 
 const HOST: Speaker = {
@@ -165,16 +150,6 @@ export interface GalleryEntry {
   shoot: (scene: Scene) => Promise<Shot>;
 }
 
-function words(line: Line): Transcript['words'] {
-  const list = line.text.split(' ');
-  const step = (line.toSec - line.fromSec) / list.length;
-  return list.map((text, i) => ({
-    text,
-    startSec: Math.round((line.fromSec + i * step) * 100) / 100,
-    endSec: Math.round((line.fromSec + (i + 1) * step - 0.04) * 100) / 100,
-  }));
-}
-
 function transcriptOf(speaker: Speaker): Transcript {
   return {
     version: 1,
@@ -186,53 +161,14 @@ function transcriptOf(speaker: Speaker): Transcript {
     requestedLanguage: 'en',
     sourceSize: 1,
     sourceMtimeMs: 1,
-    words: speaker.lines.flatMap(words),
+    words: speaker.lines.flatMap(spokenWords),
   };
 }
 
 function spokenWord(text: string): Transcript['words'][number] {
-  const word = HOST.lines.flatMap(words).find((w) => w.text.replace(/\W/g, '') === text);
+  const word = HOST.lines.flatMap(spokenWords).find((w) => w.text.replace(/\W/g, '') === text);
   if (!word) throw new Error(`The gallery transcript has no word "${text}".`);
   return word;
-}
-
-/** A figure on a gradient: a face with eyes over a body, on a faint grid. */
-function sceneFilter({ top, bottom, faceX }: Speaker['look']): string {
-  const channel = (i: 0 | 1 | 2, skin: number, eye: number, body: number): string => {
-    const eyes = `lte(hypot(X-${faceX - 42},Y-610),13)+lte(hypot(X-${faceX + 42},Y-610),13)`;
-    const face = `lte(hypot(X-${faceX},Y-640),150)`;
-    const torso = `lte(pow((X-${faceX})/390,2)+pow((Y-1520)/640,2),1)`;
-    const sky = `${top[i]}+${bottom[i] - top[i]}*Y/H`;
-    return quoteFilterArg(`if(${eyes},${eye},if(${face},${skin},if(${torso},${body},${sky})))`);
-  };
-  return [
-    `geq=r=${channel(0, 232, 28, 38)}:g=${channel(1, 186, 28, 48)}:b=${channel(2, 142, 32, 66)}`,
-    'drawgrid=w=90:h=90:t=2:c=white@0.06',
-  ].join(',');
-}
-
-async function makeSource(speaker: Speaker, dir: string): Promise<void> {
-  const still = join(dir, `${speaker.file}.png`);
-  await runFfmpeg([
-    ...['-hide_banner', '-loglevel', 'error', '-y'],
-    ...['-f', 'lavfi', '-i', `color=c=black:s=${W}x${H}:d=1`],
-    ...['-vf', sceneFilter(speaker.look), '-frames:v', '1', still],
-  ]);
-  const spoken = speaker.lines
-    .map(({ fromSec, toSec }) => `between(t\\,${fromSec}\\,${toSec})`)
-    .join('+');
-  const path = join(dir, speaker.file);
-  await runFfmpeg([
-    ...['-hide_banner', '-loglevel', 'error', '-y'],
-    ...['-loop', '1', '-framerate', String(FPS), '-t', String(speaker.lengthSec), '-i', still],
-    ...[
-      '-f',
-      'lavfi',
-      '-i',
-      `aevalsrc=0.3*sin(2*PI*${speaker.pitch}*t)*(${spoken}):s=48000:c=stereo:d=${speaker.lengthSec}`,
-    ],
-    ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path],
-  ]);
 }
 
 export function galleryScene(dir: string, levels?: SpeechLevelsLookup): Scene {
@@ -950,7 +886,7 @@ export async function buildGallery(names: string[]): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'mmc-gallery-'));
   try {
     const scene = galleryScene(dir);
-    for (const speaker of [HOST, GUEST]) await makeSource(speaker, dir);
+    for (const speaker of [HOST, GUEST]) await recordSpeaker(speaker, dir);
     // A warning should leave the existing gallery intact, even on a later entry.
     const plans = await planGallery(chosen, scene);
     await mkdir(GALLERY_DIR, { recursive: true });

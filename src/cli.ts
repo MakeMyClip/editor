@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { runTimeline } from './cli-timeline.js';
+import { formatDemoReport, runDemo } from './demo/demo.js';
 import { appendOp } from './session/store.js';
 import { addAudio } from './tools/add-audio.js';
 import { addCaptions } from './tools/add-captions.js';
@@ -27,9 +28,14 @@ import { transition } from './tools/transition.js';
 import { trim } from './tools/trim.js';
 import { undo } from './tools/undo.js';
 import { zoomPan } from './tools/zoom-pan.js';
-import { startUiServer } from './ui/server.js';
+import { startUiServer, type UiServer } from './ui/server.js';
 
 const HELP = `clip — MakeMyClip Editor
+
+Start here:
+  clip demo [--no-ui]               Watch a sample edit being made in the browser, then get
+                                    the rendered mp4. Needs no footage and no whisper.cpp.
+                                    --no-ui makes it without the browser and exits.
 
 Editing tools (every successful invocation is logged to session.json):
   clip ingest <input>
@@ -112,6 +118,23 @@ async function runAndLog<T>(
     result: result as unknown as Record<string, unknown>,
   });
   return result;
+}
+
+/** Leave the browser editor running until Ctrl+C. */
+function keepServing(server: UiServer): void {
+  process.stdout.write('Press Ctrl+C to stop.\n');
+  const stopAndExit = async () => {
+    process.stdout.write('\nShutting down…\n');
+    await server.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', stopAndExit);
+  process.on('SIGTERM', stopAndExit);
+  // Keep the process alive — serve() already binds a listener but doesn't
+  // hold the event loop open on its own when called from a short-lived CLI
+  // script. A no-op interval is the simplest way to stay running until
+  // SIGINT/SIGTERM fires.
+  setInterval(() => undefined, 1 << 30);
 }
 
 async function main(argv: string[]): Promise<void> {
@@ -589,19 +612,27 @@ async function main(argv: string[]): Promise<void> {
   if (command === 'ui') {
     const server = await startUiServer();
     process.stdout.write(`MakeMyClip Editor UI: ${server.url}\n`);
-    process.stdout.write('Press Ctrl+C to stop.\n');
-    const stopAndExit = async () => {
-      process.stdout.write('\nShutting down…\n');
-      await server.stop();
-      process.exit(0);
-    };
-    process.on('SIGINT', stopAndExit);
-    process.on('SIGTERM', stopAndExit);
-    // Keep the process alive — serve() already binds a listener but doesn't
-    // hold the event loop open on its own when called from a short-lived CLI
-    // script. A no-op interval is the simplest way to stay running until
-    // SIGINT/SIGTERM fires.
-    setInterval(() => undefined, 1 << 30);
+    keepServing(server);
+    return;
+  }
+
+  if (command === 'demo') {
+    const unknown = args.find((arg) => arg !== '--no-ui');
+    if (unknown !== undefined) {
+      process.stderr.write('Usage: clip demo [--no-ui]\n');
+      process.exit(1);
+    }
+    const result = await runDemo({
+      hasUi: !args.includes('--no-ui'),
+      print: (line) => process.stdout.write(`${line}\n`),
+    });
+    process.stdout.write(formatDemoReport(result));
+    if (result.server) {
+      process.stdout.write(
+        `\nThe edit is still open at ${result.server.url} (demo.mp4 is under Outputs).\n`,
+      );
+      keepServing(result.server);
+    }
     return;
   }
 

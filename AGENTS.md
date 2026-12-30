@@ -16,6 +16,7 @@ editor/
 │   ├── ffmpeg/       # safe FFmpeg arg builders + subprocess runner
 │   ├── mcp/          # `clip mcp` server: timeline tools over stdio for MCP clients
 │   ├── ui/           # `clip ui` browser editor: Hono server + Vite web app
+│   ├── demo/         # `clip demo`: a sample edit on synthetic footage, which `pnpm gallery` shares
 │   ├── session/      # session.json op log of tool invocations (audit + undo)
 │   ├── storage/      # revisioned JSON store with serialized, CAS-checked writes
 │   ├── workspace.ts  # workspace root + path confinement (non-negotiable #3)
