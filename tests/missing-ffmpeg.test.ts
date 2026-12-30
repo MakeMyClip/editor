@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { probe, probeTimecode } from '../src/ffmpeg/probe.js';
 import {
+  isFfmpegMissing,
   listFilters,
   MissingFfmpegError,
   missingFfmpegMessage,
@@ -21,6 +22,20 @@ describe('missingFfmpegMessage', () => {
     expect(message).toContain('install FFmpeg yourself');
     expect(message).toContain('MAKEMYCLIP_FFMPEG_PATH');
     expect(message).toContain('clip doctor');
+  });
+
+  it('leaves npm out of it where npm is not the cause', () => {
+    const missing = { path: 'ffmpeg', source: 'system' } as const;
+    const extension = missingFfmpegMessage(missing, {
+      env: { MAKEMYCLIP_BUNDLE: 'mcpb' },
+      platform: 'darwin',
+      bundled: '/ext/ffmpeg',
+    });
+    const noBuild = missingFfmpegMessage(missing, { env: {}, platform: 'freebsd', bundled: null });
+
+    expect(extension).toMatch(/extension doesn't include FFmpeg.*`brew install ffmpeg`/);
+    expect(noBuild).toContain('no build for this platform');
+    for (const message of [extension, noBuild]) expect(message).not.toMatch(/npm|npx/);
   });
 
   it('points a broken override at a working binary or unsetting it', () => {
@@ -63,8 +78,29 @@ describe('a missing FFmpeg', () => {
   it('keeps the spawn error for an FFmpeg other than the resolved one', async () => {
     vi.stubEnv('MAKEMYCLIP_FFMPEG_PATH', '/nope/ffmpeg');
 
-    await expect(runFfmpeg(['-version'], '/nope/text-ffmpeg')).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+    await expect(runFfmpeg(['-version'], '/nope/text-ffmpeg')).rejects.not.toBeInstanceOf(
+      MissingFfmpegError,
+    );
+  });
+});
+
+describe('isFfmpegMissing', () => {
+  // cmd.exe's answer on Windows, which is also how an ordinary FFmpeg error exits.
+  const exit1 = { exitCode: 1 };
+  const nothingThere = (): boolean => false;
+
+  it.each([
+    ['nothing installed', { path: 'ffmpeg', source: 'system' }, true],
+    ['an override with no file', { path: 'C:\\nope\\ffmpeg.exe', source: 'env' }, true],
+    ['an override looked up on PATH', { path: 'ffmpeg', source: 'env' }, false],
+    ['an installed FFmpeg', { path: 'C:\\ffmpeg\\ffmpeg.exe', source: 'system' }, false],
+  ] as const)('reads exit code 1 with %s', (_name, resolution, expected) => {
+    expect(isFfmpegMissing(resolution, exit1, nothingThere)).toBe(expected);
+  });
+
+  it('leaves the error of an override that exists alone', () => {
+    const resolution = { path: '/opt/ffmpeg', source: 'env' } as const;
+
+    expect(isFfmpegMissing(resolution, exit1, () => true)).toBe(false);
   });
 });

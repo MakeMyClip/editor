@@ -1,5 +1,5 @@
 import { execa } from 'execa';
-import { MissingFfmpegError, resolveFfmpeg } from './run.js';
+import { isFfmpegMissing, MissingFfmpegError, resolveFfmpeg } from './run.js';
 
 export interface VideoStream {
   codec: string;
@@ -75,7 +75,8 @@ async function decodeForProbe(
       env: { ...process.env, LC_ALL: 'C' },
     },
   );
-  if (result.code === 'ENOENT') throw new MissingFfmpegError(resolution);
+  if (result.failed && isFfmpegMissing(resolution, result))
+    throw new MissingFfmpegError(resolution);
   return result;
 }
 
@@ -166,7 +167,8 @@ export async function probeTimecode(inputPath: string): Promise<string | null> {
     reject: false,
     env: { ...process.env, LC_ALL: 'C' },
   });
-  if (result.code === 'ENOENT') throw new MissingFfmpegError(resolution);
+  if (result.failed && isFfmpegMissing(resolution, result))
+    throw new MissingFfmpegError(resolution);
   return parseTimecode(result.stderr);
 }
 

@@ -6,12 +6,14 @@ import ffmpegStatic from 'ffmpeg-static';
 import { z } from 'zod';
 import { fontFileFor } from '../ffmpeg/font.js';
 import {
-  ALLOW_FFMPEG_DOWNLOAD,
   canRenderText,
   drawtextFix,
   FFMPEG_PATH_ENV,
   type FfmpegResolution,
   findInstalledTextFfmpeg,
+  installFfmpegHint,
+  isExtension,
+  missingFfmpegFix,
   parseFilterList,
   resolveFfmpeg,
 } from '../ffmpeg/run.js';
@@ -85,8 +87,6 @@ export interface DoctorDeps {
 const MIN_NODE_MAJOR = 24;
 const WORKSPACE_ENV = 'MAKEMYCLIP_WORKSPACE';
 const FALLBACK_FONT_ENV = 'MAKEMYCLIP_FALLBACK_FONT';
-/** Set to `mcpb` by the Claude Desktop extension's manifest. */
-const BUNDLE_ENV = 'MAKEMYCLIP_BUNDLE';
 
 export function defaultDoctorDeps(): DoctorDeps {
   return {
@@ -132,14 +132,10 @@ export async function doctor(
   return {
     ok: checks.every((c) => c.status !== 'fail'),
     checks,
-    howToSet: inExtension(deps)
+    howToSet: isExtension(deps.env)
       ? "Change these in Claude Desktop, in the MakeMyClip Editor extension's settings: Media folder is MAKEMYCLIP_WORKSPACE, FFmpeg is MAKEMYCLIP_FFMPEG_PATH, Whisper model is MAKEMYCLIP_WHISPER_MODEL and whisper-cli is MAKEMYCLIP_WHISPER_PATH."
       : 'Set environment variables in your shell profile; for `clip mcp`, set them in the MCP client config for the server.',
   };
-}
-
-function inExtension(deps: DoctorDeps): boolean {
-  return deps.env[BUNDLE_ENV] === 'mcpb';
 }
 
 function checkNode(version: string): DoctorCheck {
@@ -159,12 +155,6 @@ const SOURCE_NAMES = {
   bundled: 'bundled ffmpeg-static',
   system: 'system',
 } as const;
-
-function installFfmpegHint(platform: NodeJS.Platform): string {
-  if (platform === 'darwin') return '`brew install ffmpeg`';
-  if (platform === 'win32') return '`winget install Gyan.FFmpeg`';
-  return 'on Debian or Ubuntu, `sudo apt install ffmpeg`';
-}
 
 async function checkFfmpeg(deps: DoctorDeps): Promise<{
   check: DoctorCheck;
@@ -188,23 +178,17 @@ async function checkFfmpeg(deps: DoctorDeps): Promise<{
       source,
     };
   } catch (err) {
-    const install = installFfmpegHint(deps.platform);
     let fix: string;
-    const found = `It is found on PATH and in Homebrew's, MacPorts' and winget's folders; or set ${FFMPEG_PATH_ENV} to its path.`;
     if (source === 'env') {
       fix = `Point ${FFMPEG_PATH_ENV} at a working ffmpeg binary, or unset it.`;
     } else if (source === 'bundled') {
-      fix = `Install FFmpeg (${install}) and set ${FFMPEG_PATH_ENV} to its path.`;
-    } else if (inExtension(deps)) {
-      fix = `The Claude Desktop extension doesn't include FFmpeg: install it (${install}). ${found}`;
-    } else if (deps.bundledFfmpeg !== null) {
-      fix =
-        "ffmpeg-static's FFmpeg isn't installed: it downloads in an install script, which was skipped " +
-        '(npm 12 blocks it unless allowed, as does --ignore-scripts). ' +
-        `${ALLOW_FFMPEG_DOWNLOAD} ` +
-        `Or install FFmpeg (${install}). ${found}`;
+      fix = `Install FFmpeg (${installFfmpegHint(deps.platform)}) and set ${FFMPEG_PATH_ENV} to its path.`;
     } else {
-      fix = `ffmpeg-static has no build for this platform. Install FFmpeg (${install}). ${found}`;
+      fix = missingFfmpegFix({
+        env: deps.env,
+        platform: deps.platform,
+        bundled: deps.bundledFfmpeg,
+      });
     }
     return {
       check: {

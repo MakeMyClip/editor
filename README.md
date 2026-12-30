@@ -151,6 +151,8 @@ args = ["-y", "@makemyclip/editor@latest", "mcp"]
 env = { MAKEMYCLIP_WORKSPACE = "/path/to/your/media", MAKEMYCLIP_WHISPER_MODEL = "/path/to/ggml-base.en.bin" }
 ```
 
+With npm 12, add `"--allow-scripts=ffmpeg-static"` after `"-y"` in either config, because npm 12 blocks the script that downloads FFmpeg.
+
 Keep `@latest` when working in this repository. Without it, `npx` can select the checkout and fail with `clip: command not found`.
 
 **ChatGPT desktop** supports editing and export in [local Codex mode](https://github.com/MakeMyClip/editor/issues/76). The app [shares the configuration](https://learn.chatgpt.com/docs/extend/mcp) above with the Codex CLI and IDE extension. In **Settings → MCP servers**, select **Restart**. In a local Codex chat, type `/mcp` to check for `makemyclip-editor`, then ask it to run `doctor`. Desktop Chat and Work remain unverified. [ChatGPT on the web](https://learn.chatgpt.com/docs/extend/mcp#use-mcp-backed-tools-in-chatgpt-web) doesn't read this local file.
@@ -395,7 +397,7 @@ Every edit is undoable (`clip timeline undo` / `redo`, `clip timeline log`), and
 **Do I need FFmpeg installed separately?**
 Usually not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform in an install script when the package installs. Three cases need a step from you:
 
-- **The install script was blocked or skipped**, for example by npm 12 or `--ignore-scripts`. With `npx`, run `npm cache npx rm --force`, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`. The first command clears the `npx` cache, which would otherwise reuse the install that has no FFmpeg. For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`.
+- **The install script was blocked or skipped**, for example by npm 12 or `--ignore-scripts`. With `npx`, run `npm cache npx rm --force`, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`. The first command clears the `npx` cache, which would otherwise reuse the install that has no FFmpeg. If an MCP client starts the editor with `npx`, add the flag to its config too. For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`. If npm is set to ignore scripts, also pass `--ignore-scripts=false`.
 - **Text and captions on Linux.** The downloaded build can't draw them, so install FFmpeg (`sudo apt install ffmpeg` on Debian or Ubuntu); the editor finds it by itself.
 - **The Claude Desktop extension.** It doesn't include FFmpeg, so install it first (`brew install ffmpeg` or `winget install Gyan.FFmpeg`).
 
