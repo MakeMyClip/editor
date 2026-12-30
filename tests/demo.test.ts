@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDemoReport } from '../src/demo/demo.js';
+import { type DemoResult, formatDemoReport } from '../src/demo/demo.js';
 import { type SyntheticSpeaker, spokenWords } from '../src/demo/footage.js';
 import { DEMO_STEPS, type DemoFootage, GUEST, HOST, lineOnTimeline } from '../src/demo/steps.js';
 import { checkExportable, type MediaInfo } from '../src/timeline/compile.js';
@@ -160,7 +160,13 @@ describe('clip demo', () => {
 });
 
 describe('formatDemoReport', () => {
-  const result = { workspace: '/demo', output: '/demo/demo.mp4', durationSec: 15.3, skipped: [] };
+  const result: DemoResult = {
+    workspace: '/demo',
+    output: '/demo/demo.mp4',
+    durationSec: 15.3,
+    skipped: [],
+    ffmpeg: { path: '/bundled/ffmpeg', source: 'bundled' },
+  };
 
   it('says where the video is and how to go on', () => {
     const report = formatDemoReport(result);
@@ -175,5 +181,20 @@ describe('formatDemoReport', () => {
 
     expect(report).toContain('no FFmpeg here can draw text: caption the speech.');
     expect(report).toContain('For the fix, run npx -y @makemyclip/editor doctor');
+  });
+
+  it.each([
+    {
+      ffmpeg: { path: '/opt/ffmpeg', source: 'env' },
+      reason: "the FFmpeg that MAKEMYCLIP_FFMPEG_PATH points at can't draw text",
+    },
+    {
+      ffmpeg: { path: '/usr/local/bin/ffmpeg', source: 'system' },
+      reason: "the installed FFmpeg at /usr/local/bin/ffmpeg can't draw text",
+    },
+  ] as const)('names the only FFmpeg it asked: $ffmpeg.source', ({ ffmpeg, reason }) => {
+    const report = formatDemoReport({ ...result, skipped: ['Caption the speech'], ffmpeg });
+
+    expect(report).toContain(`Left out, because ${reason}: caption the speech.`);
   });
 });
