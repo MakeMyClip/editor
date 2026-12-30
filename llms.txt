@@ -4,16 +4,17 @@
 
 ## What it is
 
-- **Name:** MakeMyClip Editor (npm `@makemyclip/editor`, current release v0.7.0)
+- **Name:** MakeMyClip Editor (npm `@makemyclip/editor`, current release v0.8.0)
 - **Type:** Agent-driven video editor (not generative AI)
-- **Backend:** FFmpeg (downloaded by `ffmpeg-static` at npm install; the Claude Desktop extension uses an installed FFmpeg); optional user-installed whisper.cpp for transcription
+- **Backend:** FFmpeg (downloaded by the `ffmpeg-static` install script, which npm 12 runs only with `--allow-scripts=ffmpeg-static`; the Claude Desktop extension uses an installed FFmpeg, and so do text and captions on Linux); optional user-installed whisper.cpp for transcription
 - **Surfaces:** Claude Code skill · `clip` CLI · browser UI at `127.0.0.1:5573` · MCP server (`clip mcp`)
 - **Agent access:** Claude Code skill + MCP server (`clip mcp`); no API key — the editor embeds no language model, it runs on whichever Claude you already use
-- **Tests:** 1684 passing
+- **Tests:** 1771 passing
 - **License:** MIT (code); FFmpeg runs as a subprocess under its own license (GPLv3 builds from `ffmpeg-static`, except a nonfree Apple Silicon build; the `.mcpb` ships no FFmpeg)
 
-## What v0.7.1 does
+## What v0.8.0 does
 
+- **Self-running demo:** `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor demo` makes two sample clips and edits them while you watch in the browser, then hands over the mp4; no footage, API key or whisper.cpp needed; `--no-ui` runs it without a browser
 - **Remove silence:** `clip timeline silence <clipId>` cuts the pauses out of a recording (`--sensitivity`, `--dry-run`)
 - **Transcribe locally:** `clip timeline transcribe <clipId>` returns each word with its timeline time, via whisper.cpp on the user's machine; `clip timeline transcribe --sentences` lists a long recording as numbered sentences
 - **Edit by transcript:** `clip timeline cut-words <clipId> <fromIndex> <toIndex>` cuts a range of words
@@ -41,12 +42,12 @@
 
 - Claude Code skill: `npx skills add MakeMyClip/editor`, or as a plugin: `/plugin marketplace add MakeMyClip/editor` then `/plugin install makemyclip-editor@makemyclip`
 - Google Antigravity plugin: `agy plugin install https://github.com/MakeMyClip/editor`
-- CLI: `npm i -g @makemyclip/editor` then `clip --help`
+- CLI: `npm i -g --allow-scripts=ffmpeg-static @makemyclip/editor` then `clip --help`
 - Browser UI: `clip ui` (opens http://127.0.0.1:5573)
-- MCP server: `npx -y @makemyclip/editor mcp` (stdio), with `MAKEMYCLIP_WORKSPACE` set to the media folder
+- MCP server: `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor mcp` (stdio), with `MAKEMYCLIP_WORKSPACE` set to the media folder
 - Claude Desktop extension: install FFmpeg, then open https://github.com/MakeMyClip/editor/releases/latest/download/makemyclip-editor.mcpb
 - Transcription (optional): install whisper.cpp (macOS: `brew install whisper-cpp`), download a model such as `ggml-base.en.bin`, set `MAKEMYCLIP_WHISPER_MODEL` to its path
-- Setup check: `npx -y @makemyclip/editor doctor` (or the MCP `doctor` tool) lists what's missing and how to fix it
+- Setup check: `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor` (or the MCP `doctor` tool) lists what's missing and how to fix it
 
 ## Tool catalog (19 tools)
 
