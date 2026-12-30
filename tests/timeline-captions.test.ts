@@ -1329,6 +1329,85 @@ describe('planCaptions', () => {
     expect(last(applyOps(currentDoc, first.ops))).toMatchObject({ text: 'of', popStartSec: -0.04 });
   });
 
+  it.each([
+    { words: ['aa', 'bb', 'cc'], maxWords: 2, text: 'bb cc' },
+    { words: ['我们', '今天', '出发'], maxWords: 2, text: '今天出发' },
+    { words: ['我们', '今天', '出发', 'AI'], maxWords: 3, text: '今天出发 AI' },
+  ])(
+    'refreshes a carried pop through two splits in the first word of "$text"',
+    async ({ words: texts, maxWords, text }) => {
+      // The second word (0.8–1.15) runs across both splits.
+      currentDoc = applyOps(emptyComposition(), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        ...[
+          { id: 'a', start: 0, end: 0.835 },
+          { id: 'b', start: 0.835, end: 0.875 },
+          { id: 'c', start: 0.875, end: 2 },
+        ].map(({ id, start, end }) => ({
+          op: 'addClip' as const,
+          trackId: 'v0',
+          clip: mediaClip({
+            id,
+            mediaId: M,
+            sourceInSec: start,
+            sourceOutSec: end,
+            startSec: start,
+          }),
+        })),
+      ]);
+      const transcripts = lookup(new Map([[M, transcriptOf(M, spoken(texts.join(' '), 0.4))]]));
+      const all = await planCaptions(
+        currentDoc,
+        { preset: 'one-word', maxWords },
+        transcripts,
+        counter(),
+      );
+      currentDoc = applyOps(currentDoc, all.ops);
+      const last = (comp: Composition) => comp.tracks[1]?.clips.find((c) => c.startSec === 0.875);
+      expect(last(currentDoc)).toMatchObject({ text, popStartSec: -0.475 });
+
+      const boxed = await planCaptions(
+        currentDoc,
+        { clipId: 'a', preset: 'clean-box' },
+        transcripts,
+        counter('boxed'),
+      );
+      expect(last(applyOps(currentDoc, boxed.ops))).toMatchObject({ text, popStartSec: -0.04 });
+    },
+  );
+
+  it.each(['a', 'b'])(
+    'keeps a carried pop between words joined without a space when clip %s is recaptioned',
+    async (clipId) => {
+      // "今天" (0.8–1.15) runs across a split at 1 s that removes nothing.
+      currentDoc = applyOps(emptyComposition(), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1, startSec: 0 }),
+        },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec: 1 }),
+        },
+      ]);
+      const transcripts = lookup(new Map([[M, transcriptOf(M, spoken('我们 今天 出发', 0.4))]]));
+      const request = { preset: 'one-word' as const, maxWords: 2 };
+      const all = await planCaptions(currentDoc, request, transcripts, counter());
+      currentDoc = applyOps(currentDoc, all.ops);
+      const again = await planCaptions(
+        currentDoc,
+        { ...request, clipId },
+        transcripts,
+        counter('again'),
+      );
+      const after = applyOps(currentDoc, again.ops).tracks[1]?.clips.find((c) => c.startSec === 1);
+      expect(after).toMatchObject({ text: '今天出发', popStartSec: -0.6 });
+    },
+  );
+
   it('clears a carried pop when refreshing an empty predecessor', async () => {
     currentDoc = applyOps(emptyComposition(), [
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
