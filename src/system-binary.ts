@@ -60,6 +60,11 @@ function installDirs(platform: NodeJS.Platform, env: Record<string, string | und
  * the bare name when none is found, so the OS lookup (and its error) applies.
  */
 export function findSystemBinary(name: string, lookup: SystemLookup = {}): string {
+  return findSystemBinaries(name, lookup)[0] ?? name;
+}
+
+/** Every installed `name` executable, in the order `findSystemBinary` prefers them. */
+export function findSystemBinaries(name: string, lookup: SystemLookup = {}): string[] {
   const env = lookup.env ?? process.env;
   const platform = lookup.platform ?? process.platform;
   const runnable = lookup.isExecutable ?? isExecutable;
@@ -67,9 +72,5 @@ export function findSystemBinary(name: string, lookup: SystemLookup = {}): strin
   const pathVar = (platform === 'win32' ? (env.Path ?? env.PATH) : env.PATH) ?? '';
   const file = platform === 'win32' ? `${name}.exe` : name;
   const dirs = [...pathVar.split(path.delimiter).filter(Boolean), ...installDirs(platform, env)];
-  for (const dir of dirs) {
-    const candidate = path.join(dir, file);
-    if (runnable(candidate)) return candidate;
-  }
-  return name;
+  return [...new Set(dirs.map((dir) => path.join(dir, file)))].filter(runnable);
 }

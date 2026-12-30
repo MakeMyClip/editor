@@ -5,7 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { buildAddTextArgs } from '../../src/ffmpeg/args/add-text.js';
 import { buildConcatArgs } from '../../src/ffmpeg/args/concat.js';
 import { quoteFilterArg } from '../../src/ffmpeg/escape.js';
-import { listFilters, MissingFilterError, runFfmpeg } from '../../src/ffmpeg/run.js';
+import {
+  findTextFfmpeg,
+  listFilters,
+  MissingFilterError,
+  runFfmpeg,
+} from '../../src/ffmpeg/run.js';
 import { addText } from '../../src/tools/add-text.js';
 import { buildConcatListContent } from '../../src/tools/concat.js';
 
@@ -24,9 +29,10 @@ const NAMES = [
 ];
 
 // `movie` ships in every FFmpeg build; drawtext needs libfreetype and
-// libharfbuzz, and the Linux ffmpeg-static binary has no harfbuzz, so it only
-// runs where it exists.
+// libharfbuzz, and the Linux ffmpeg-static binary has no harfbuzz, so there it
+// only runs beside an installed FFmpeg.
 const filters = IS_CI ? await listFilters() : new Set<string>();
+const textFfmpeg = IS_CI ? await findTextFfmpeg() : null;
 
 async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'makemyclip-escape-'));
@@ -65,7 +71,7 @@ describe.skipIf(!IS_CI)('path escaping against real FFmpeg', () => {
     });
   });
 
-  describe.skipIf(!filters.has('drawtext'))('drawtext', () => {
+  describe.skipIf(!textFfmpeg)('drawtext', () => {
     it.each(NAMES)('reads textfile %j', async (name) => {
       await withTempDir(async (dir) => {
         const textfile = join(dir, name);
@@ -80,12 +86,24 @@ describe.skipIf(!IS_CI)('path escaping against real FFmpeg', () => {
           fontSize: 16,
           box: false,
         })[4] as string;
-        await runFfmpeg([...QUIET, ...SOURCE, '-vf', filter, '-frames:v', '1', '-f', 'null', '-']);
+        await runFfmpeg(
+          [...QUIET, ...SOURCE, '-vf', filter, '-frames:v', '1', '-f', 'null', '-'],
+          textFfmpeg ?? undefined,
+        );
+      });
+    });
+
+    it('add_text renders', async () => {
+      await withTempDir(async (dir) => {
+        const clip = join(dir, 'clip.mp4');
+        await writeClip(clip);
+        const { path } = await addText({ input: clip, text: 'Hi', startSec: 0, endSec: 1 });
+        await rm(path);
       });
     });
   });
 
-  describe.skipIf(filters.has('drawtext'))('without drawtext', () => {
+  describe.skipIf(textFfmpeg)('without drawtext', () => {
     it('add_text stops with MissingFilterError', async () => {
       await expect(
         addText({ input: 'unused.mp4', text: 'Hi', startSec: 0, endSec: 1 }),
