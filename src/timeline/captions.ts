@@ -268,6 +268,11 @@ export async function planCaptions(
     );
   }
 
+  if (request.transcriptId && !request.clipId) {
+    throw new CaptionError(
+      'A transcript id checks one clip: name the clip it was read from too, or leave the id out to caption every transcribed clip.',
+    );
+  }
   const { sources, untranscribed } = request.clipId
     ? {
         sources: [await transcriptFor(request.clipId, request.transcriptId)],
