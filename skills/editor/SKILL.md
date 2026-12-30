@@ -24,6 +24,14 @@ npx -y @makemyclip/editor ingest "talk.mp4"
 
 Read the JSON for the duration, dimensions, frame rate, audio streams and media ID. Check these before choosing cut times, placing overlays or mixing audio. Quote file paths and replace placeholders with actual values.
 
+If the user wants to see what the editor does, or has no footage to try it on, offer a sample edit. It uses drawn speakers and tones instead of real footage, and needs no whisper.cpp.
+
+```bash
+npx -y --allow-scripts=ffmpeg-static @makemyclip/editor demo --no-ui
+```
+
+It prints each edit with the matching `clip` command, then the path of the mp4. The sample has its own temporary workspace, named on the first line of output. Set `MAKEMYCLIP_WORKSPACE` to that folder to inspect or change the sample. Without `--no-ui`, the demo opens the browser editor and keeps running until it is stopped.
+
 Run `npx -y @makemyclip/editor doctor` if the user asks about setup or a command reports a missing binary, filter, model, font or workspace. Transcript edits and speech captions require whisper.cpp and a local model file specified by `MAKEMYCLIP_WHISPER_MODEL`.
 
 ## Choose the edit
