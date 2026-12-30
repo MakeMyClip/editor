@@ -23,14 +23,14 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
 ## Try it first
 
 ```bash
-npx -y --allow-scripts=ffmpeg-static @makemyclip/editor demo
+npx -y --allow-scripts=ffmpeg-static @makemyclip/editor@latest demo
 ```
 
 You need Node 24 or later, and no footage, API key or whisper.cpp. The demo makes two sample clips and edits them while you watch in your browser: pauses cut, zooms, captions, a hook card and an end card. Then it hands you the mp4.
 
 <sub>On Linux, the FFmpeg that npm installs can't draw text. Install FFmpeg too (`sudo apt install ffmpeg` on Debian or Ubuntu), or the demo leaves out the captions and cards.</sub>
 
-<sub>If you ran the editor before with npm 12 and the demo can't find FFmpeg, run `npm cache npx rm --force`, then the command again.</sub>
+<sub>If the demo can't find FFmpeg because an earlier run with npm 12 skipped its download, it prints the commands that fix it.</sub>
 
 **MakeMyClip Editor is a free, open-source (MIT) video editor that AI agents drive.** You ask Claude to edit a recording; it calls the editor's tools, and FFmpeg and a local whisper.cpp do the work on your computer. It ships as a Claude Code skill, the `clip` CLI, an MCP server, and a browser timeline editor. No cloud upload, no account, no API key, no telemetry, no generative AI.
 
@@ -213,7 +213,7 @@ clip timeline export talk-clean.mp4          # render the cut
 
 To finish in a pro editor instead, skip `reframe` and run `clip timeline export talk.fcpxml` (Final Cut Pro) or `clip timeline export talk.xml` (Premiere Pro, DaVinci Resolve); a reframed cut exports as mp4 only.
 
-A cut splits the clip into pieces: the first keeps its id, and `clip timeline show` lists the rest, so run `silence` on each piece you want tightened (in chat, the agent does this for you). `clip timeline undo` reverses any step.
+A cut splits the clip into pieces: the first keeps its id, and `clip timeline show` lists the rest, so run `silence` on each piece you want tightened (in chat, the agent does this for you). `clip timeline undo` reverses any edit, but not `clip timeline new`, which starts over.
 
 ---
 
@@ -264,11 +264,14 @@ The agent runs roughly `ingest × 5` → `trim × 5` → `add_title_card × 5` �
 Or skip the chat and do it from a script:
 
 ```bash
-clip ingest demo1.mp4
+# trim, add_title_card, concat and render each print the path of the file they wrote.
 clip trim demo1.mp4 5 20
-clip add_title_card demo1-trim.mp4 "Demo 1: Inbox"
-clip concat demo1-with-card.mp4 demo2.mp4 demo3.mp4
-clip render concat-output.mp4 mp4 23 fast 1920
+trimmed="/path/it/printed.mp4"
+clip add_title_card "$trimmed" "Demo 1: Inbox"
+titled="/path/it/printed.mp4"
+clip concat "$titled" demo2.mp4 demo3.mp4
+joined="/path/it/printed.mp4"
+clip render "$joined" mp4 23 fast 1920
 ```
 
 Same registry, same session log, same output.
@@ -407,9 +410,15 @@ Every edit is undoable (`clip timeline undo` / `redo`, `clip timeline log`), and
 ### Setup & installation
 
 **Do I need FFmpeg installed separately?**
-Usually not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform in an install script when the package installs. Three cases need a step from you:
+Usually not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform in an install script when the package installs. Four cases need a step from you:
 
-- **The install script was blocked or skipped**, for example by npm 12 or `--ignore-scripts`. With `npx`, run `npm cache npx rm --force`, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`. The first command clears the `npx` cache, which would otherwise reuse the install that has no FFmpeg. If an MCP client starts the editor with `npx`, add the flag to its config too. For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`. If npm is set to ignore scripts, also pass `--ignore-scripts=false`.
+- **The install script was blocked or skipped**, for example by npm 12 or `--ignore-scripts`. The error and `clip doctor` print the commands for your kind of install:
+  - With `npx`, find the editor's keys with `npm cache npx ls` and run `npm cache npx rm <key>` for each, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`. Without the first step, `npx` reuses the install that has no FFmpeg. If an MCP client starts the editor with `npx`, add the flag to its config too.
+  - For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`.
+  - In a project, run `npm install-scripts approve ffmpeg-static` (npm 12), then `npm rebuild ffmpeg-static`.
+
+  If npm is set to ignore scripts, also pass `--ignore-scripts=false`.
+- **Windows on ARM.** There is no FFmpeg build to download, so the install fails: "No binary found for architecture" with `npm install`, no message with `npx`. Install FFmpeg (`winget install Gyan.FFmpeg`), then run the commands here with `--ignore-scripts` in place of `--allow-scripts=ffmpeg-static`, such as `npx -y --ignore-scripts @makemyclip/editor@latest demo`.
 - **Text and captions on Linux.** The downloaded build can't draw them, so install FFmpeg (`sudo apt install ffmpeg` on Debian or Ubuntu); the editor finds it by itself.
 - **The Claude Desktop extension.** It doesn't include FFmpeg, so install it first (`brew install ffmpeg` or `winget install Gyan.FFmpeg`).
 
@@ -497,7 +506,7 @@ With MakeMyClip Editor, add the recording to a timeline and run `clip timeline s
 
 ### Can I edit a video by its transcript offline?
 
-Yes. MakeMyClip Editor transcribes with whisper.cpp on your machine; install it and point `MAKEMYCLIP_WHISPER_MODEL` at a model file. `clip timeline transcribe` returns each word with its time, `cut-words` removes a range of words, and `remove-retakes` cuts the earlier take of each phrase said twice. Nothing is uploaded. Whisper tends to leave out filler words like "um," so the transcript doesn't find them.
+Yes. MakeMyClip Editor transcribes with whisper.cpp on your machine; install it and point `MAKEMYCLIP_WHISPER_MODEL` at a model file. `clip timeline transcribe <clipId>` returns each word with its time, `cut-words` removes a range of words, and `remove-retakes` cuts the earlier take of each phrase said twice. Nothing is uploaded. Whisper tends to leave out filler words like "um," so the transcript doesn't find them.
 
 ### Can Claude add captions or subtitles to a video?
 

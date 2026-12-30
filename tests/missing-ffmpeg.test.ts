@@ -14,14 +14,29 @@ describe('missingFfmpegMessage', () => {
 
     expect(message).toContain('FFmpeg could not be found');
     expect(message).toContain('npm 12');
-    // npx reuses the install that has no FFmpeg, so the cache goes first.
-    expect(message).toMatch(
-      /npm cache npx rm --force.*npx -y --allow-scripts=ffmpeg-static @makemyclip\/editor doctor/,
-    );
     expect(message).toContain('npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor');
+    expect(message).toMatch(
+      /npm install-scripts approve ffmpeg-static` \(npm 12\), then `npm rebuild ffmpeg-static/,
+    );
+    expect(message).not.toContain('npx');
     expect(message).toContain('install FFmpeg yourself');
     expect(message).toContain('MAKEMYCLIP_FFMPEG_PATH');
     expect(message).toContain('clip doctor');
+  });
+
+  it.each([
+    '/home/me/.npm/_npx/0fb7decc1b13ee81/node_modules/ffmpeg-static/ffmpeg',
+    'C:\\npm-cache\\_npx\\0fb7decc1b13ee81\\node_modules\\ffmpeg-static\\ffmpeg.exe',
+  ])('removes only the install npx would reuse, in %s', (bundled) => {
+    const message = missingFfmpegMessage(
+      { path: 'ffmpeg', source: 'system' },
+      { env: {}, platform: 'linux', bundled },
+    );
+
+    expect(message).toMatch(
+      /`npm cache npx rm 0fb7decc1b13ee81`.*`npx -y --allow-scripts=ffmpeg-static @makemyclip\/editor doctor`/,
+    );
+    expect(message).not.toMatch(/--force|install -g|npm rebuild/);
   });
 
   it('leaves npm out of it where npm is not the cause', () => {

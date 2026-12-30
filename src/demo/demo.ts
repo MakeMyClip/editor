@@ -145,10 +145,13 @@ async function render(output: string): Promise<{ output: string; durationSec: nu
   return { output, durationSec: plan.durationSec };
 }
 
-const DOCTOR = 'npx -y @makemyclip/editor doctor';
+/** The README's demo command up to `demo`, so npx reuses the install that ran
+ *  it, FFmpeg included: each spelling of the package gets its own. */
+const NPX = 'npx -y --allow-scripts=ffmpeg-static @makemyclip/editor@latest';
+const DOCTOR = `${NPX} doctor`;
 const TRY_IT = `Now try it on your own video. Ask your AI assistant:
   "Cut the pauses out of talk.mp4, add captions and make it a vertical short."
-Or import a clip in the browser editor: npx -y @makemyclip/editor ui
+Or import a clip in the browser editor: ${NPX} ui
 Captions on your own video need whisper.cpp. To check your setup: ${DOCTOR}`;
 
 function noTextReason({ path, source }: FfmpegResolution): string {
