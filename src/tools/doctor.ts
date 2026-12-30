@@ -5,7 +5,19 @@ import { execa } from 'execa';
 import ffmpegStatic from 'ffmpeg-static';
 import { z } from 'zod';
 import { fontFileFor } from '../ffmpeg/font.js';
-import { FFMPEG_PATH_ENV, parseFilterList, resolveFfmpeg } from '../ffmpeg/run.js';
+import {
+  canRenderText,
+  drawtextFix,
+  FFMPEG_PATH_ENV,
+  type FfmpegResolution,
+  findInstalledTextFfmpeg,
+  hasX264,
+  installFfmpegHint,
+  isExtension,
+  missingFfmpegFix,
+  parseFilterList,
+  resolveFfmpeg,
+} from '../ffmpeg/run.js';
 import { envSetting, isExecutable, isFile } from '../system-binary.js';
 import { WHISPER_MODEL_ENV, WHISPER_PATH_ENV, whisperBinary } from '../transcribe/whisper.js';
 import { getWorkspace } from '../workspace.js';
@@ -25,14 +37,7 @@ export type DoctorInputType = z.infer<typeof DoctorInput>;
 export type DoctorStatus = 'ok' | 'warn' | 'fail' | 'skip';
 
 export type DoctorCheckId =
-  | 'node'
-  | 'ffmpeg'
-  | 'drawtext'
-  | 'vidstab'
-  | 'workspace'
-  | 'font'
-  | 'whisper'
-  | 'whisper-model';
+  'node' | 'ffmpeg' | 'drawtext' | 'vidstab' | 'workspace' | 'font' | 'whisper' | 'whisper-model';
 
 export interface DoctorCheck {
   id: DoctorCheckId;
@@ -76,8 +81,6 @@ export interface DoctorDeps {
 const MIN_NODE_MAJOR = 24;
 const WORKSPACE_ENV = 'MAKEMYCLIP_WORKSPACE';
 const FALLBACK_FONT_ENV = 'MAKEMYCLIP_FALLBACK_FONT';
-/** Set to `mcpb` by the Claude Desktop extension's manifest. */
-const BUNDLE_ENV = 'MAKEMYCLIP_BUNDLE';
 
 export function defaultDoctorDeps(): DoctorDeps {
   return {
@@ -109,11 +112,11 @@ export async function doctor(
   _input: DoctorInputType = {},
   deps: DoctorDeps = defaultDoctorDeps(),
 ): Promise<DoctorResult> {
-  const { check: ffmpeg, filters } = await checkFfmpeg(deps);
+  const { check: ffmpeg, filters, source } = await checkFfmpeg(deps);
   const checks = [
     checkNode(deps.nodeVersion),
     ffmpeg,
-    checkDrawtext(filters),
+    await checkDrawtext(deps, filters, source),
     checkVidstab(filters),
     await checkWorkspace(deps),
     checkFont(deps),
@@ -123,14 +126,10 @@ export async function doctor(
   return {
     ok: checks.every((c) => c.status !== 'fail'),
     checks,
-    howToSet: inExtension(deps)
+    howToSet: isExtension(deps.env)
       ? "Change these in Claude Desktop, in the MakeMyClip Editor extension's settings: Media folder is MAKEMYCLIP_WORKSPACE, FFmpeg is MAKEMYCLIP_FFMPEG_PATH, Whisper model is MAKEMYCLIP_WHISPER_MODEL and whisper-cli is MAKEMYCLIP_WHISPER_PATH."
       : 'Set environment variables in your shell profile; for `clip mcp`, set them in the MCP client config for the server.',
   };
-}
-
-function inExtension(deps: DoctorDeps): boolean {
-  return deps.env[BUNDLE_ENV] === 'mcpb';
 }
 
 function checkNode(version: string): DoctorCheck {
@@ -151,15 +150,11 @@ const SOURCE_NAMES = {
   system: 'system',
 } as const;
 
-function installFfmpegHint(platform: NodeJS.Platform): string {
-  if (platform === 'darwin') return '`brew install ffmpeg`';
-  if (platform === 'win32') return '`winget install Gyan.FFmpeg`';
-  return 'on Debian or Ubuntu, `sudo apt install ffmpeg`';
-}
-
-async function checkFfmpeg(
-  deps: DoctorDeps,
-): Promise<{ check: DoctorCheck; filters: Set<string> | null }> {
+async function checkFfmpeg(deps: DoctorDeps): Promise<{
+  check: DoctorCheck;
+  filters: Set<string> | null;
+  source: FfmpegResolution['source'];
+}> {
   const { path, source } = resolveFfmpeg({
     env: deps.env,
     platform: deps.platform,
@@ -171,27 +166,35 @@ async function checkFfmpeg(
     const { stdout } = await deps.run(path, ['-hide_banner', '-version']);
     const version = /^ffmpeg version (\S+)/m.exec(stdout)?.[1] ?? 'unknown version';
     const filters = parseFilterList((await deps.run(path, ['-hide_banner', '-filters'])).stdout);
+    const detail = `${version} (${SOURCE_NAMES[source]}) ${path}`;
+    const canEncode = hasX264((await deps.run(path, ['-hide_banner', '-encoders'])).stdout);
     return {
-      check: { ...base, status: 'ok', detail: `${version} (${SOURCE_NAMES[source]}) ${path}` },
+      check: canEncode
+        ? { ...base, status: 'ok', detail }
+        : {
+            ...base,
+            status: 'fail',
+            detail: `${detail} has no libx264 encoder, so it can't write video.`,
+            fix:
+              `Set ${FFMPEG_PATH_ENV} to an FFmpeg that lists libx264 in ` +
+              '`ffmpeg -hide_banner -encoders`' +
+              (source === 'env' ? ', or unset it.' : '.'),
+          },
       filters,
+      source,
     };
   } catch (err) {
-    const install = installFfmpegHint(deps.platform);
     let fix: string;
-    const found = `It is found on PATH and in Homebrew's, MacPorts' and winget's folders; or set ${FFMPEG_PATH_ENV} to its path.`;
     if (source === 'env') {
       fix = `Point ${FFMPEG_PATH_ENV} at a working ffmpeg binary, or unset it.`;
     } else if (source === 'bundled') {
-      fix = `Install FFmpeg (${install}) and set ${FFMPEG_PATH_ENV} to its path.`;
-    } else if (inExtension(deps)) {
-      fix = `The Claude Desktop extension doesn't include FFmpeg: install it (${install}). ${found}`;
-    } else if (deps.bundledFfmpeg !== null) {
-      fix =
-        "ffmpeg-static's FFmpeg isn't installed: it downloads in an install script, which was skipped " +
-        "(npm's --ignore-scripts, or a package manager that blocks build scripts). " +
-        `Reinstall with install scripts allowed, or install FFmpeg (${install}). ${found}`;
+      fix = `Install FFmpeg (${installFfmpegHint(deps.platform)}) and set ${FFMPEG_PATH_ENV} to its path.`;
     } else {
-      fix = `ffmpeg-static has no build for this platform. Install FFmpeg (${install}). ${found}`;
+      fix = missingFfmpegFix({
+        env: deps.env,
+        platform: deps.platform,
+        bundled: deps.bundledFfmpeg,
+      });
     }
     return {
       check: {
@@ -201,24 +204,37 @@ async function checkFfmpeg(
         fix,
       },
       filters: null,
+      source,
     };
   }
 }
 
 const SKIPPED = 'Not checked: FFmpeg did not run.';
 
-function checkDrawtext(filters: Set<string> | null): DoctorCheck {
+async function checkDrawtext(
+  deps: DoctorDeps,
+  filters: Set<string> | null,
+  source: FfmpegResolution['source'],
+): Promise<DoctorCheck> {
   const base = { id: 'drawtext', label: 'Text and captions' } as const;
   if (!filters) return { ...base, status: 'skip', detail: SKIPPED };
   if (filters.has('drawtext')) return { ...base, status: 'ok', detail: 'drawtext filter' };
+  if (source === 'bundled') {
+    const installed = await findInstalledTextFfmpeg((path) => canRenderText(path, deps.run), deps);
+    if (installed) {
+      return {
+        ...base,
+        status: 'ok',
+        detail: `drawtext filter of ${installed} (the bundled FFmpeg has none)`,
+      };
+    }
+  }
   return {
     ...base,
     status: 'warn',
     detail:
       'This FFmpeg has no drawtext filter (it needs libfreetype and libharfbuzz), so text, title cards and captions cannot render.',
-    fix:
-      `Set ${FFMPEG_PATH_ENV} to an FFmpeg that lists drawtext in \`ffmpeg -hide_banner -filters\`. ` +
-      `On Debian or Ubuntu: \`sudo apt install ffmpeg\`, then \`export ${FFMPEG_PATH_ENV}=/usr/bin/ffmpeg\`.`,
+    fix: drawtextFix(source),
   };
 }
 

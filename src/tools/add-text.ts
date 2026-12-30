@@ -58,7 +58,7 @@ export interface AddTextResult {
 
 export async function addText(rawInput: AddTextInputType): Promise<AddTextResult> {
   const input = AddTextInput.parse(rawInput);
-  await requireDrawtext();
+  const ffmpeg = await requireDrawtext();
 
   await ensureWorkspace();
   const workspace = getWorkspace();
@@ -67,7 +67,7 @@ export async function addText(rawInput: AddTextInputType): Promise<AddTextResult
 
   // Route text through a tempfile so drawtext never sees user-controlled text
   // inline in the filter graph. Sidesteps the most painful class of FFmpeg
-  // footguns (colon/quote/comma/percent escaping inside drawtext's `text=`).
+  // footguns (colon/quote/comma escaping inside drawtext's `text=`).
   const textfileId = randomBytes(4).toString('hex');
   const textfile = resolve(workspace, `add-text-${textfileId}.txt`);
   await writeFile(textfile, input.text, 'utf8');
@@ -84,7 +84,7 @@ export async function addText(rawInput: AddTextInputType): Promise<AddTextResult
       color: input.color,
       box: input.box,
     });
-    const { durationMs } = await runFfmpeg(args);
+    const { durationMs } = await runFfmpeg(args, ffmpeg);
     return { path: output, durationMs };
   } finally {
     // Best-effort cleanup; if ffmpeg already failed there's nothing else to do.

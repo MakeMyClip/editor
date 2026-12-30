@@ -35,9 +35,9 @@ import type { MediaId } from './schema.js';
  * Pragmatic v1 export compiler: lower a CompositionDoc to an ordered plan of
  * FFmpeg steps using the SEGMENT-AND-CONCAT strategy. Each clip is normalized to
  * a uniformly-encoded segment (canvas size/fps, effects baked in, guaranteed
- * audio); consecutive segments are then folded together with a hard cut (concat
- * filter) or a crossfade (xfade), reusing the same primitives the standalone
- * tools already ship.
+ * audio); the segments are then folded together, many at a time (see
+ * `foldPieces`), with hard cuts (concat filter) and crossfades (xfade), reusing
+ * the same primitives the standalone tools already ship.
  *
  * The compiler is PURE: every duration/offset is known from the document (no
  * probing), intermediate paths are derived deterministically from clip ids, and
@@ -158,19 +158,19 @@ export class CompileError extends Error {
   }
 }
 
-/** Segments and folds are lossless (H.264 at qp 0, float PCM, in a .mov), and
- *  each fold re-encodes everything joined before it, so a lossy codec there
- *  would encode the first clip once per cut. Only the step that writes the
- *  export encodes lossily (`EXPORT_ENCODE`). */
+/** Segments and folds are lossless (H.264 at qp 0, float PCM, in a .mov): a
+ *  clip can pass through several of them, and a lossy codec there would wear it
+ *  down each time. Only the step that writes the export encodes lossily
+ *  (`EXPORT_ENCODE`). */
 const INTERMEDIATE_ENCODE = [
   ...['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv420p'],
   ...['-c:a', 'pcm_f32le', '-ar', '48000'],
 ] as const;
-/** A join between the first dissolve and the last: xfade works in 4:4:4, so
- *  FFmpeg converts both sides to it, and writing that back as 4:2:0 would
- *  resample the chroma of everything joined so far at every dissolve. Kept at
- *  4:4:4 until the last dissolve, which writes 4:2:0, it is converted back
- *  once, and clips after the last dissolve are never converted. */
+/** A fold of part of a run of dissolves: xfade works in 4:4:4, so FFmpeg
+ *  converts both sides to it, and writing that back as 4:2:0 would resample the
+ *  chroma again at every fold of the run. Kept at 4:4:4 until the run's last
+ *  fold, which writes 4:2:0, it is converted back once, and clips outside the
+ *  run are never converted. */
 const FULL_CHROMA_INTERMEDIATE_ENCODE = [
   ...['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv444p'],
   ...['-c:a', 'pcm_f32le', '-ar', '48000'],
@@ -255,8 +255,7 @@ export function videoLayers(comp: Composition): { picture: Track | undefined; ov
 }
 
 /** The document without the text over its picture: what a cut's exportability
- *  check looks at, since captions don't move with a cut and are made again after
- *  one. */
+ *  check looks at, since the text follows the cut only once it is planned. */
 export function withoutTextOverlays(comp: Composition): Composition {
   const overlays = new Set(videoLayers(comp).overlays);
   if (overlays.size === 0) return comp;
@@ -315,8 +314,8 @@ function selectLayers(comp: Composition): { track: Track; overlays: TextClip[] }
   if (late) {
     throw new CompileError(
       `Text clip "${late.id}" runs to ${clipEndSec(late).toFixed(3)}s, past the end of the picture ` +
-        `(${end.toFixed(3)}s), where there is nothing to draw it over. Trim or remove it ` +
-        '(after cutting a captioned clip, make the captions again).',
+        `(${end.toFixed(3)}s), where there is nothing to draw it over. Trim or remove it. ` +
+        'For a caption, make the captions again.',
     );
   }
   return { track, overlays: clips };
@@ -459,6 +458,11 @@ function assertSplitEdits(
       );
     }
   });
+}
+
+/** The media of a muted track: each file as if it had no sound. */
+function withoutSound(media: Map<MediaId, MediaInfo>): Map<MediaId, MediaInfo> {
+  return new Map([...media].map(([id, info]) => [id, { ...info, hasAudio: false }]));
 }
 
 function assertCompilable(clip: Clip): void {
@@ -1550,6 +1554,28 @@ export function picturesPastHighlightBudget(
   });
 }
 
+/**
+ * What the mp4 export leaves out of the timeline without refusing it: the empty
+ * stretch before the first clip, and the word highlight on captions with too
+ * many words.
+ */
+export function exportWarnings(comp: Composition): string[] {
+  const { picture, overlays } = videoLayers(comp);
+  const first = picture?.clips.reduce((a, b) => (b.startSec < a.startSec ? b : a));
+  const gapSec = first?.startSec ?? 0;
+  const highlights = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
+  if (!first || gapSec <= ABUT_EPSILON) return highlights;
+  const hasText = overlays.some((t) => t.clips.some((c) => c.startSec < gapSec - ABUT_EPSILON));
+  // To the microsecond: a clip of a rounded length would leave a gap that export refuses.
+  const gap = `${Number(gapSec.toFixed(6))}s`;
+  return [
+    `The timeline is empty until "${first.id}" starts at ${gap}. The mp4 starts there too, ` +
+      `so the first ${gap} of the timeline are left out${hasText ? ', with the text there' : ''}. ` +
+      `To keep the gap, put a color clip of ${gap} at 0s on track "${picture?.id}".`,
+    ...highlights,
+  ];
+}
+
 /** Inset of anchored text from the frame edges when its style sets none. */
 export const TEXT_EDGE_PX = 40;
 
@@ -1606,90 +1632,197 @@ interface StreamTimes {
   soundSec: number;
 }
 
+/** A stretch of the timeline rendered to a file: a segment, or a fold of
+ *  several. It starts before the one it follows ends when `transition` blends
+ *  the two. */
+interface Piece {
+  path: string;
+  start: StreamTimes;
+  end: StreamTimes;
+  /** The transition into it; without one it joins with a cut. */
+  transition?: Transition;
+  /** Whether its file has the color space of the timeline's first picture: it
+   *  is that picture, or a fold (see `pictureJoins`). */
+  hasExportColor: boolean;
+}
+
+const frameAt = (sec: number, fps: number): number => Math.round(sec * fps);
+const sampleAt = (sec: number): number => Math.round(sec * SAMPLE_RATE);
+
+/** How many frames a transition's blend touches. */
+const blendFrames = (transition: Transition, fps: number): number =>
+  Math.ceil(transition.durationSec * fps);
+
+/** The frame `piece`'s picture is needed up to: its end on the timeline, or the
+ *  end of the blend into `next`, whose rounding up can take it further. */
+function pictureEndFrame(piece: Piece, next: Piece | undefined, fps: number): number {
+  const end = frameAt(piece.end.pictureSec, fps);
+  if (!next?.transition) return end;
+  return Math.max(end, frameAt(next.start.pictureSec, fps) + blendFrames(next.transition, fps));
+}
+
 /**
- * Join the part folded so far (`a`, which ends at `aEnd`) and the next segment
- * (`b`, which runs from `bStart` to `bEnd`) with a cut, or with `transition`
- * over the stretch where they overlap: picture to picture, sound to sound.
- * A segment's picture comes out up to a frame longer than its clip, and joined
- * as they come those round-ups add up. So each side is first cut to its stretch
- * of the timeline: the picture at the nearest frame, which carries the rounding
- * into the next segment instead of adding it up, and the sound at the exact
- * sample. A side that comes up short holds its last frame or adds silence.
+ * The filters that join the pieces' pictures into `[v]`. A segment's picture
+ * comes out up to a frame longer than its clip, and joined as they come those
+ * round-ups add up. So each piece is first cut to its stretch of the timeline,
+ * at the nearest frame, which carries the rounding into the next piece instead.
+ * One that comes up short holds its last frame. Frames are counted from the
+ * timeline start and taken relative to the first piece, so a fold in the middle
+ * rounds as the whole timeline does.
+ *
+ * FFmpeg 7 converts the pictures it joins to the color space of the first, and
+ * the file is tagged with that one. A fold in the middle can start on a clip
+ * tagged unlike the timeline's first, such as a color card, which has no tags:
+ * the clips after it would lose theirs, and the next fold would convert them
+ * again, wrongly. For such a fold a frame of the timeline's first picture, read
+ * from `colorInput`, goes in front, and comes off once the color is settled.
  */
+function pictureJoins(pieces: Piece[], fps: number, colorInput?: number): string[] {
+  const firstFrame = frameAt((pieces[0] as Piece).start.pictureSec, fps);
+  const ends = pieces.map((piece, i) => pictureEndFrame(piece, pieces[i + 1], fps) - firstFrame);
+  const isBlank = (ends.at(-1) as number) <= 0;
+  // Frame-numbered timestamps, so a one-frame piece can't leave two frames on
+  // one time. Rounded, because at some fractional rates the time base is a hair
+  // over 1/fps and truncating puts a frame on the tick before. `fps` then gives
+  // each frame its length, without which FFmpeg 7 ends the file at the last
+  // frame's start and players drop that frame.
+  const numbered = `setpts=round(N/(${fps}*TB)),fps=${fps}`;
+  const cut = (labels: string[], out: string): string =>
+    `${labels.join('')}${labels.length > 1 ? `concat=n=${labels.length}:v=1:a=0,` : ''}${numbered}${out}`;
+
+  const graph: string[] = [];
+  // What is joined so far, as labels still to be cut together.
+  let joined: string[] = [];
+  pieces.forEach((piece, i) => {
+    const transition = i > 0 ? piece.transition : undefined;
+    const start = frameAt(piece.start.pictureSec, fps) - firstFrame;
+    const end = ends[i] as number;
+    // A piece shorter than half a frame gets no frame of its own; its sound
+    // still joins. When none has a frame, one stays, so there is a picture, and
+    // the next fold's count from the timeline start corrects it.
+    const least = transition ? blendFrames(transition, fps) : isBlank && i === 0 ? 1 : 0;
+    const frames = Math.max(end - start, least);
+    if (frames === 0) return;
+    // A picture that starts late (FFmpeg 7 keeps a source's late video start in
+    // the segment) holds its first frame from zero, so that frames count time.
+    graph.push(
+      `[${i}:v]fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${i}]`,
+    );
+    if (joined.length === 0 && colorInput !== undefined) {
+      graph.push(
+        `[${colorInput}:v]trim=end_frame=1[color]`,
+        `[color][v${i}]concat=n=2:v=1:a=0,trim=start_frame=1,${numbered}[vt${i}]`,
+      );
+      joined = [`[vt${i}]`];
+      return;
+    }
+    if (!transition) {
+      joined.push(`[v${i}]`);
+      return;
+    }
+    if (joined.length > 1) {
+      graph.push(cut(joined, `[vc${i}]`));
+      joined = [`[vc${i}]`];
+    }
+    // The blend starts on a frame, and each side keeps enough picture to last
+    // through it (the blend drops the rest of the side before it); what it adds
+    // past the end comes off again.
+    graph.push(
+      `${joined[0]}[v${i}]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps},trim=end_frame=${Math.max(1, end)}[vx${i}]`,
+    );
+    joined = [`[vx${i}]`];
+  });
+  return [...graph, cut(joined, '[v]')];
+}
+
+/**
+ * The filters that join the pieces' sound into `[a]`, each cut to its stretch
+ * of the timeline at the exact sample, with silence where it comes up short.
+ * The sound of piece n is read from input `firstInput` + n.
+ */
+function soundJoins(pieces: Piece[], firstInput: number): string[] {
+  const cut = (labels: string[], out: string): string =>
+    `${labels.join('')}${labels.length > 1 ? `concat=n=${labels.length}:v=0:a=1` : 'anull'}${out}`;
+  const graph: string[] = [];
+  let joined: string[] = [];
+  pieces.forEach((piece, i) => {
+    const start = sampleAt(piece.start.soundSec);
+    const end = sampleAt(piece.end.soundSec);
+    const prev = pieces[i - 1];
+    // A blend's two sides overlap by exactly the samples they share, if any.
+    const overlap = prev && piece.transition ? sampleAt(prev.end.soundSec) - start : 0;
+    // A late start or a gap becomes silence, so that samples count time.
+    // aresample closes a gap under 0.1 s by default, which would put the sound
+    // after it early, so it fills anything over a millisecond.
+    const sound = `[${firstInput + i}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0`;
+    if (overlap <= 0) {
+      // At least a sample, so a first clip shorter than half a sample still joins.
+      const samples = Math.max(1, end - start);
+      graph.push(`${sound},apad=whole_len=${samples},atrim=end_sample=${samples}[a${i}]`);
+      joined.push(`[a${i}]`);
+      return;
+    }
+    if (joined.length > 1) {
+      // concat hands on times in whole microseconds, and acrossfade adds up its
+      // frames in the time base it gets, which would lose about 16 us a second.
+      graph.push(cut(joined, `,asettb=1/${SAMPLE_RATE}[ac${i}]`));
+      joined = [`[ac${i}]`];
+    }
+    // FFmpeg 7's acrossfade ends at once, with no sound out, when its second
+    // side has been read to the end before its first side is through, as a short
+    // clip's can be. Endless silence keeps that side open; the joined sound is
+    // cut to length instead.
+    const total = end - sampleAt((pieces[0] as Piece).start.soundSec);
+    graph.push(
+      `${sound},apad[a${i}]`,
+      `${joined[0]}[a${i}]acrossfade=ns=${overlap},atrim=end_sample=${total}[ax${i}]`,
+    );
+    joined = [`[ax${i}]`];
+  });
+  return [...graph, cut(joined, '[a]')];
+}
+
+/** Decoder threads per fold input. A fold opens all its inputs at once, and
+ *  each thread holds frames, so FFmpeg's default of one per core would make a
+ *  fold's memory grow with the machine. */
+const FOLD_INPUT_THREADS = 2;
+
+/** The first piece with a frame of its own, whose color a join takes. */
+const firstPicture = (pieces: Piece[], fps: number): Piece | undefined =>
+  pieces.find(
+    (piece, i) => pictureEndFrame(piece, pieces[i + 1], fps) > frameAt(piece.start.pictureSec, fps),
+  );
+
+/** Join pieces in one step, each to the one before it with a cut, or with its
+ *  transition over the stretch where they overlap: picture to picture, sound to
+ *  sound. `colorFrom` is the file of the timeline's first picture. */
 function buildFoldArgs(
-  a: string,
-  b: string,
+  pieces: Piece[],
   output: string,
-  span: { aEnd: StreamTimes; bStart: StreamTimes; bEnd: StreamTimes },
   fps: number,
   hasFullChroma: boolean,
-  transition?: Transition,
+  colorFrom: string | undefined,
 ): string[] {
-  const frame = (sec: number): number => Math.round(sec * fps);
-  const sample = (sec: number): number => Math.round(sec * SAMPLE_RATE);
-  // A picture that starts late (FFmpeg 7 keeps a source's late video start in
-  // the segment) holds its first frame from zero first, so that frames count
-  // time; the same goes for the sound, whose late start or gap becomes silence.
-  // aresample closes a gap under 0.1 s by default, which would put the sound
-  // after it early, so it fills anything over a millisecond.
-  const picture = (input: number, frames: number): string =>
-    `[${input}:v]fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
-  const sound = (input: number, samples: number): string =>
-    `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
-  const { aEnd, bStart, bEnd } = span;
-  const start = frame(bStart.pictureSec);
-  const end = frame(bEnd.pictureSec);
-  let aFrames = frame(aEnd.pictureSec);
-  let bFrames = end - start;
-  // At least a sample, so a first clip shorter than half a sample still joins.
-  const aSamples = Math.max(1, sample(aEnd.soundSec));
-  const bSamples = Math.max(1, sample(bEnd.soundSec) - sample(bStart.soundSec));
-  const soundCut = '[a0][a1]concat=n=2:v=0:a=1[a]';
-  let graph: string[];
-  if (transition) {
-    // The blend starts on a frame, and each side keeps enough picture to last
-    // through it (the blend drops the rest of `a`); what it adds past the
-    // timeline end comes off again. The sound overlaps by exactly the samples
-    // the two sides share, if any.
-    const blendFrames = Math.ceil(transition.durationSec * fps);
-    aFrames = Math.max(aFrames, start + blendFrames);
-    bFrames = Math.max(bFrames, blendFrames);
-    const overlap = aSamples - sample(bStart.soundSec);
-    graph = [
-      picture(0, aFrames),
-      sound(0, aSamples),
-      picture(1, bFrames),
-      sound(1, bSamples),
-      `[v0][v1]xfade=transition=${transition.kind}:duration=${transition.durationSec}:offset=${start / fps},trim=end_frame=${Math.max(1, end)}[v]`,
-      overlap > 0 ? `[a0][a1]acrossfade=ns=${overlap}[a]` : soundCut,
-    ];
-  } else {
-    // A side shorter than half a frame gets no frame of its own; its sound
-    // still joins. When neither side has a frame, one stays, so there is a
-    // picture, and the next join's count from the timeline start corrects it.
-    const hasA = aFrames > 0 || bFrames < 1;
-    const hasB = bFrames > 0;
-    const pictures = hasA && hasB ? '[v0][v1]concat=n=2:v=1:a=0,' : hasA ? '[v0]' : '[v1]';
-    // Frame-numbered timestamps, so a one-frame side can't leave two frames on
-    // one time. Rounded, because at some fractional rates the time base is a
-    // hair over 1/fps and truncating puts a frame on the tick before. `fps`
-    // then gives each frame its length, without which FFmpeg 7 ends the file
-    // at the last frame's start and players drop that frame.
-    graph = [
-      ...(hasA ? [picture(0, Math.max(1, aFrames))] : []),
-      sound(0, aSamples),
-      ...(hasB ? [picture(1, bFrames)] : []),
-      sound(1, bSamples),
-      `${pictures}setpts=round(N/(${fps}*TB)),fps=${fps}[v]`,
-      soundCut,
-    ];
-  }
+  const pictures = pieces.flatMap(({ path }) => [
+    ...['-threads', String(FOLD_INPUT_THREADS)],
+    ...['-i', path],
+  ]);
+  // The sound is read on its own: a J-cut needs it before its picture, and each
+  // crossfade holds back what it may still blend, so a run of them reads far
+  // ahead. From one input, the pictures that come with it would pile up in
+  // memory.
+  const sounds = pieces.flatMap(({ path }) => ['-i', path]);
+  const isOffColor = firstPicture(pieces, fps)?.hasExportColor === false;
+  const color = isOffColor && colorFrom ? ['-threads', '1', '-i', colorFrom] : [];
+  const graph = [
+    ...pictureJoins(pieces, fps, color.length > 0 ? 2 * pieces.length : undefined),
+    ...soundJoins(pieces, pieces.length),
+  ];
   return [
     '-y',
-    '-i',
-    a,
-    '-i',
-    b,
+    ...pictures,
+    ...sounds,
+    ...color,
     '-filter_complex',
     graph.join(';'),
     '-map',
@@ -1699,6 +1832,90 @@ function buildFoldArgs(
     ...(hasFullChroma ? FULL_CHROMA_INTERMEDIATE_ENCODE : INTERMEDIATE_ENCODE),
     output,
   ];
+}
+
+/** Canvas pixels one fold may hold inputs for: four at 4K, sixteen at 1080p.
+ *  Each input keeps decoded frames in memory, so a limit in pixels bounds what
+ *  they take at any canvas size: a fold peaks near 2 GB at 1080p and 3 GB at 4K,
+ *  where the encoder alone takes over half. */
+const FOLD_INPUT_PIXELS = 4 * 3840 * 2160;
+const MAX_FOLD_INPUTS = 32;
+
+/** How many pieces one fold joins at most. */
+export function maxFoldInputs({ width, height }: Pick<Composition, 'width' | 'height'>): number {
+  const fitting = Math.floor(FOLD_INPUT_PIXELS / (width * height));
+  return Math.min(MAX_FOLD_INPUTS, Math.max(2, fitting));
+}
+
+/**
+ * For each piece, whether the timeline can be divided right before it: every
+ * later piece starts at or after the end of the one before it. Then what comes
+ * before and what comes after can be folded apart and joined later with the same
+ * result. A transition longer than the clip it leaves, or two that overlap on a
+ * short clip, reach back across a join and tie its sides together.
+ */
+function dividesBefore(pieces: Piece[], fps: number): boolean[] {
+  const divides = pieces.map(() => true);
+  let nextFrame = Number.POSITIVE_INFINITY;
+  let nextSample = Number.POSITIVE_INFINITY;
+  for (let i = pieces.length - 1; i > 0; i--) {
+    const piece = pieces[i] as Piece;
+    const prev = pieces[i - 1] as Piece;
+    divides[i] =
+      nextFrame >= pictureEndFrame(prev, piece, fps) && nextSample >= sampleAt(prev.end.soundSec);
+    nextFrame = Math.min(nextFrame, frameAt(piece.start.pictureSec, fps));
+    nextSample = Math.min(nextSample, sampleAt(piece.start.soundSec));
+  }
+  return divides;
+}
+
+/**
+ * Fold pieces into one, `max` at a time, and return it. Every fold re-encodes
+ * what it joins, so folding one piece after another onto the export so far would
+ * take time that grows with the square of the cut count. Here the last fold
+ * joins as many as it can, and earlier ones join only enough neighbors to bring
+ * the count down to that.
+ */
+function foldPieces(
+  pieces: Piece[],
+  max: number,
+  fps: number,
+  addFold: (pieces: Piece[], isLast: boolean) => string,
+): Piece {
+  const fold = (joined: Piece[], isLast: boolean): Piece => {
+    const first = joined[0] as Piece;
+    if (joined.length === 1) return first;
+    return {
+      ...first,
+      path: addFold(joined, isLast),
+      end: (joined.at(-1) as Piece).end,
+      hasExportColor: true,
+    };
+  };
+  let left = pieces;
+  while (left.length > max) {
+    const divides = dividesBefore(left, fps);
+    const next: Piece[] = [];
+    let from = 0;
+    while (from < left.length) {
+      const excess = next.length + (left.length - from) - max;
+      if (excess <= 0) break;
+      const limit = Math.min(left.length, from + max, from + excess + 1);
+      let to = limit;
+      while (to > from && to < left.length && !divides[to]) to--;
+      if (to === from) {
+        // Tied together for longer than one fold takes: join its start, which
+        // is always safe, and leave the rest for the next round.
+        next.push(fold(left.slice(from, limit), false));
+        from = limit;
+        break;
+      }
+      next.push(fold(left.slice(from, to), false));
+      from = to;
+    }
+    left = [...next, ...left.slice(from)];
+  }
+  return fold(left, true);
 }
 
 /** Tolerance (seconds) for the abutting-sequence check — clip starts are float
@@ -1881,8 +2098,9 @@ export function checkExportable(
   }
 }
 
-export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegPlan {
+export function compileTimeline(comp: Composition, context: CompileContext): FfmpegPlan {
   const { track, overlays } = selectLayers(comp);
+  const ctx = track.muted ? { ...context, media: withoutSound(context.media) } : context;
   const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
   const transitionAfter = new Map(track.transitions.map((t) => [t.afterClipId, t]));
 
@@ -1930,80 +2148,77 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
     return finish(comp, ctx, steps, segments[0]?.durationSec ?? 0);
   }
 
-  // 2. Fold left-to-right: xfade where a transition follows the clip, else cut.
-  let accPath = segments[0]?.output as string;
-  let accDur = segments[0]?.durationSec ?? 0;
-  const blends = segments.map(
-    (_, i) => i > 0 && transitionAfter.has(segments[i - 1]?.clip.id ?? ''),
-  );
-  const firstBlend = blends.indexOf(true);
-  const lastBlend = blends.lastIndexOf(true);
-
-  for (let i = 1; i < segments.length; i++) {
-    const seg = segments[i];
-    if (!seg) continue;
+  // 2. Place the segments on the timeline: each starts where the one before it
+  // ends, or earlier by the length of the transition between them.
+  let accDur = 0;
+  let prevTailSec = 0;
+  const pieces = segments.map((seg, i): Piece => {
     const prevClip = segments[i - 1]?.clip;
     const transition = prevClip ? transitionAfter.get(prevClip.id) : undefined;
-    const out = resolve(ctx.dir, `${FOLD_PREFIX}-${tagInfix(ctx.tag)}${i}.${INTERMEDIATE_EXT}`);
-
-    const aEnd = { pictureSec: accDur + (segments[i - 1]?.pictureTailSec ?? 0), soundSec: accDur };
-    // Where the segment ends on the timeline when it starts at `startSec`.
-    const ends = (startSec: number): StreamTimes => ({
-      pictureSec: startSec + seg.durationSec + seg.pictureTailSec,
-      soundSec: startSec + seg.durationSec,
-    });
-
-    const hasFullChroma = firstBlend !== -1 && i >= firstBlend && i < lastBlend;
-    if (transition) {
-      // A transition must fit inside BOTH sides: the accumulated A (offset ≥ 0)
-      // and the next segment B. An over-long xfade/acrossfade otherwise produces
-      // a degenerate blend or an intermediate with no audio stream that fails the
-      // next fold — so reject it explicitly (the standalone transition tool does
-      // the same).
-      // Split edits never share a cut with a transition, so the picture and
-      // sound folded so far end together here; the next segment's may not.
-      if (transition.durationSec >= accDur || transition.durationSec >= seg.shortestSec) {
-        throw new CompileError(
-          `Transition after "${prevClip?.id}" is ${transition.durationSec}s but must be shorter than ` +
-            `both adjacent clips (${accDur.toFixed(3)}s before it, ${seg.durationSec}s after). ` +
-            `Shorten the transition or lengthen the clips.`,
-        );
-      }
-      const startSec = accDur - transition.durationSec; // > 0 by the guard above
-      const bStart = { pictureSec: startSec, soundSec: startSec };
-      steps.push({
-        label: `fold:xfade:${i}`,
-        args: buildFoldArgs(
-          accPath,
-          seg.output,
-          out,
-          { aEnd, bStart, bEnd: ends(startSec) },
-          comp.fps,
-          hasFullChroma,
-          transition,
-        ),
-        output: out,
-        textFiles: [],
-      });
-      accDur = startSec + seg.durationSec;
-    } else {
-      steps.push({
-        label: `fold:cut:${i}`,
-        args: buildFoldArgs(
-          accPath,
-          seg.output,
-          out,
-          { aEnd, bStart: aEnd, bEnd: ends(accDur) },
-          comp.fps,
-          hasFullChroma,
-        ),
-        output: out,
-        textFiles: [],
-      });
-      accDur = accDur + seg.durationSec;
+    // A transition must fit inside BOTH sides: the timeline before it (offset
+    // ≥ 0) and the next segment. An over-long xfade/acrossfade otherwise
+    // produces a degenerate blend or an intermediate with no audio stream that
+    // fails the next fold — so reject it explicitly (the standalone transition
+    // tool does the same).
+    // Split edits never share a cut with a transition, so the picture and
+    // sound before it end together here; the next segment's may not.
+    if (
+      transition &&
+      (transition.durationSec >= accDur || transition.durationSec >= seg.shortestSec)
+    ) {
+      throw new CompileError(
+        `Transition after "${prevClip?.id}" is ${transition.durationSec}s but must be shorter than ` +
+          `both adjacent clips (${accDur.toFixed(3)}s before it, ${seg.durationSec}s after). ` +
+          `Shorten the transition or lengthen the clips.`,
+      );
     }
-    accPath = out;
-  }
+    const soundSec = accDur - (transition?.durationSec ?? 0); // > 0 by the guard above
+    const start = { pictureSec: soundSec + (transition ? 0 : prevTailSec), soundSec };
+    accDur = soundSec + seg.durationSec;
+    prevTailSec = seg.pictureTailSec;
+    const end = { pictureSec: accDur + seg.pictureTailSec, soundSec: accDur };
+    return {
+      path: seg.output,
+      start,
+      end,
+      hasExportColor: false,
+      ...(transition ? { transition } : {}),
+    };
+  });
+  const { fps } = comp;
+  const colorPiece = firstPicture(pieces, fps);
+  if (colorPiece) colorPiece.hasExportColor = true;
+
+  // 3. Fold them: first each run tied together by transitions, so its chroma is
+  // converted for the blends and back once, then the runs, with cuts alone.
+  const maxInputs = maxFoldInputs(comp);
+  let folds = 0;
+  const addFold = (joined: Piece[], hasFullChroma: boolean): string => {
+    folds++;
+    const kind = joined.some((piece, i) => i > 0 && piece.transition) ? 'xfade' : 'cut';
+    const output = resolve(
+      ctx.dir,
+      `${FOLD_PREFIX}-${tagInfix(ctx.tag)}${folds}.${INTERMEDIATE_EXT}`,
+    );
+    steps.push({
+      label: `fold:${kind}:${folds}`,
+      args: buildFoldArgs(joined, output, fps, hasFullChroma, colorPiece?.path),
+      output,
+      textFiles: [],
+    });
+    return output;
+  };
+  const divides = dividesBefore(pieces, fps);
+  const runs: Piece[][] = [];
+  pieces.forEach((piece, i) => {
+    const run = runs.at(-1);
+    if (run && (piece.transition || !divides[i])) run.push(piece);
+    else runs.push([piece]);
+  });
+  const joinedRuns = runs.map((run) =>
+    foldPieces(run, maxInputs, fps, (joined, isLast) => addFold(joined, !isLast)),
+  );
+  foldPieces(joinedRuns, maxInputs, fps, (joined) => addFold(joined, false));
 
   return finish(comp, ctx, steps, accDur);
 }
@@ -2016,7 +2231,7 @@ export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegP
  */
 /**
  * Mark each intermediate for deletion after the last step that reads it, so a
- * long timeline never holds all of its lossless segments and joins at once.
+ * long timeline never holds all of its lossless segments and folds at once.
  * Every step here reads an intermediate as a whole `-i` argument.
  */
 function releaseAfterLastRead(steps: FfmpegStep[]): void {

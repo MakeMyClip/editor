@@ -64,9 +64,10 @@ export {
   FFMPEG_PATH_ENV,
   type FfmpegLookup,
   type FfmpegResolution,
+  MissingFfmpegError,
   MissingFilterError,
   resolveFfmpeg,
-  runFfmpeg,
+  runResolvedFfmpeg as runFfmpeg,
 } from './ffmpeg/run.js';
 export {
   appendOp,

@@ -11,8 +11,8 @@ import type { MediaId } from '../../src/timeline/schema.js';
 
 // Unit tests assert that only the last step encodes lossily; this checks the
 // result: a take split into eight clips exports as cleanly as the take whole.
-// Each fold re-encodes everything joined before it, so a lossy codec there
-// puts the first clip's sound and picture through one lossy encode per cut.
+// A clip goes through a segment and one or more folds before that step, so a
+// lossy codec there would encode its sound and picture again each time.
 const IS_CI = process.env.CI === 'true';
 const RATE = 48000;
 const FPS = 30;

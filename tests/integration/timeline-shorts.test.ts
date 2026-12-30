@@ -239,15 +239,14 @@ describe.skipIf(!IS_CI)('shorts against real FFmpeg', () => {
     ];
     const before = await readSession();
     // A malformed layout option must not consume --dry-run as its value.
-    await expect(cli([...args.slice(0, -2), '--offset=-0.5', '--dry-run'])).rejects.toThrow(
-      /offset/,
-    );
+    await expect(cli([...args.slice(0, -2), '--offst', '--dry-run'])).rejects.toThrow(/offst/);
     await expect(cli([...args.slice(0, -1), '--dry-run', '--offset', '0'])).rejects.toThrow(
       /offset/,
     );
     expect(await readSession()).toEqual(before);
     const dry = await cli([...args, '--dry-run']);
     expect(dry).toMatchObject({ applied: false, layout: 'split', bottom: { offsetSec: -0.5 } });
+    expect(await cli([...args.slice(0, -2), '--offset=-0.5', '--dry-run'])).toEqual(dry);
     expect(await readSession()).toEqual(before);
     await cli(args);
     const shown = await cli(['--timeline', 'pair', 'show']);

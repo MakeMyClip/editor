@@ -5,8 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { buildAddTextArgs } from '../../src/ffmpeg/args/add-text.js';
 import { buildConcatArgs } from '../../src/ffmpeg/args/concat.js';
 import { quoteFilterArg } from '../../src/ffmpeg/escape.js';
-import { listFilters, MissingFilterError, runFfmpeg } from '../../src/ffmpeg/run.js';
+import {
+  findTextFfmpeg,
+  listFilters,
+  MissingFilterError,
+  runFfmpeg,
+} from '../../src/ffmpeg/run.js';
 import { addText } from '../../src/tools/add-text.js';
+import { addTitleCard } from '../../src/tools/add-title-card.js';
 import { buildConcatListContent } from '../../src/tools/concat.js';
 
 // The unit tests read escaped output back through a port of FFmpeg's parser;
@@ -24,9 +30,10 @@ const NAMES = [
 ];
 
 // `movie` ships in every FFmpeg build; drawtext needs libfreetype and
-// libharfbuzz, and the Linux ffmpeg-static binary has no harfbuzz, so it only
-// runs where it exists.
+// libharfbuzz, and the Linux ffmpeg-static binary has no harfbuzz, so there it
+// only runs beside an installed FFmpeg.
 const filters = IS_CI ? await listFilters() : new Set<string>();
+const textFfmpeg = IS_CI ? await findTextFfmpeg() : null;
 
 async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'makemyclip-escape-'));
@@ -51,6 +58,24 @@ async function writeClip(path: string): Promise<void> {
   ]);
 }
 
+/** The brightest luma in the first frame: 16 when it is all black. */
+async function brightest(path: string): Promise<number> {
+  const print = 'signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-';
+  const { stdout } = await runFfmpeg([
+    ...QUIET,
+    '-i',
+    path,
+    '-vf',
+    print,
+    '-frames:v',
+    '1',
+    '-f',
+    'null',
+    '-',
+  ]);
+  return Number(/YMAX=(\d+)/.exec(stdout)?.[1]);
+}
+
 describe.skipIf(!IS_CI)('path escaping against real FFmpeg', () => {
   it('lists the filters this FFmpeg was built with', () => {
     expect(filters.has('movie')).toBe(true);
@@ -65,7 +90,7 @@ describe.skipIf(!IS_CI)('path escaping against real FFmpeg', () => {
     });
   });
 
-  describe.skipIf(!filters.has('drawtext'))('drawtext', () => {
+  describe.skipIf(!textFfmpeg)('drawtext', () => {
     it.each(NAMES)('reads textfile %j', async (name) => {
       await withTempDir(async (dir) => {
         const textfile = join(dir, name);
@@ -80,12 +105,39 @@ describe.skipIf(!IS_CI)('path escaping against real FFmpeg', () => {
           fontSize: 16,
           box: false,
         })[4] as string;
-        await runFfmpeg([...QUIET, ...SOURCE, '-vf', filter, '-frames:v', '1', '-f', 'null', '-']);
+        await runFfmpeg(
+          [...QUIET, ...SOURCE, '-vf', filter, '-frames:v', '1', '-f', 'null', '-'],
+          textFfmpeg ?? undefined,
+        );
+      });
+    });
+
+    it('add_text renders', async () => {
+      await withTempDir(async (dir) => {
+        const clip = join(dir, 'clip.mp4');
+        await writeClip(clip);
+        const { path } = await addText({ input: clip, text: 'Hi', startSec: 0, endSec: 1 });
+        await rm(path);
+      });
+    });
+
+    // White text on a black clip: a frame with nothing drawn stays black.
+    it.each(['50% off', '100%'])('draws %j', async (text) => {
+      await withTempDir(async (dir) => {
+        const clip = join(dir, 'clip.mp4');
+        await writeClip(clip);
+        const titled = await addText({ input: clip, text, startSec: 0, endSec: 1, fontSize: 16 });
+        const card = await addTitleCard({ input: clip, text, durationSec: 0.5, fontSize: 16 });
+
+        expect(await brightest(clip)).toBe(16);
+        expect(await brightest(titled.path)).toBeGreaterThan(150);
+        expect(await brightest(card.path)).toBeGreaterThan(150);
+        await Promise.all([rm(titled.path), rm(card.path)]);
       });
     });
   });
 
-  describe.skipIf(filters.has('drawtext'))('without drawtext', () => {
+  describe.skipIf(textFfmpeg)('without drawtext', () => {
     it('add_text stops with MissingFilterError', async () => {
       await expect(
         addText({ input: 'unused.mp4', text: 'Hi', startSec: 0, endSec: 1 }),

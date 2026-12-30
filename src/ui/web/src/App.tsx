@@ -16,6 +16,7 @@ import { TrimForm } from './components/forms/TrimForm.js';
 import { Header } from './components/Header.js';
 import { ImportZone } from './components/ImportZone.js';
 import { OpList } from './components/OpList.js';
+import { SidePanel } from './components/SidePanel.js';
 import { Timeline } from './components/Timeline.js';
 import { type TimelineNotice, TimelineTabs } from './components/TimelineTabs.js';
 import { ToolPickerModal } from './components/ToolPickerModal.js';
@@ -23,9 +24,12 @@ import { Viewer } from './components/Viewer.js';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts.js';
 import { useSession } from './hooks/useSession.js';
 import { useSessionSafety } from './hooks/useSessionSafety.js';
+import { useSideTabs } from './hooks/useSideTabs.js';
 import { useTimeline } from './hooks/useTimeline.js';
 import { useTimelines } from './hooks/useTimelines.js';
 import { bottomVideos, findClip, mediaNames, nextClipOnTrack } from './lib/composition.js';
+import { createHistoryQueue, type HistoryDirection } from './lib/history-queue.js';
+import type { SplitHalf } from './lib/playable-clips.js';
 import { MAIN_TIMELINE, nextShortId, withTimeline } from './lib/timelines.js';
 import { applyTimelineVerbs, type Verb } from './lib/verbs.js';
 
@@ -47,9 +51,11 @@ export function App() {
     select: selectTimeline,
     refresh: refreshTimelines,
   } = useTimelines();
-  const { composition, missing, refresh: refreshTimeline } = useTimeline(timeline);
+  const { composition, isLoaded, missing, refresh: refreshTimeline } = useTimeline(timeline);
+  const [historyQueue] = useState(createHistoryQueue);
   const safety = useSessionSafety();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedHalf, setSelectedHalf] = useState<SplitHalf>('before');
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [playheadSec, setPlayheadSec] = useState(0);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -69,7 +75,14 @@ export function App() {
     () => (primaryId ? bottomVideos(session.entries, primaryId) : []),
     [session.entries, primaryId],
   );
+  const hasDetail =
+    error !== null || activeTool !== null || selected !== null || selectedEntry !== null;
+  const sideTabs = useSideTabs({ hasDetail, hasError: error !== null });
   const freeShortId = nextShortId(timelines.map((t) => t.id));
+
+  useEffect(() => {
+    if (isLoaded) historyQueue.show(timeline, composition.rev);
+  }, [historyQueue, timeline, composition, isLoaded]);
 
   // Each timeline has its own clips and length, so switching starts clean.
   function openTimeline(id: string) {
@@ -90,16 +103,35 @@ export function App() {
 
   // Selecting an op and selecting a doc-clip are mutually exclusive — each owns
   // the inspector pane, so picking one clears the other.
-  function selectOp(id: string) {
+  function selectOp(id: string, half: SplitHalf = 'before') {
     setSelectedId(id);
+    setSelectedHalf(half);
     setSelectedClipId(null);
     setActiveTool(null);
+    sideTabs.openDetail();
   }
   function selectClip(clipId: string | null) {
+    sideTabs.openDetail();
+    // A click on the selected clip clears it, unless another tab hides its settings.
+    if (clipId === null && sideTabs.isDetailHidden) return;
     setSelectedClipId(clipId);
     setSelectedId(null);
     setActiveTool(null);
     setVerbError(null);
+  }
+
+  function applyVerbs(verbs: Verb[], id: string) {
+    const edit = applyTimelineVerbs(verbs, id);
+    // A short being made counts for the open timeline, which it is made from: an undo
+    // pressed meanwhile is meant for the short, not for that timeline's last edit.
+    historyQueue.addEdit(
+      timeline,
+      edit.then(
+        ({ applied, document }) => (applied > 0 && id === timeline ? document.rev : null),
+        () => null,
+      ),
+    );
+    return edit;
   }
 
   /** Resolves to the number of ops applied, or null if the edit failed. */
@@ -107,8 +139,9 @@ export function App() {
     setVerbBusy(true);
     setVerbError(null);
     try {
-      const { applied } = await applyTimelineVerbs(verbs, timeline);
+      const { applied, warnings } = await applyVerbs(verbs, timeline);
       await Promise.all([refreshTimeline(), refresh()]);
+      if (warnings.length > 0) setNotice({ kind: 'warn', lines: warnings });
       return applied;
     } catch (err) {
       setVerbError(err instanceof Error ? err.message : String(err));
@@ -123,7 +156,7 @@ export function App() {
     setVerbBusy(true);
     setVerbError(null);
     try {
-      const { warnings } = await applyTimelineVerbs([verb], id);
+      const { warnings } = await applyVerbs([verb], id);
       await Promise.all([refreshTimelines(), refresh()]);
       openTimeline(id);
       setNotice({
@@ -176,7 +209,7 @@ export function App() {
         error?: string;
       };
       if (!res.ok || !json.exported) throw new Error(json.error ?? `HTTP ${res.status}`);
-      await refresh(); // each short now shows in Outputs
+      await refresh(); // each short now shows under Media
       const saved = json.exported.flatMap((e) =>
         'error' in e
           ? []
@@ -209,19 +242,35 @@ export function App() {
     }
   }
 
-  async function handleTimelineHistory(direction: 'undo' | 'redo'): Promise<void> {
-    setVerbError(null);
-    try {
-      const res = await fetch(withTimeline(`/api/timeline/${direction}`, timeline), {
-        method: 'POST',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await Promise.all([refreshTimeline(), refresh()]);
-    } catch (err) {
-      setSafetyError(
-        `Timeline ${direction} failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+  function handleTimelineHistory(direction: HistoryDirection, isRepeat = false) {
+    return historyQueue.press({
+      timeline,
+      direction,
+      isRepeat,
+      send: async (rev) => {
+        setVerbError(null);
+        setSafetyError(null);
+        try {
+          const forRev = direction === 'undo' && rev !== undefined ? `?rev=${rev}` : '';
+          const res = await fetch(withTimeline(`/api/timeline/${direction}${forRev}`, timeline), {
+            method: 'POST',
+          });
+          if (res.status === 409) {
+            setSafetyError('Nothing was undone: the timeline was changed at the same time.');
+            return null;
+          }
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = (await res.json()) as { undone?: boolean; redone?: boolean; rev: number };
+          return json.undone || json.redone ? json.rev : (rev ?? json.rev);
+        } catch (err) {
+          setSafetyError(
+            `Timeline ${direction} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return null;
+        }
+      },
+      refresh: () => Promise.all([refreshTimeline(), refresh()]),
+    });
   }
 
   async function handleExport(): Promise<void> {
@@ -236,7 +285,7 @@ export function App() {
       });
       const json = (await res.json()) as { id?: string; error?: string; warnings?: string[] };
       if (!res.ok || !json.id) throw new Error(json.error ?? `HTTP ${res.status}`);
-      await refresh(); // the export op now shows in Outputs
+      await refresh(); // the export op now shows under Media
       selectOp(json.id); // and plays in the inspector
       if (json.warnings?.length) setNotice({ kind: 'warn', lines: json.warnings });
     } catch (err) {
@@ -248,6 +297,7 @@ export function App() {
 
   function handlePickTool(name: string) {
     setActiveTool(name);
+    sideTabs.openDetail();
     setPickerOpen(false);
     setSelectedId(null);
     setSelectedClipId(null);
@@ -310,7 +360,9 @@ export function App() {
   // The hook reads the latest handler refs internally, so passing fresh
   // closures here doesn't thrash the window event listener.
   useKeyboardShortcuts({
-    onUndo: () => void handleUndo(),
+    // What the timeline's own arrows do. The header's Undo takes back a file step.
+    onUndo: (isRepeat) => void handleTimelineHistory('undo', isRepeat),
+    onRedo: (isRepeat) => void handleTimelineHistory('redo', isRepeat),
     onSnapshot: () => void handleSnapshot(),
     onNewOp: () => setPickerOpen(true),
     onEscape: () => {
@@ -331,61 +383,74 @@ export function App() {
         safetyLoading={safety.loading}
       />
       {safetyError ? <div className="safety-error-bar">{safetyError}</div> : null}
-      <ImportZone onImported={handleImported} />
-      <Timeline
-        session={session}
-        selectedOpId={selectedId}
-        onSelect={selectOp}
-        onConcatSuccess={refresh}
-      />
-      <main className="main">
-        <OpList entries={session.entries} selectedId={selectedId} onSelect={selectOp} />
-        <div className="stage">
-          <Viewer key={timeline} timeline={timeline} atSec={playheadSec} rev={composition.rev} />
-          <div className="stage-detail">
-            {error ? (
-              <section className="detail">
-                <div className="placeholder">Could not load session: {error}</div>
-              </section>
-            ) : loading ? (
-              <section className="detail">
-                <div className="placeholder">Loading…</div>
-              </section>
-            ) : activeTool ? (
-              <section className="detail">
-                <ActiveForm
-                  name={activeTool}
-                  session={session}
-                  onSuccess={handleFormSuccess}
-                  onCancel={handleFormCancel}
-                />
-              </section>
-            ) : selected ? (
-              <ClipInspector
-                key={selected.clip.id}
-                timeline={timeline}
-                clip={selected.clip}
-                mediaNames={names}
-                cameras={cameras}
-                playheadSec={playheadSec}
-                hasNext={nextClipOnTrack(selected.track, selected.clip) !== null}
-                canvasFit={composition.fit}
-                trackMediaIds={selected.track.clips
-                  .filter((c) => c.kind === 'media')
-                  .map((c) => c.id)}
-                busy={verbBusy}
-                error={verbError}
-                nextShortId={freeShortId}
-                onApply={handleApplyVerbs}
-                onMakeShort={handleMakeShort}
-                onSeek={setPlayheadSec}
-                onClose={() => setSelectedClipId(null)}
+      <main className={`main${sideTabs.isNarrow ? ' is-narrow' : ''}`}>
+        <ImportZone onImported={handleImported}>
+          <SidePanel
+            media={
+              <Timeline
+                session={session}
+                selected={selectedId === null ? null : { opId: selectedId, half: selectedHalf }}
+                onSelect={(clip) => selectOp(clip.opId, clip.subId)}
+                onConcatSuccess={refresh}
               />
-            ) : (
-              // Keyed by op, so a refused file is asked about again on reselect.
-              <DetailPane key={selectedEntry?.id} entry={selectedEntry} />
-            )}
-          </div>
+            }
+            history={
+              <OpList entries={session.entries} selectedId={selectedId} onSelect={selectOp} />
+            }
+            current={sideTabs.current}
+            hasSelectedTab={sideTabs.isNarrow}
+            isSelectionEmpty={!hasDetail}
+            onSelect={sideTabs.open}
+          />
+        </ImportZone>
+        <Viewer key={timeline} timeline={timeline} atSec={playheadSec} rev={composition.rev} />
+        <div className="stage-detail" {...sideTabs.detailProps}>
+          {error ? (
+            <section className="detail">
+              <div className="placeholder">Could not load session: {error}</div>
+            </section>
+          ) : loading ? (
+            <section className="detail">
+              <div className="placeholder">Loading…</div>
+            </section>
+          ) : activeTool ? (
+            <section className="detail">
+              <ActiveForm
+                name={activeTool}
+                session={session}
+                onSuccess={handleFormSuccess}
+                onCancel={handleFormCancel}
+              />
+            </section>
+          ) : selected ? (
+            <ClipInspector
+              key={selected.clip.id}
+              timeline={timeline}
+              clip={selected.clip}
+              mediaNames={names}
+              cameras={cameras}
+              playheadSec={playheadSec}
+              hasNext={nextClipOnTrack(selected.track, selected.clip) !== null}
+              canvasFit={composition.fit}
+              trackMediaIds={selected.track.clips
+                .filter((c) => c.kind === 'media')
+                .map((c) => c.id)}
+              busy={verbBusy}
+              error={verbError}
+              nextShortId={freeShortId}
+              onApply={handleApplyVerbs}
+              onMakeShort={handleMakeShort}
+              onSeek={setPlayheadSec}
+              onClose={() => setSelectedClipId(null)}
+            />
+          ) : (
+            // Keyed by op, so a refused file is asked about again on reselect.
+            <DetailPane
+              key={`${selectedEntry?.id}#${selectedHalf}`}
+              entry={selectedEntry}
+              half={selectedHalf}
+            />
+          )}
         </div>
       </main>
       <TimelineTabs

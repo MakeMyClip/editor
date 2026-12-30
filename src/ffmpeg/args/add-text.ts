@@ -50,6 +50,8 @@ export function buildAddTextArgs(args: AddTextArgs): string[] {
 
   const drawtextOpts: string[] = [
     `textfile=${quoteFilterArg(args.textfile)}`,
+    // Text like "50% off" must not read as a % sequence: FFmpeg then draws nothing.
+    'expansion=none',
     `fontsize=${fontSize}`,
     `fontcolor=${quoteFilterArg(color)}`,
     `x=${quoteFilterArg(x)}`,

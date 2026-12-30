@@ -30,7 +30,7 @@ export interface AddTitleCardResult {
 
 export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<AddTitleCardResult> {
   const input = AddTitleCardInput.parse(rawInput);
-  await requireDrawtext();
+  const ffmpeg = await requireDrawtext();
 
   await ensureWorkspace();
   const workspace = getWorkspace();
@@ -53,8 +53,10 @@ export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<Add
   await writeFile(textfile, input.text, 'utf-8');
 
   const cardOutput = newOutputPath('title-card-render', 'mp4');
+  const normalizedBase = newOutputPath('title-card-base', 'mp4');
   const drawFilter =
     `drawtext=textfile=${quoteFilterArg(textfile)}` +
+    ':expansion=none' +
     `:fontsize=${input.fontSize}` +
     `:fontcolor=${quoteFilterArg(input.fontColor)}` +
     `:x=(w-text_w)/2:y=(h-text_h)/2`;
@@ -92,12 +94,12 @@ export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<Add
       cardArgs.push('-c:a', 'aac', '-shortest');
     }
     cardArgs.push(cardOutput);
-    await runFfmpeg(cardArgs);
+    await runFfmpeg(cardArgs, ffmpeg);
 
-    // Render the base through libx264+aac too so concat-demuxer can stream-
-    // copy both halves. (Skipping this is a common cause of concat-mismatch
-    // errors when the source has different codecs/params.)
-    const normalizedBase = newOutputPath('title-card-base', 'mp4');
+    // Render the base through libx264+aac too, on the same FFmpeg, so the
+    // concat demuxer can stream-copy both halves. (Skipping this is a common
+    // cause of concat-mismatch errors when the source has different
+    // codecs/params.)
     const baseArgs = ['-y', '-i', resolvedInput];
     baseArgs.push(
       '-c:v',
@@ -115,11 +117,13 @@ export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<Add
       baseArgs.push('-c:a', 'aac', '-ar', String(sampleRate));
     }
     baseArgs.push(normalizedBase);
-    await runFfmpeg(baseArgs);
+    await runFfmpeg(baseArgs, ffmpeg);
 
     const result = await concat({ inputs: [cardOutput, normalizedBase] });
     return { path: result.path, durationMs: Date.now() - start };
   } finally {
-    await unlink(textfile).catch(() => undefined);
+    for (const path of [textfile, cardOutput, normalizedBase]) {
+      await unlink(path).catch(() => undefined);
+    }
   }
 }

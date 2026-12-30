@@ -35,12 +35,18 @@ import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './
 /**
  * Captions from a stored transcript: the spoken words grouped into short
  * phrases (or one word at a time), each a text clip on a caption track above
- * the picture, timed to the speech. Export burns them in. Making captions
- * replaces the ones already there, so running it again after an edit brings
- * them back in line with the speech.
+ * the picture, timed to the speech. Export burns them in. Later cuts and moves
+ * take them along (see `follow-picture.ts`); making captions again replaces the
+ * ones already there. It refuses to remove text it can't make again: cards and
+ * hooks, and captions over a clip whose source has no transcript.
  */
 
 export const DEFAULT_CAPTION_TRACK = 'captions';
+/** The text track cards go on: not the caption track, which captions replace. */
+export const CARD_TRACK = 'cards';
+/** The text track hooks go on, apart from the cards, so a hook can show
+ *  while a name tag does. */
+export const HOOK_TRACK = 'hooks';
 export const DEFAULT_CAPTION_WORDS = 7;
 
 /** Widest caption, in Latin characters (a CJK character counts as two). */
@@ -52,9 +58,11 @@ const PORTRAIT_SIDE_SHARE = 0.14;
 /** A pause this long between words starts a new caption, or a new sentence. */
 export const PAUSE_SEC = 0.7;
 /** How long a caption stays up after its last word, unless the next one starts. */
-const HOLD_SEC = 0.4;
+export const HOLD_SEC = 0.4;
 /** Shortest caption shown. */
-const MIN_CAPTION_SEC = 0.3;
+export const MIN_CAPTION_SEC = 0.3;
+/** Most captions an error names. */
+const MAX_LISTED = 5;
 
 export interface CaptionRequest {
   /** Caption this media clip only; default every transcribed media clip. */
@@ -212,7 +220,8 @@ export interface CaptionPlan {
   warnings: string[];
 }
 
-/** Thrown when captions can't be made (no transcript, a bad caption track). */
+/** Thrown when captions can't be made (no transcript, a bad caption track) or
+ *  would only remove the old ones. */
 export class CaptionError extends Error {
   constructor(message: string) {
     super(message);
@@ -225,7 +234,14 @@ export interface CaptionCue {
   startSec: number;
   endSec: number;
   /** Its words and when each is spoken, in timeline seconds. */
-  words: { text: string; startSec: number }[];
+  words: CaptionWord[];
+}
+
+interface CaptionWord {
+  text: string;
+  startSec: number;
+  /** Its index in the transcript. */
+  index: number;
 }
 
 /**
@@ -240,6 +256,11 @@ export async function planCaptions(
   mintId: () => string = makeClipId,
 ): Promise<CaptionPlan> {
   const trackId = request.track ?? DEFAULT_CAPTION_TRACK;
+  if (trackId === CARD_TRACK || trackId === HOOK_TRACK) {
+    throw new CaptionError(
+      `Track "${trackId}" is for ${trackId === CARD_TRACK ? 'name tags and end cards' : 'hooks'}, which captions there would replace. Pick another track.`,
+    );
+  }
   const track = comp.tracks.find((t) => t.id === trackId);
   if (track && (track.kind !== 'video' || track.clips.some((c) => c.kind !== 'text'))) {
     throw new CaptionError(
@@ -247,9 +268,19 @@ export async function planCaptions(
     );
   }
 
-  const sources = request.clipId
-    ? [await transcriptFor(request.clipId, request.transcriptId)]
+  if (request.transcriptId && !request.clipId) {
+    throw new CaptionError(
+      'A transcript id checks one clip: name the clip it was read from too, or leave the id out to caption every transcribed clip.',
+    );
+  }
+  const { sources, untranscribed } = request.clipId
+    ? {
+        sources: [await transcriptFor(request.clipId, request.transcriptId)],
+        untranscribed: [],
+      }
     : await everyTranscribedClip(comp, trackId, transcriptFor);
+
+  refuseLostCaptions(track?.clips ?? [], sources, untranscribed);
 
   // A clip's captions run from its start to the next clip on its track, so the
   // ones a trim left past its new end are replaced too.
@@ -258,7 +289,7 @@ export async function planCaptions(
     end: nextClipStart(comp, clip),
   }));
   const replaced = (c: Clip): boolean =>
-    !request.clipId || spans.some((s) => c.startSec < s.end && clipEndSec(c) > s.start);
+    !request.clipId || spans.some((s) => isOver(c, s.start, s.end));
   const kept = (track?.clips ?? []).filter((c) => !replaced(c));
   const removed = (track?.clips.length ?? 0) - kept.length;
 
@@ -267,6 +298,9 @@ export async function planCaptions(
   // The margins are made for what is drawn, the options included.
   const { margin: presetMargin, ...lookStyle } = look?.style ?? {};
   const style = defaultCaptionStyle(comp, { ...lookStyle, ...request.style }, presetMargin);
+  // On a track with a name of its own, a margin tells captions from titles, so
+  // they carry one even when it's what text without one keeps.
+  if (trackId !== DEFAULT_CAPTION_TRACK) style.margin ??= { x: TEXT_EDGE_PX, y: TEXT_EDGE_PX };
   // A pop draws the line larger at first, and a highlight box widens the
   // gaps between words, which the line must fit too.
   const maxWidth = captionWidthBudget(comp, style) / popGrowth(style);
@@ -281,6 +315,10 @@ export async function planCaptions(
   // end on a word said on across one, into the clip after.
   const splitEnds: number[] = [];
   const runOn: TextClip[] = [];
+  // The first and last words of each caption made now, so a word carried
+  // across a split is matched by the word itself, not a caption's whole text.
+  const firstWordOf = new Map<string, CaptionWord>();
+  const lastWordOf = new Map<string, CaptionWord>();
   const timedTranscripts = new Map<Transcript, Transcript>();
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript: original }) => {
     const transcript =
@@ -325,26 +363,44 @@ export async function planCaptions(
           (cue.words.length - 1) * wordGapPx(style),
         ),
       });
+      const firstWord = cue.words[0];
+      const lastWord = cue.words.at(-1);
+      if (firstWord) firstWordOf.set(caption.id, firstWord);
+      if (lastWord) lastWordOf.set(caption.id, lastWord);
       if (i === 0 && isFirstCarried) carried.push(caption);
       if (i === cues.length - 1 && isLastRunOn) runOn.push(caption);
       return { op: 'addClip', trackId, clip: caption };
     });
   });
-  // Where the caption before the split popped the same text in, the one after
-  // carries that pop on rather than popping again.
+  if (added.length === 0 && removed > 0) {
+    throw new CaptionError(
+      'No caption cues can be made from the stored transcripts, so this would only remove the old captions. Check that the current cut includes transcribed speech. If the old captions are out of date, remove them yourself.',
+    );
+  }
+  // Where the caption before the split popped the carried word in, the one
+  // after carries that pop on rather than popping again.
   const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
   const captionsNow = [...kept, ...addedClips];
   for (const caption of carried) {
-    const popped = captionsNow.find(
-      (c): c is TextClip =>
-        c.kind === 'text' &&
-        c !== caption &&
-        Boolean(c.style.pop && caption.style.pop) &&
-        c.text === caption.text &&
+    const carriedWord = firstWordOf.get(caption.id);
+    const popped = captionsNow.find((c): c is TextClip => {
+      if (
+        c.kind !== 'text' ||
+        c === caption ||
+        !c.style.pop ||
+        !caption.style.pop ||
         // A cue's end rounds down to the millisecond and its start to the
         // nearest one, so the two can sit a millisecond apart at a split.
-        Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
-    );
+        Math.abs(clipEndSec(c) - caption.startSec) >= 0.002
+      ) {
+        return false;
+      }
+      const lastWord = lastWordOf.get(c.id);
+      if (carriedWord && lastWord) {
+        return lastWord.index === carriedWord.index && lastWord.text === carriedWord.text;
+      }
+      return endsWithWord(c.text, carriedWord?.text ?? caption.text);
+    });
     if (popped) {
       caption.popStartSec = roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec);
     }
@@ -358,9 +414,11 @@ export async function planCaptions(
     if (caption.kind !== 'text' || !caption.style.pop) continue;
     let origin: number | undefined;
     if (splitEnds.some((end) => Math.abs(end - caption.startSec) < 0.002)) {
-      const popped = runOn.find(
-        (c) => c.text === caption.text && Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
-      );
+      const popped = runOn.find((c) => {
+        if (Math.abs(clipEndSec(c) - caption.startSec) >= 0.002) return false;
+        const runOnWord = lastWordOf.get(c.id);
+        return runOnWord ? startsWithWord(caption.text, runOnWord.text) : c.text === caption.text;
+      });
       if (popped) origin = popped.startSec + (popped.popStartSec ?? 0);
     } else {
       if (caption.popStartSec === undefined) continue;
@@ -369,7 +427,7 @@ export async function planCaptions(
       const oldOrigin = roundMs(caption.startSec + caption.popStartSec);
       const previous = repops.find(
         ({ caption: c }) =>
-          c.text === caption.text &&
+          sharesBoundaryWord(c.text, caption.text) &&
           Math.abs(clipEndSec(c) - caption.startSec) < 0.002 &&
           roundMs(c.startSec + (c.popStartSec ?? 0)) === oldOrigin,
       );
@@ -434,6 +492,7 @@ export async function planCaptions(
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
     warnings: [
+      ...sharedCaptionNotes(comp, sources, (track?.clips ?? []).filter(replaced), request),
       ...fontFamilyNotes(face, lines),
       ...(layoutIssues.has('script')
         ? [
@@ -453,6 +512,93 @@ export async function planCaptions(
         : []),
     ],
   };
+}
+
+/**
+ * Whether a caption shows during a stretch of the timeline. One that only meets
+ * its edge doesn't: a caption's start rounds to the millisecond, so it can sit
+ * half of one early, and its end rounds down, so it passes a cut by no more
+ * than a floating-point error.
+ */
+function isOver(caption: Clip, start: number, end: number): boolean {
+  return caption.startSec < end - 0.0006 && clipEndSec(caption) > start + 1e-6;
+}
+
+/** Name replaced captions that also held words of a clip not captioned now: a
+ *  caption a word cut left on both sides of a join. */
+function sharedCaptionNotes(
+  comp: Composition,
+  sources: { clip: MediaClip }[],
+  replaced: Clip[],
+  request: CaptionRequest,
+): string[] {
+  if (!request.clipId) return [];
+  const captioned = new Set(sources.map((s) => s.clip.id));
+  const others = comp.tracks
+    .flatMap((t) => t.clips)
+    .filter((c) => c.kind === 'media' && !captioned.has(c.id));
+  const shared = replaced.flatMap((caption) => {
+    if (caption.kind !== 'text') return [];
+    const isShared = others.some((c) => isOver(caption, c.startSec, clipEndSec(c)));
+    const isOwn = sources.some(({ clip }) => isOver(caption, clip.startSec, clipEndSec(clip)));
+    return isShared && isOwn ? [`${caption.id} "${caption.text}"`] : [];
+  });
+  if (shared.length === 0) return [];
+  const more = shared.length > MAX_LISTED ? ` and ${shared.length - MAX_LISTED} more` : '';
+  return [
+    `Replaced captions that also ran over the clip beside this one, whose words in them have no caption now: ${shared.slice(0, MAX_LISTED).join(', ')}${more}. Caption every clip (no clip id) to bring them back.`,
+  ];
+}
+
+/** Refuse to remove captions over a clip that has no transcript to make them
+ *  again from. */
+function refuseLostCaptions(
+  captions: Clip[],
+  sources: { clip: MediaClip; transcript: Transcript }[],
+  untranscribed: MediaClip[],
+): void {
+  const lost: string[] = [];
+  const clipIds = new Set<string>();
+  for (const caption of captions) {
+    const under = untranscribed.find((clip) => isOver(caption, clip.startSec, clipEndSec(clip)));
+    if (caption.kind !== 'text' || !under || isRemade(caption, sources)) continue;
+    lost.push(`${caption.id} "${caption.text}"`);
+    clipIds.add(under.id);
+  }
+  if (lost.length === 0) return;
+  const listed = lost.slice(0, MAX_LISTED).join(', ');
+  const more = lost.length > MAX_LISTED ? ` and ${lost.length - MAX_LISTED} more` : '';
+  throw new CaptionError(
+    `Captions over ${[...clipIds].join(', ')} would be removed, with no transcript to make them again from: ${listed}${more}. If they're out of date, remove them first. If the clip has speech, transcribe it to replace them. Captioning one clip by its id replaces only the captions over that clip.`,
+  );
+}
+
+/**
+ * Whether the transcribed clips' new captions stand in for this one: it shows
+ * over one of them, or it says their words. Captions left behind by a cut, as
+ * all were before they followed one, can be over whatever clip moved up into
+ * their place.
+ */
+function isRemade(
+  caption: TextClip,
+  sources: { clip: MediaClip; transcript: Transcript }[],
+): boolean {
+  return (
+    sources.some(({ clip }) => isOver(caption, clip.startSec, clipEndSec(clip))) ||
+    [...new Set(sources.map((s) => s.transcript))].some((t) => saysWords(t, caption.text))
+  );
+}
+
+/** Whether a text is some of a transcript's words in a row, however spaced. */
+function saysWords(transcript: Transcript, text: string): boolean {
+  const unspaced = (s: string): string => s.replace(/\s+/gu, '');
+  const target = unspaced(text);
+  const words = transcript.words.map((w) => unspaced(w.text));
+  return words.some((_, from) => {
+    let said = '';
+    for (let i = from; i < words.length && said.length < target.length; i++) said += words[i];
+    return said === target;
+  });
 }
 
 /** When each of a caption's words is said, from the caption's start. The
@@ -538,20 +684,24 @@ function nextClipStart(comp: Composition, clip: MediaClip): number {
     );
 }
 
-/** Every media clip outside the caption track whose source has a transcript.
- *  Clips of the same source share one lookup. */
+/** Every media clip outside the caption track, by whether its source has a
+ *  transcript. Clips of the same source share one lookup. */
 async function everyTranscribedClip(
   comp: Composition,
   captionTrack: string,
   transcriptFor: TranscriptLookup,
-): Promise<{ clip: MediaClip; transcript: Transcript }[]> {
+): Promise<{
+  sources: { clip: MediaClip; transcript: Transcript }[];
+  untranscribed: MediaClip[];
+}> {
   const clips = comp.tracks
     .filter((t) => t.id !== captionTrack && t.kind === 'video')
     .flatMap((t) => t.clips)
     .filter((c): c is MediaClip => c.kind === 'media')
     .sort((a, b) => a.startSec - b.startSec);
   const bySource = new Map<string, Transcript | null>();
-  const found: { clip: MediaClip; transcript: Transcript }[] = [];
+  const sources: { clip: MediaClip; transcript: Transcript }[] = [];
+  const untranscribed: MediaClip[] = [];
   for (const clip of clips) {
     let transcript = bySource.get(clip.mediaId);
     if (transcript === undefined) {
@@ -563,14 +713,15 @@ async function everyTranscribedClip(
       }
       bySource.set(clip.mediaId, transcript);
     }
-    if (transcript) found.push({ clip, transcript });
+    if (transcript) sources.push({ clip, transcript });
+    else untranscribed.push(clip);
   }
-  if (found.length === 0) {
+  if (sources.length === 0) {
     throw new CaptionError(
       'No clip has a transcript yet. Transcribe one first (`clip timeline transcribe` or timeline_transcript).',
     );
   }
-  return found;
+  return { sources, untranscribed };
 }
 
 /**
@@ -795,7 +946,7 @@ export function groupCaptions(
       startSec: roundMs(start),
       // Down, so a clip that ends between milliseconds still holds its caption.
       endSec: floorMs(end),
-      words: group.words.map((w) => ({ text: w.text, startSec: w.startSec })),
+      words: group.words.map((w) => ({ text: w.text, startSec: w.startSec, index: w.index })),
     });
   });
   return cues;
@@ -1100,6 +1251,11 @@ const CLOSING_PUNCTUATION = /^[,.!?;:%)\]}。，、！？：；）」』]/u;
 // before it; a straight quote or a guillemet can open as well.
 const CLOSING_MARKS = /^[,.!?;:%。，、！？：；…”’\p{Pe}]+$/u;
 
+/** Whether a word of a transcript is only marks that close the word before it. */
+export function isClosingMark(text: string): boolean {
+  return CLOSING_MARKS.test(text);
+}
+
 function withAttachedPunctuation(transcript: Transcript): Transcript {
   const words: Transcript['words'] = [];
   // Attach marks before clipping so a cut between a word and its punctuation
@@ -1224,6 +1380,38 @@ export function captionFonts(face: FontChoice = {}): CaptionFont {
     if (!widths.has(file)) widths.set(file, glyphWidthsOf(file) ?? undefined);
     return widths.get(file);
   };
+}
+
+/** Whether a caption starts or ends with the carried word, which has a space
+ *  next to it unless `joinWords` joined it without one. */
+function startsWithWord(text: string, word: string): boolean {
+  return (
+    text === word ||
+    text.startsWith(`${word} `) ||
+    (NO_SPACE_SCRIPT.test(word) && text.startsWith(word))
+  );
+}
+
+function endsWithWord(text: string, word: string): boolean {
+  return (
+    text === word ||
+    text.endsWith(` ${word}`) ||
+    (NO_SPACE_SCRIPT.test(word) && text.endsWith(word))
+  );
+}
+
+/** Whether the word at the end of one caption is the one the next starts with. */
+function sharesBoundaryWord(before: string, after: string): boolean {
+  const last = before.split(' ').at(-1) ?? '';
+  const first = after.split(' ')[0] ?? '';
+  if (last === first) return true;
+  if (!NO_SPACE_SCRIPT.test(last) || !NO_SPACE_SCRIPT.test(first)) return false;
+  // Words joined without a space have no boundary to split on, so look for text
+  // that ends one caption and starts the next.
+  for (let n = Math.min(last.length, first.length); n > 0; n--) {
+    if (first.startsWith(last.slice(-n))) return true;
+  }
+  return false;
 }
 
 function roundMs(sec: number): number {

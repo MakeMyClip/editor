@@ -479,6 +479,14 @@ describe('MCP shorts (named timelines)', () => {
         await client.callTool({ name: 'timeline_transcript', arguments: { view: 'words' } }),
       );
       expect(noClip.error).toMatch(/needs a clipId/);
+
+      const ranged = payload(
+        await client.callTool({
+          name: 'timeline_transcript',
+          arguments: { clipId: 'c1', fromSec: 1 },
+        }),
+      );
+      expect(ranged.error).toMatch(/add view 'sentences'/);
     } finally {
       await close();
       for (const [key, value] of [

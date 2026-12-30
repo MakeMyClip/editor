@@ -1,17 +1,15 @@
 import { useState } from 'react';
+import { clipUrl, type SplitHalf } from '../lib/playable-clips.js';
 import type { SessionEntry } from '../types.js';
 
 /** The file `/api/output/:opId` serves for the op, by the server's own rule. */
-function outputPath(entry: SessionEntry): string | null {
+function outputPath(entry: SessionEntry, half: SplitHalf): string | null {
   if (entry.tool === 'ingest') {
     const ref = entry.result.ref as { path?: unknown } | undefined;
     return typeof ref?.path === 'string' ? ref.path : null;
   }
-  return typeof entry.result.path === 'string'
-    ? entry.result.path
-    : typeof entry.result.before === 'string'
-      ? entry.result.before
-      : null;
+  const path = entry.result.path ?? entry.result[half];
+  return typeof path === 'string' ? path : null;
 }
 
 function extensionOf(path: string | null): string | null {
@@ -26,12 +24,25 @@ interface Refusal {
   detail: string | null;
 }
 
-export function DetailPane({ entry }: { entry: SessionEntry | null }) {
-  const path = entry ? outputPath(entry) : null;
+export function DetailPane({
+  entry,
+  half,
+}: {
+  entry: SessionEntry | null;
+  /** Which output of a split plays. */
+  half: SplitHalf;
+}) {
+  const path = entry ? outputPath(entry, half) : null;
   const ext = extensionOf(path);
   const isVideo = ext === 'mp4' || ext === 'mov' || ext === 'webm';
   const isImage = ext === 'jpg' || ext === 'jpeg' || ext === 'png';
-  const outputUrl = entry && (isVideo || isImage) ? `/api/output/${entry.id}` : null;
+  const outputUrl =
+    entry && (isVideo || isImage)
+      ? clipUrl('output', {
+          opId: entry.id,
+          subId: entry.tool === 'split' ? half : undefined,
+        })
+      : null;
   // A `<video>` or `<img>` that fails can't say why, so on a failure the pane
   // asks; the server refuses (403) a file outside the workspace, or one it
   // couldn't check is inside it.
@@ -64,7 +75,7 @@ export function DetailPane({ entry }: { entry: SessionEntry | null }) {
   if (!entry) {
     return (
       <section className="detail">
-        <div className="placeholder">Select an op to inspect its output.</div>
+        <div className="placeholder">Select a clip or a file to see its details.</div>
       </section>
     );
   }

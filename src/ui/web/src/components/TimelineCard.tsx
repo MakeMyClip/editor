@@ -1,6 +1,6 @@
 import { type DragEvent, useState } from 'react';
 import { useDuration } from '../hooks/useDuration.js';
-import { clipKey, type PlayableClip } from '../lib/playable-clips.js';
+import { clipKey, clipUrl, type PlayableClip } from '../lib/playable-clips.js';
 
 /**
  * Custom drag mimetype so timeline drags don't collide with the
@@ -31,10 +31,10 @@ export function TimelineCard({
   const key = clipKey(clip);
   // Duration drives the scrub slider's range. null = still loading or not
   // probe-able; we just don't render the slider in that case.
-  const duration = useDuration(clip.opId);
+  const duration = useDuration(clip);
   // Slider value (seconds). Drives the thumb's atSec query.
   const [atSec, setAtSec] = useState(0);
-  const thumbSrc = `/api/preview/${clip.opId}?atSec=${atSec}`;
+  const thumbSrc = clipUrl('preview', clip, { atSec: String(atSec) });
   // The server refuses a thumbnail for a file outside the workspace; show a
   // plain placeholder instead of the browser's broken-image icon.
   const [failedThumbSrc, setFailedThumbSrc] = useState<string | null>(null);

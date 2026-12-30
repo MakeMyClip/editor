@@ -926,8 +926,8 @@ describe('hooks in the catalog, the verb and the CLI', () => {
       });
     });
 
-    it('preserves --text as a literal value for an author-card field', async () => {
-      await runTimeline(['preset', 'name-tag', '0', '3', '--name', '--text']);
+    it('takes --text as a literal value for an author-card field in the equals form', async () => {
+      await runTimeline(['preset', 'name-tag', '0', '3', '--name=--text']);
       expect((await readComposition()).tracks.at(-1)).toMatchObject({
         id: CARD_TRACK,
         clips: [{ text: '--text' }],

@@ -1,15 +1,22 @@
 import { useEffect, useRef } from 'react';
 
 interface ShortcutHandlers {
-  onUndo?: () => void;
+  /** `isRepeat` while the key is held down. */
+  onUndo?: (isRepeat: boolean) => void;
+  onRedo?: (isRepeat: boolean) => void;
   onSnapshot?: () => void;
   onEscape?: () => void;
   onNewOp?: () => void;
 }
 
+/** Inputs with nothing to type in. The time ruler and the sliders are among them,
+ *  and a click leaves the focus there. */
+const TEXTLESS_INPUTS = new Set(['range', 'checkbox', 'radio', 'file']);
+
 /**
  * Global keyboard shortcuts:
- *   - ⌘/Ctrl + Z         — undo
+ *   - ⌘/Ctrl + Z         — undo the last timeline edit
+ *   - ⌘/Ctrl + Shift + Z — redo it
  *   - ⌘/Ctrl + S         — snapshot (we intercept the browser's "save page"
  *                          since the page itself has nothing to save)
  *   - ⌘/Ctrl + Shift + N — new op picker
@@ -31,7 +38,10 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       const isEditable =
-        tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+        (tag === 'input' && !TEXTLESS_INPUTS.has((target as HTMLInputElement).type)) ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable;
 
       const mod = e.metaKey || e.ctrlKey;
       const h = handlersRef.current;
@@ -46,7 +56,12 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
 
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey && h.onUndo) {
         e.preventDefault();
-        h.onUndo();
+        h.onUndo(e.repeat);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'z' && e.shiftKey && h.onRedo) {
+        e.preventDefault();
+        h.onRedo(e.repeat);
         return;
       }
       if (mod && e.key.toLowerCase() === 's' && !e.shiftKey && h.onSnapshot) {

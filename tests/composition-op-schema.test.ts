@@ -4,6 +4,7 @@ import {
   type CompositionOpKind,
   CompositionOpSchema,
   mediaClip,
+  textClip,
   videoTrack,
 } from '../src/timeline/ops.js';
 import type { MediaId } from '../src/timeline/schema.js';
@@ -32,6 +33,13 @@ const SAMPLES: Record<CompositionOpKind, CompositionOp> = {
   },
   removeClip: { op: 'removeClip', clipId: 'c1' },
   moveClip: { op: 'moveClip', clipId: 'c1', startSec: 2, toTrackId: 'v1' },
+  updateClips: {
+    op: 'updateClips',
+    trackId: 'captions',
+    remove: ['t1'],
+    move: [{ clipId: 't2', startSec: 1.5 }],
+    add: [textClip({ id: 't1', text: 'Hi', startSec: 0, durationSec: 1 })],
+  },
   setTrim: { op: 'setTrim', clipId: 'c1', sourceInSec: 1, sourceOutSec: 3 },
   setDuration: { op: 'setDuration', clipId: 't1', durationSec: 5 },
   setText: { op: 'setText', clipId: 't1', text: 'Hi', style: { fontSize: 72, background: null } },

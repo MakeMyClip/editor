@@ -16,6 +16,7 @@ editor/
 │   ├── ffmpeg/       # safe FFmpeg arg builders + subprocess runner
 │   ├── mcp/          # `clip mcp` server: timeline tools over stdio for MCP clients
 │   ├── ui/           # `clip ui` browser editor: Hono server + Vite web app
+│   ├── demo/         # `clip demo`: a sample edit on synthetic footage, which `pnpm gallery` shares
 │   ├── session/      # session.json op log of tool invocations (audit + undo)
 │   ├── storage/      # revisioned JSON store with serialized, CAS-checked writes
 │   ├── workspace.ts  # workspace root + path confinement (non-negotiable #3)
@@ -38,7 +39,7 @@ The MCP server (`src/mcp/server.ts`, started with `clip mcp`) exposes the timeli
 - **Package manager:** pnpm (fast installs, strict resolution, content-addressable store; version pinned via `packageManager` field in `package.json`)
 - **Validation:** `zod` (timeline schema is shared with MakeMyClip.com)
 - **Subprocess:** `execa` — args always as an array, never shell-string
-- **FFmpeg:** `ffmpeg-static` (bundled); `$MAKEMYCLIP_FFMPEG_PATH` overrides it, and the system `ffmpeg` is the last fallback
+- **FFmpeg:** `ffmpeg-static` (bundled); `$MAKEMYCLIP_FFMPEG_PATH` overrides it, and the system `ffmpeg` is the last fallback (it also draws text when the bundled build has no drawtext, as on Linux)
 - **MCP:** `@modelcontextprotocol/sdk` (stdio server)
 - **UI:** `hono` + `@hono/node-server` (local API server), React 19 + Vite (web app in `src/ui/web/`)
 - **Build:** `tsup` (CLI + library bundle and `.d.ts`), `vite build` (UI)

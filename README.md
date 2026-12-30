@@ -13,12 +13,24 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
   <a href="https://glama.ai/mcp/servers/MakeMyClip/editor"><img src="https://glama.ai/mcp/servers/MakeMyClip/editor/badges/score.svg" alt="MakeMyClip/editor on Glama"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="./package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-brightgreen" alt="Node 24+"></a>
-  <img src="https://img.shields.io/badge/tests-1684%20passing-brightgreen" alt="Tests: 1684 passing">
+  <img src="https://img.shields.io/badge/tests-2171%20passing-brightgreen" alt="Tests: 2171 passing">
 </p>
 
 <p align="center">
   <img src="./docs/hero.png" alt="A request to cut pauses and add captions, the reply, and the editor's monitor and timeline. Works in ChatGPT desktop with local Codex." width="720" />
 </p>
+
+## Try it first
+
+```bash
+npx -y --allow-scripts=ffmpeg-static @makemyclip/editor@latest demo
+```
+
+You need Node 24 or later, and no footage, API key or whisper.cpp. The demo makes two sample clips and edits them while you watch in your browser: pauses cut, zooms, captions, a hook card and an end card. Then it hands you the mp4.
+
+<sub>On Linux, the FFmpeg that npm installs can't draw text. Install FFmpeg too (`sudo apt install ffmpeg` on Debian or Ubuntu), or the demo leaves out the captions and cards.</sub>
+
+<sub>If the demo can't find FFmpeg because an earlier run with npm 12 skipped its download, it prints the commands that fix it.</sub>
 
 **MakeMyClip Editor is a free, open-source (MIT) video editor that AI agents drive.** You ask Claude to edit a recording; it calls the editor's tools, and FFmpeg and a local whisper.cpp do the work on your computer. It ships as a Claude Code skill, the `clip` CLI, an MCP server, and a browser timeline editor. No cloud upload, no account, no API key, no telemetry, no generative AI.
 
@@ -48,7 +60,7 @@ Tools used: five lines from two recordings, `silence` on each, then `split-edit 
 
 ## What it does
 
-Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: vertical or square for social at an even loudness, or a project that opens in a pro editor:
+Version 0.8.0 turns a raw talking-head recording into a clean, captioned cut: vertical or square for social at an even loudness, or a project that opens in a pro editor:
 
 | Feature | What it does | CLI |
 |---|---|---|
@@ -56,7 +68,7 @@ Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: ve
 | **Local transcription** | Word-level transcript with timeline times, from whisper.cpp on your machine | `clip timeline transcribe` |
 | **Edit by transcript** | Cuts a range of words out of a clip | `clip timeline cut-words` |
 | **Remove repeated takes** | Cuts the earlier take of each phrase said twice in a row | `clip timeline remove-retakes` |
-| **Captions** | Burned-in captions timed to the words, as short phrases or one word at a time | `clip timeline captions` |
+| **Captions** | Burned-in captions timed to the words, as short phrases or one word at a time; they follow your later cuts | `clip timeline captions` |
 | **Caption styles** | Ready short-form looks: outlined yellow words, white on a box, the spoken word highlighted (in capitals or sentence case) or on a box, or one big word that pops in; any installed font by name, with outline, shadow and capitals | `clip timeline captions --style` |
 | **Reframe** | Turns a landscape cut into 9:16, 1:1 or 4:5, filling the frame and choosing the part that shows; zoom and position per clip | `clip timeline reframe` |
 | **Blurred fill** | Shows a clip of another shape whole over a blurred, darkened copy of itself instead of bars: a landscape clip in 9:16, or a phone video in 16:9 | `clip timeline reframe 9:16 --fit blur` |
@@ -109,7 +121,7 @@ Check that `makemyclip-editor` lists the `editor` skill. With Node 24 or later i
 **As a CLI** (for scripts and CI):
 
 ```bash
-npm i -g @makemyclip/editor
+npm i -g --allow-scripts=ffmpeg-static @makemyclip/editor
 clip --help
 ```
 
@@ -133,7 +145,7 @@ Put your videos in the extension's **Media folder** (by default `Documents/MakeM
 {
   "makemyclip-editor": {
     "command": "npx",
-    "args": ["-y", "@makemyclip/editor", "mcp"],
+    "args": ["-y", "--allow-scripts=ffmpeg-static", "@makemyclip/editor", "mcp"],
     "env": {
       "MAKEMYCLIP_WORKSPACE": "/path/to/your/media",
       "MAKEMYCLIP_WHISPER_MODEL": "/path/to/ggml-base.en.bin"
@@ -147,9 +159,11 @@ Put your videos in the extension's **Media folder** (by default `Documents/MakeM
 ```toml
 [mcp_servers.makemyclip-editor]
 command = "npx"
-args = ["-y", "@makemyclip/editor@latest", "mcp"]
+args = ["-y", "--allow-scripts=ffmpeg-static", "@makemyclip/editor@latest", "mcp"]
 env = { MAKEMYCLIP_WORKSPACE = "/path/to/your/media", MAKEMYCLIP_WHISPER_MODEL = "/path/to/ggml-base.en.bin" }
 ```
+
+`--allow-scripts=ffmpeg-static` lets npm 12 run the script that downloads FFmpeg. Older versions of npm run it anyway.
 
 Keep `@latest` when working in this repository. Without it, `npx` can select the checkout and fail with `clip: command not found`.
 
@@ -169,7 +183,7 @@ Download a model such as `ggml-base.en.bin` from [huggingface.co/ggerganov/whisp
 **Check your setup:**
 
 ```bash
-npx -y @makemyclip/editor doctor   # add --json for a machine-readable report
+npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor   # add --json for a machine-readable report
 ```
 
 It checks Node, which FFmpeg runs and whether it can draw text and captions, the workspace, a caption font, and the optional whisper.cpp and model, and prints the fix for anything missing. In Claude Desktop or another MCP client, ask "is my setup OK?" and Claude runs the same check.
@@ -199,7 +213,7 @@ clip timeline export talk-clean.mp4          # render the cut
 
 To finish in a pro editor instead, skip `reframe` and run `clip timeline export talk.fcpxml` (Final Cut Pro) or `clip timeline export talk.xml` (Premiere Pro, DaVinci Resolve); a reframed cut exports as mp4 only.
 
-A cut splits the clip into pieces: the first keeps its id, and `clip timeline show` lists the rest, so run `silence` on each piece you want tightened (in chat, the agent does this for you). `clip timeline undo` reverses any step.
+A cut splits the clip into pieces: the first keeps its id, and `clip timeline show` lists the rest, so run `silence` on each piece you want tightened (in chat, the agent does this for you). `clip timeline undo` reverses any edit, but not `clip timeline new`, which starts over.
 
 ---
 
@@ -245,16 +259,19 @@ Five screen recordings → one polished product demo. Type this into Claude Code
 
 > *Import these five recordings. Trim each to the most interesting 8–12 seconds. Add black title cards saying "Demo 1: Inbox", "Demo 2: Search", "Demo 3: Compose", "Demo 4: Calendar", "Demo 5: Reports" between them. Concat in order. Render to 1080p mp4.*
 
-The agent runs roughly `ingest × 5` → `trim × 5` → `add_title_card × 5` → `concat` → `render`. The final mp4 lands in your workspace folder, every step is appended to `session.json`, and you can `⌘Z` any of it.
+The agent runs roughly `ingest × 5` → `trim × 5` → `add_title_card × 5` → `concat` → `render`. The final mp4 lands in your workspace folder, every step is appended to `session.json`, and `clip undo` takes back the last one.
 
 Or skip the chat and do it from a script:
 
 ```bash
-clip ingest demo1.mp4
+# trim, add_title_card, concat and render each print the path of the file they wrote.
 clip trim demo1.mp4 5 20
-clip add_title_card demo1-trim.mp4 "Demo 1: Inbox"
-clip concat demo1-with-card.mp4 demo2.mp4 demo3.mp4
-clip render concat-output.mp4 mp4 23 fast 1920
+trimmed="/path/it/printed.mp4"
+clip add_title_card "$trimmed" "Demo 1: Inbox"
+titled="/path/it/printed.mp4"
+clip concat "$titled" demo2.mp4 demo3.mp4
+joined="/path/it/printed.mp4"
+clip render "$joined" mp4 23 fast 1920
 ```
 
 Same registry, same session log, same output.
@@ -380,7 +397,7 @@ Every edit is undoable (`clip timeline undo` / `redo`, `clip timeline log`), and
 - **Language:** TypeScript (Node 24+) and React 19 (browser UI)
 - **Timeline schema:** [Zod](https://zod.dev/) (shared with the [MakeMyClip.com](https://makemyclip.com) web app)
 - **Subprocess:** [execa](https://github.com/sindresorhus/execa) — args as an array, no shell injection
-- **FFmpeg:** downloaded by `ffmpeg-static` when the npm package installs, with a `MAKEMYCLIP_FFMPEG_PATH` override and an installed FFmpeg as the fallback (the Claude Desktop extension always uses an installed one)
+- **FFmpeg:** downloaded by the `ffmpeg-static` install script when the npm package installs, unless install scripts are blocked or skipped, with a `MAKEMYCLIP_FFMPEG_PATH` override and an installed FFmpeg as the fallback (the Claude Desktop extension always uses an installed one)
 - **Transcription:** optional, user-installed [whisper.cpp](https://github.com/ggml-org/whisper.cpp), run as a subprocess
 - **MCP:** [`@modelcontextprotocol/sdk`](https://modelcontextprotocol.io/) — the `clip mcp` server (Claude Desktop / any MCP client)
 - **UI:** Hono server + Vite + React, plain CSS
@@ -393,7 +410,19 @@ Every edit is undoable (`clip timeline undo` / `redo`, `clip timeline log`), and
 ### Setup & installation
 
 **Do I need FFmpeg installed separately?**
-Not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform when the package installs. The Claude Desktop extension is the exception: it doesn't include FFmpeg, so install it first (`brew install ffmpeg` or `winget install Gyan.FFmpeg`). For your own FFmpeg build (LGPL-only, custom codecs, hardware acceleration), set `MAKEMYCLIP_FFMPEG_PATH` to its path and the downloaded binary is ignored. `clip doctor` shows which FFmpeg runs.
+Usually not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform in an install script when the package installs. Four cases need a step from you:
+
+- **The install script was blocked or skipped**, for example by npm 12 or `--ignore-scripts`. The error and `clip doctor` print the commands for your kind of install:
+  - With `npx`, find the editor's keys with `npm cache npx ls` and run `npm cache npx rm <key>` for each, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor@latest doctor`. Without the first step, `npx` reuses the install that has no FFmpeg. If an MCP client starts the editor with `npx`, add the flag to its config too.
+  - For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`.
+  - In a project, run `npm install-scripts approve ffmpeg-static` (npm 12), then `npm rebuild ffmpeg-static`.
+
+  If npm is set to ignore scripts, also pass `--ignore-scripts=false`.
+- **Windows on ARM.** There is no FFmpeg build to download, so the install fails: "No binary found for architecture" with `npm install`, no message with `npx`. Install FFmpeg (`winget install Gyan.FFmpeg`), then run the commands here with `--ignore-scripts` in place of `--allow-scripts=ffmpeg-static`, such as `npx -y --ignore-scripts @makemyclip/editor@latest demo`.
+- **Text and captions on Linux.** The downloaded build can't draw them, so install FFmpeg (`sudo apt install ffmpeg` on Debian or Ubuntu); the editor finds it by itself.
+- **The Claude Desktop extension.** It doesn't include FFmpeg, so install it first (`brew install ffmpeg` or `winget install Gyan.FFmpeg`).
+
+For your own FFmpeg build (LGPL-only, custom codecs, hardware acceleration), set `MAKEMYCLIP_FFMPEG_PATH` to its path and the downloaded binary is ignored. `clip doctor` shows which FFmpeg runs.
 
 **What platforms does it run on?**
 macOS, Linux, and Windows — anywhere Node 24+ runs. The browser UI binds to `127.0.0.1` and needs no internet connection.
@@ -407,7 +436,7 @@ No — nowhere. The CLI, the browser UI, the Claude Code skill, and the MCP serv
 ### Capabilities & limits
 
 **Is it production-ready?**
-This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1684 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
+This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 2171 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
 
 **What's the maximum video size or duration?**
 No hardcoded limit. FFmpeg streams the file rather than loading it into memory, and the browser UI streams uploads to disk — multi-GB recordings work fine. This release isn't tuned for projects with hundreds of clips or runtime above 30 minutes; for those, drive the CLI directly.
@@ -432,7 +461,7 @@ No language model — the agent is whatever you already run: Claude Code, or Cla
 Each tool and timeline verb ships with a Zod input schema (parameter docs inline via `.describe()`) and a one-line description. The Claude Code skill and the MCP server expose that catalog to the agent; it reads the descriptions, picks a tool, and fills in the arguments.
 
 **What if the agent makes a mistake?**
-Every edit appends to `session.json` and produces a new output file in the workspace; nothing is destructive. Press `⌘Z` to pop the last op; click Snapshot before risky operations to save a named restore point; the entire workspace is a folder you can `git init`.
+Undo it. Your source files are never changed, and edits can be undone, except `clip timeline new`, which starts the timeline over. In the browser editor, `⌘Z` takes back the last timeline edit, and **Undo** at the top the last file step, such as an import or a trim. On the command line, those are `clip timeline undo` and `clip undo`. Snapshot saves a named restore point for the file steps, and the entire workspace is a folder you can `git init`.
 
 ### License & comparisons
 
@@ -457,7 +486,7 @@ Add a file in `src/tools/<name>.ts` exporting a Zod input schema and a handler, 
 
 ## Questions people ask
 
-Answers describe v0.7.1 (December 2026).
+Answers describe v0.8.0 (December 2026).
 
 ### How do I edit a video with Claude Code?
 
@@ -469,7 +498,7 @@ MakeMyClip Editor is built for that job: an open-source video editor that Claude
 
 ### Is there an MCP server for video editing?
 
-Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech in a ready style, reframe to 9:16, set loudness, set a platform target, make shorts, transitions, J- and L-cuts, zoom presets, name tags, hook titles, end cards, starter recipes), list caption fonts, check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
+Yes. `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech in a ready style, reframe to 9:16, set loudness, set a platform target, make shorts, transitions, J- and L-cuts, zoom presets, name tags, hook titles, end cards, starter recipes), list caption fonts, check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
 
 ### How do I remove silence from a video automatically?
 
@@ -477,11 +506,11 @@ With MakeMyClip Editor, add the recording to a timeline and run `clip timeline s
 
 ### Can I edit a video by its transcript offline?
 
-Yes. MakeMyClip Editor transcribes with whisper.cpp on your machine; install it and point `MAKEMYCLIP_WHISPER_MODEL` at a model file. `clip timeline transcribe` returns each word with its time, `cut-words` removes a range of words, and `remove-retakes` cuts the earlier take of each phrase said twice. Nothing is uploaded. Whisper tends to leave out filler words like "um," so the transcript doesn't find them.
+Yes. MakeMyClip Editor transcribes with whisper.cpp on your machine; install it and point `MAKEMYCLIP_WHISPER_MODEL` at a model file. `clip timeline transcribe <clipId>` returns each word with its time, `cut-words` removes a range of words, and `remove-retakes` cuts the earlier take of each phrase said twice. Nothing is uploaded. Whisper tends to leave out filler words like "um," so the transcript doesn't find them.
 
 ### Can Claude add captions or subtitles to a video?
 
-Yes. After transcription, MakeMyClip Editor's `clip timeline captions` (or the UI's Captions button) puts captions timed to the words on a track above the video, and export burns them in. Captions come as short phrases or one word at a time, with your choice of size, color, position, and background. On a vertical canvas they sit above the bottom quarter, clear of the Shorts, Reels and TikTok buttons, and a line is never wider than fits at its font size. Non-Latin scripts use an installed font that has the glyphs. In the Premiere export, captions become `.srt` files. On Linux, the bundled FFmpeg can't draw text, so set `MAKEMYCLIP_FFMPEG_PATH` to an FFmpeg built with libfreetype and libharfbuzz.
+Yes. After transcription, MakeMyClip Editor's `clip timeline captions` (or the UI's Captions button) puts captions timed to the words on a track above the video, and export burns them in. Captions come as short phrases or one word at a time, with your choice of size, color, position, and background. Cut, trim or move a clip later and its captions follow, without the words you cut. On a vertical canvas they sit above the bottom quarter, clear of the Shorts, Reels and TikTok buttons, and a line is never wider than fits at its font size. Non-Latin scripts use an installed font that has the glyphs. In the Premiere export, captions become `.srt` files. On Linux, the bundled FFmpeg can't draw text, so install FFmpeg too (`sudo apt install ffmpeg` on Debian or Ubuntu) and the editor draws text with that one.
 
 ### Can Claude add TikTok-style captions that highlight each word?
 
@@ -497,11 +526,11 @@ Yes. MakeMyClip Editor's `clip timeline preset punch-in 3.1 6.0` (or the `apply_
 
 ### Can Claude add a name tag and an end card to a video?
 
-Yes. MakeMyClip Editor's `clip timeline preset name-tag 0 2.5 --name "<name>" --role "<role>"` (or the `apply_preset` verb from chat) shows the name in white and the role in yellow, each on a dark box, just above the caption line, for that stretch. `clip timeline preset end-card <end> <end+3> --name "<name>" --handle "<@handle>" --cta "<call to action>"` adds a dark full-frame card after the picture, with the lines centered; `<end>` is where the picture ends (`durationSec` in `clip timeline show`). The card has no sound and makes the video longer. The name is required, and the agent takes every line from you instead of making one up. Lines use Montserrat where it's installed, else the system bold, or the font `--font-family` names. A line too wide is drawn smaller, and a line no installed font can draw is refused. Cards are placed in pixels and don't move with later cuts or a reframe, so add them once the cutting is done. Each card is one edit that `undo` reverses.
+Yes. MakeMyClip Editor's `clip timeline preset name-tag 0 2.5 --name "<name>" --role "<role>"` (or the `apply_preset` verb from chat) shows the name in white and the role in yellow, each on a dark box, just above the caption line, for that stretch. `clip timeline preset end-card <end> <end+3> --name "<name>" --handle "<@handle>" --cta "<call to action>"` adds a dark full-frame card after the picture, with the lines centered; `<end>` is where the picture ends (`durationSec` in `clip timeline show`). The card has no sound and makes the video longer. The name is required, and the agent takes every line from you instead of making one up. Lines use Montserrat where it's installed, else the system bold, or the font `--font-family` names. A line too wide is drawn smaller, and a line no installed font can draw is refused. Cards follow the picture through later cuts, but they are placed in pixels, so after a reframe, remove them and add them again. Each card is one edit that `undo` reverses.
 
 ### Can Claude put a hook title over the first seconds of a short?
 
-Yes. MakeMyClip Editor's `clip timeline preset hook-title 0 3 --text "<your hook>"` (or the `apply_preset` verb from chat) shows the hook in big white capitals with a black outline at the top of the frame, below the top bar Shorts, Reels and TikTok draw there, for that stretch. `hook-card` shows it in yellow capitals on dark boxes, centered a little above the middle. The text wraps into up to three balanced lines, and a line break in it sets where a line ends; a hook too long for three lines is drawn smaller, and the warnings say so. The hook title sits at the top and the hook card above where a name tag goes when the frame has room for both, so a hook, a name tag and the captions can show at once; the warnings name other text a hook meets, such as one-word captions under a hook card. The text is required, and the agent takes it from you instead of writing one; the editor doesn't pick or score hooks. Lines use Montserrat where it's installed, else the system bold, or the font `--font-family` names. Like cards, hooks are placed in pixels and don't move with later cuts or a reframe. Each hook is one edit that `undo` reverses.
+Yes. MakeMyClip Editor's `clip timeline preset hook-title 0 3 --text "<your hook>"` (or the `apply_preset` verb from chat) shows the hook in big white capitals with a black outline at the top of the frame, below the top bar Shorts, Reels and TikTok draw there, for that stretch. `hook-card` shows it in yellow capitals on dark boxes, centered a little above the middle. The text wraps into up to three balanced lines, and a line break in it sets where a line ends; a hook too long for three lines is drawn smaller, and the warnings say so. The hook title sits at the top and the hook card above where a name tag goes when the frame has room for both, so a hook, a name tag and the captions can show at once; the warnings name other text a hook meets, such as one-word captions under a hook card. The text is required, and the agent takes it from you instead of writing one; the editor doesn't pick or score hooks. Lines use Montserrat where it's installed, else the system bold, or the font `--font-family` names. Like cards, hooks follow later cuts, but they are placed in pixels, so after a reframe, remove them and add them again. Each hook is one edit that `undo` reverses.
 
 ### Can Claude add captions, zooms and an end card in one step?
 
@@ -558,7 +587,7 @@ auto-editor is a mature open-source command-line tool that cuts silence or motio
 
 ## Roadmap
 
-- **Now (v0.7.0)** — caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), name tags, hook titles and end cards, J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, blurred fill instead of bars, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
+- **Now (v0.8.0)** — a self-running demo (`clip demo`), captions, hooks and end cards that follow later cuts, faster exports of videos with many cuts, caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), name tags, hook titles and end cards, J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, blurred fill instead of bars, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
 - **Next** — keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98))
 - **1.0** — frozen tool schemas, published Anthropic skill, docs site
 
@@ -583,7 +612,7 @@ Built on the work of [FFmpeg](https://ffmpeg.org/), [whisper.cpp](https://github
 
 [MIT](./LICENSE) for the editor source. FFmpeg is a separate program, run as a subprocess under its own license:
 
-- **npm package, CLI, Claude Code skill:** `ffmpeg-static` downloads an FFmpeg build from its GitHub releases when the package installs. The Intel macOS, Windows and Linux builds are GPLv3. The Apple Silicon build includes nonfree parts and isn't redistributable.
+- **npm package, CLI, Claude Code skill:** when its install script is allowed to run, `ffmpeg-static` downloads an FFmpeg build from its GitHub releases when the package installs. The Intel macOS, Windows and Linux builds are GPLv3. The Apple Silicon build includes nonfree parts and isn't redistributable.
 - **Claude Desktop extension (`.mcpb`):** includes no FFmpeg. It runs the one you install.
 
 Set `MAKEMYCLIP_FFMPEG_PATH` to use an FFmpeg of your choice. Use it, fork it, ship it.

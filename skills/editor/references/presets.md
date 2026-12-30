@@ -20,7 +20,7 @@ To close the video, `timeline preset end-card <fromSec> <toSec> --name "<name>" 
 
 The lines go on a `cards` text track above the picture, which `timeline captions` leaves alone. They're sized for a canvas 1080 px on its short side and scale with it, in Montserrat where it's installed, else the system bold; `--font-family` sets another font for every line. A line too wide for the safe area is drawn smaller, and the `warnings` say so. They also warn when a name tag sits at the height of other text, such as one-word captions, which go where the tag does.
 
-Cards are placed in pixels, so after a `timeline reframe`, remove them and add them again. Cuts and trims don't move them either, so add cards once the cutting is done. Each card is one edit that `timeline undo` reverses. Over MCP, it's `apply_preset` with `name`, `role`, `handle`, `cta` and `fontFamily`.
+Cards are placed in pixels, so after a `timeline reframe`, remove them and add them again. After a cut, trim or move they follow the picture under them, and removing an end card's background removes its lines. Each card is one edit that `timeline undo` reverses. Over MCP, it's `apply_preset` with `name`, `role`, `handle`, `cta` and `fontFamily`.
 
 ## Hook titles
 
@@ -28,7 +28,7 @@ To open a short on its hook, add a hook title over its first seconds: `timeline 
 
 The text wraps into up to three balanced lines, and a line break (`\n` over MCP) sets where a line ends; a hook too long for three lines is drawn smaller, and the `warnings` say so. Hooks go on a `hooks` text track above the picture, apart from the `cards` track; the hook card sits above where a name tag goes when the frame has room for both, so a hook and a name tag can show at once. The `warnings` name other text a hook meets, such as one-word captions under a hook card. They're sized like the cards, scaling with the short side, with the same font fallback (`--font-family` for another font).
 
-Hooks are placed in pixels: add them once the cutting is done, and after a `timeline reframe`, remove them and add them again. Each hook is one edit that `timeline undo` reverses. Over MCP, it's `apply_preset` with `text` and `fontFamily`.
+Hooks are placed in pixels, so after a `timeline reframe`, remove them and add them again. After a cut, trim or move they follow the picture under them, so a cut in the opening shortens the hook. One over two clips that you then move apart stays where it was, and the `warnings` name it. Each hook is one edit that `timeline undo` reverses. Over MCP, it's `apply_preset` with `text` and `fontFamily`.
 
 ## Starter recipes
 

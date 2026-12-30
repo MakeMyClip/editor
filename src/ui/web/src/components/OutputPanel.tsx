@@ -36,6 +36,13 @@ const LOUDNESS = [
 type ShapeLabel = (typeof SHAPES)[number]['label'];
 type FillLabel = (typeof OUTPUT_FILLS)[number]['label'];
 
+/** The choices that differ from the timeline. */
+interface Picked {
+  shape?: string;
+  fill?: FillLabel;
+  loudness?: string;
+}
+
 /** The loudness choices, plus the timeline's own value when it was set to
  *  another one (CLI or agent), so Apply never turns it off by accident. */
 function loudnessOptions(current: number | null): { label: string; targetLufs: number | null }[] {
@@ -84,13 +91,16 @@ export function OutputPanel({
   const startFill = fillOf(composition.fit);
   const currentLufs = composition.loudness?.targetLufs ?? null;
   const loudnessChoices = loudnessOptions(currentLufs);
-  const labelOf = (lufs: number | null): string =>
-    loudnessChoices.find((o) => o.targetLufs === lufs)?.label ?? 'Off';
+  const startLoudness = loudnessChoices.find((o) => o.targetLufs === currentLufs)?.label ?? 'Off';
   const [open, setOpen] = useState(false);
-  const [shape, setShape] = useState(startShape);
-  const [fill, setFill] = useState<FillLabel>(fillOf(composition.fit));
+  // Only what was picked is kept: the rest follows the timeline, which an undo or an
+  // agent can change while the panel is open.
+  const [picked, setPicked] = useState<Picked>({});
+  const pick = (choice: Picked) => setPicked((before) => ({ ...before, ...choice }));
+  const shape = picked.shape ?? startShape;
+  const fill = picked.fill ?? startFill;
+  const loudness = picked.loudness ?? startLoudness;
   const selectedFill = OUTPUT_FILLS.find((option) => option.label === fill);
-  const [loudness, setLoudness] = useState(labelOf(currentLufs));
   const [note, setNote] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
@@ -113,11 +123,7 @@ export function OutputPanel({
 
   const toggle = () => {
     // Opening starts from the timeline as it is now, not the last unapplied pick.
-    if (!open) {
-      setShape(startShape);
-      setFill(startFill);
-      setLoudness(labelOf(currentLufs));
-    }
+    if (!open) setPicked({});
     setOpen((o) => !o);
     setNote(null);
     setFailed(false);
@@ -161,13 +167,23 @@ export function OutputPanel({
       </button>
       {open ? (
         <div className="cap-panel" role="dialog" aria-label="Output">
-          <Choice label="Shape" options={shapeChoices} value={shape} onChange={setShape} />
-          <Choice label="Fill" options={OUTPUT_FILLS} value={fill} onChange={setFill} />
+          <Choice
+            label="Shape"
+            options={shapeChoices}
+            value={shape}
+            onChange={(label) => pick({ shape: label === startShape ? undefined : label })}
+          />
+          <Choice
+            label="Fill"
+            options={OUTPUT_FILLS}
+            value={fill}
+            onChange={(label) => pick({ fill: label === startFill ? undefined : label })}
+          />
           <Choice
             label="Loudness"
             options={loudnessChoices}
             value={loudness}
-            onChange={setLoudness}
+            onChange={(label) => pick({ loudness: label === startLoudness ? undefined : label })}
           />
           <p className="form-hint">
             {selectedFill?.hint} Loudness evens out the mp4's volume: -14 suits YouTube, Shorts,

@@ -21,7 +21,7 @@ import {
   buildFrameAtPlan,
   CompileError,
   checkExportable,
-  picturesPastHighlightBudget,
+  exportWarnings,
 } from '../timeline/compile.js';
 import { canRedo, canUndo } from '../timeline/doc-op-log.js';
 import {
@@ -449,7 +449,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
   /**
    * POST /api/timeline/export — compile the whole document to a rendered file and
-   * log it to the session so it appears in Outputs and is playable. Returns the
+   * log it to the session so it appears under Media and is playable. Returns the
    * op id + output path. With `{ format: 'fcpxml' | 'xmeml' }` it writes an editor
    * project instead (optionally to `output`, confined to the workspace) and
    * returns its files and notes; a project isn't playable, so it isn't logged.
@@ -504,7 +504,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         args: { timeline, rev: comp.rev },
         result: { path: result.output, durationSec: plan.durationSec, ...loudness },
       });
-      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
+      const warnings = exportWarnings(comp);
       return c.json({
         id: entry.id,
         output: result.output,
@@ -521,16 +521,27 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     }
   });
 
-  /** POST /api/timeline/undo — undo the most recent document edit (op-log). */
+  /**
+   * POST /api/timeline/undo — undo the most recent document edit (op-log). With
+   * `?rev=`, 409 when the timeline is no longer at that revision, so an edit the
+   * caller hasn't seen stays.
+   */
   app.post('/api/timeline/undo', async (c) => {
-    const { undone, label } = await undoLastDocOp(timelineOf(c));
-    return c.json({ undone, label: label ?? null });
+    const rev = z.coerce.number().int().min(0).optional().safeParse(c.req.query('rev'));
+    if (!rev.success) return c.json({ error: 'rev must be a whole number.' }, 400);
+    try {
+      const { undone, label, doc } = await undoLastDocOp(timelineOf(c), { expectedRev: rev.data });
+      return c.json({ undone, label: label ?? null, rev: doc.rev });
+    } catch (err) {
+      if (err instanceof CompositionConflictError) return c.json({ error: err.message }, 409);
+      throw err;
+    }
   });
 
   /** POST /api/timeline/redo — redo the most recently undone document edit. */
   app.post('/api/timeline/redo', async (c) => {
-    const { redone, label } = await redoDocOp(timelineOf(c));
-    return c.json({ redone, label: label ?? null });
+    const { redone, label, doc } = await redoDocOp(timelineOf(c));
+    return c.json({ redone, label: label ?? null, rev: doc.rev });
   });
 
   /** GET /api/timeline/history — undo/redo availability for the doc op-log. */
@@ -569,7 +580,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   /**
    * POST /api/timelines/export — render every short, one at a time, to
    * `shorts-<hex>/<id>.mp4` in the workspace, and log each to the session so it
-   * shows in Outputs. A short that can't render is reported with its error.
+   * shows under Media. A short that can't render is reported with its error.
    */
   app.post('/api/timelines/export', async (c) => {
     try {
@@ -695,21 +706,22 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     let path: string | null;
     try {
-      path = confinedPlayablePathOf(entry);
+      path = confinedPlayablePathOf(entry, c.req.query('part'));
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) return c.json({ error: err.message }, 403);
       throw err;
     }
     // Answered from the cache only after the check, so a file swapped for a
     // link out of the workspace after its first probe is refused too.
-    const cached = durationCache.get(opId);
+    const cacheKey = `${opId}#${c.req.query('part') ?? ''}`;
+    const cached = durationCache.get(cacheKey);
     if (cached !== undefined) return c.json({ durationSec: cached });
     if (!path || !existsSync(path)) {
       return c.json({ error: `No playable path for op ${opId}` }, 404);
     }
     try {
       const probed = await probe(path);
-      durationCache.set(opId, probed.durationSec);
+      durationCache.set(cacheKey, probed.durationSec);
       return c.json({ durationSec: probed.durationSec });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -790,27 +802,31 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
    * shapes each tool produces. Ingest hides its file under `result.ref.path`;
    * split has two halves (we play the first); most others use `result.path`.
    */
-  function playablePathOf(entry: { tool: string; result: Record<string, unknown> }): string | null {
+  function playablePathOf(
+    entry: { tool: string; result: Record<string, unknown> },
+    part: string | undefined,
+  ): string | null {
     if (entry.tool === 'ingest') {
       const ref = entry.result.ref as { path?: unknown } | undefined;
       return typeof ref?.path === 'string' ? ref.path : null;
     }
     if (typeof entry.result.path === 'string') return entry.result.path;
-    if (typeof entry.result.before === 'string') return entry.result.before;
-    return null;
+    const half = part === 'after' ? entry.result.after : entry.result.before;
+    return typeof half === 'string' ? half : null;
   }
 
   /**
-   * The op's playable file, confined to the workspace. A CLI run can record a
+   * The op's playable file, confined to the workspace; `part` picks a split's
+   * second half with `after` (default the first). A CLI run can record a
    * path outside it, and a recorded file can later be swapped for a link out of
    * it. Checked before the file is stat'ed, so a refusal doesn't reveal whether
    * an outside file exists. Throws `WorkspaceBoundaryError`.
    */
-  function confinedPlayablePathOf(entry: {
-    tool: string;
-    result: Record<string, unknown>;
-  }): string | null {
-    const path = playablePathOf(entry);
+  function confinedPlayablePathOf(
+    entry: { tool: string; result: Record<string, unknown> },
+    part: string | undefined,
+  ): string | null {
+    const path = playablePathOf(entry, part);
     return path === null ? null : resolveInWorkspace(path);
   }
 
@@ -829,7 +845,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     let path: string | null;
     try {
-      path = confinedPlayablePathOf(entry);
+      path = confinedPlayablePathOf(entry, c.req.query('part'));
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) {
         // The op player says which reason, so it goes out as data.
@@ -900,7 +916,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     let path: string | null;
     try {
-      path = confinedPlayablePathOf(entry);
+      path = confinedPlayablePathOf(entry, c.req.query('part'));
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) return c.text(err.message, 403);
       throw err;
@@ -971,6 +987,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     stop: () =>
       new Promise<void>((resolveStop) => {
         server.close(() => resolveStop());
+        // An open page polls on its connection, which would keep close() waiting.
+        if ('closeAllConnections' in server) server.closeAllConnections();
       }),
   };
 }

@@ -62,6 +62,10 @@ export const TranscriptSchema = z.object({
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;
 
+/** The `modelKey` of a script stored with sound no model could read it from: the
+ *  tones in `clip demo`. It stands for every model and language. */
+export const SCRIPT_MODEL_KEY = 'demo';
+
 /** Thrown when a clip can't be transcribed (not media, no audio, not registered). */
 export class TranscriptError extends Error {
   constructor(message: string) {
@@ -147,23 +151,18 @@ export async function transcribeMedia(
   opts: TranscribeOptions = {},
 ): Promise<Transcript> {
   if (!info.hasAudio) throw new TranscriptError(`Media "${mediaId}" has no audio to transcribe.`);
+  const source = await stat(info.path);
+  const storePath = transcriptPath(mediaId);
+  const stored = await readTranscript(storePath);
+  const cached =
+    stored?.sourceSize === source.size && stored.sourceMtimeMs === source.mtimeMs ? stored : null;
+  if (cached?.modelKey === SCRIPT_MODEL_KEY) return cached;
+
   const setup = resolveWhisper(opts.model);
   const language = WhisperLanguageSchema.parse(opts.language ?? 'auto');
-  const source = await stat(info.path);
   const modelStat = await stat(setup.model);
   const modelKey = `${resolve(setup.model)}:${modelStat.size}:${modelStat.mtimeMs}`;
-  const storePath = transcriptPath(mediaId);
-
-  const cached = await readTranscript(storePath);
-  if (
-    cached &&
-    cached.modelKey === modelKey &&
-    cached.requestedLanguage === language &&
-    cached.sourceSize === source.size &&
-    cached.sourceMtimeMs === source.mtimeMs
-  ) {
-    return cached;
-  }
+  if (cached?.modelKey === modelKey && cached.requestedLanguage === language) return cached;
 
   // Whisper is slow: a second caller asking for the same transcription while one
   // runs (the UI after a trim, a parallel agent call) waits for it instead.
@@ -677,7 +676,7 @@ export interface Retake extends WordRange {
 /** Longest phrase checked for an immediate repeat. */
 const MAX_RETAKE_WORDS = 12;
 
-function normalizeWord(text: string): string {
+export function normalizeWord(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 

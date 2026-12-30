@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { runTimeline } from './cli-timeline.js';
+import { formatDemoReport, runDemo } from './demo/demo.js';
 import { appendOp } from './session/store.js';
 import { addAudio } from './tools/add-audio.js';
 import { addCaptions } from './tools/add-captions.js';
@@ -27,9 +28,14 @@ import { transition } from './tools/transition.js';
 import { trim } from './tools/trim.js';
 import { undo } from './tools/undo.js';
 import { zoomPan } from './tools/zoom-pan.js';
-import { startUiServer } from './ui/server.js';
+import { startUiServer, type UiServer } from './ui/server.js';
 
 const HELP = `clip — MakeMyClip Editor
+
+Start here:
+  clip demo [--no-ui]               Watch a sample edit being made in the browser, then get
+                                    the rendered mp4. Needs no footage and no whisper.cpp.
+                                    --no-ui makes it without the browser and exits.
 
 Editing tools (every successful invocation is logged to session.json):
   clip ingest <input>
@@ -85,7 +91,8 @@ Setup:
 
 Session safety (these tools do not log themselves):
   clip snapshot [<label>]           Save the current session as a named snapshot.
-  clip undo [<snapshotLabel>]       Pop the last op, or restore a named snapshot.
+  clip undo [<snapshotLabel>]       Pop the last op, or restore a named snapshot. For one
+                                    named -h or --help: clip undo -- -h
   clip inspect [<limit>]            Show recent ops with one-line summaries.
   clip delete <id> [<removeFile>]   Remove an op from the session log.
                                     removeFile = 'true' also unlinks the output file.
@@ -114,19 +121,54 @@ async function runAndLog<T>(
   return result;
 }
 
+/** Leave the browser editor running until Ctrl+C. */
+function keepServing(server: UiServer): void {
+  process.stdout.write('Press Ctrl+C to stop.\n');
+  const stopAndExit = async () => {
+    process.stdout.write('\nShutting down…\n');
+    await server.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', stopAndExit);
+  process.on('SIGTERM', stopAndExit);
+  // Keep the process alive — serve() already binds a listener but doesn't
+  // hold the event loop open on its own when called from a short-lived CLI
+  // script. A no-op interval is the simplest way to stay running until
+  // SIGINT/SIGTERM fires.
+  setInterval(() => undefined, 1 << 30);
+}
+
+const isHelpFlag = (arg: string | undefined): boolean => arg === '--help' || arg === '-h';
+
+/** The command's lines in the help, with the ones under them that describe it. */
+function commandHelp(command: string): string | undefined {
+  const lines = HELP.split('\n');
+  const start = lines.findIndex((line) => /^ {2}clip (\S+)/.exec(line)?.[1] === command);
+  if (start === -1) return undefined;
+  const length = lines.slice(start + 1).findIndex((line) => !line.startsWith('   '));
+  return `Usage:\n${lines.slice(start, start + 1 + length).join('\n')}\n`;
+}
+
 async function main(argv: string[]): Promise<void> {
   const [command, ...args] = argv;
 
-  // The MCP server speaks its protocol over stdio — branch BEFORE any stdout
-  // (help/usage) so nothing pollutes the transport channel.
-  if (command === 'mcp') {
-    const { runMcpServer } = await import('./mcp/server.js');
-    await runMcpServer();
+  if (!command || isHelpFlag(command) || command === 'help') {
+    process.stdout.write(HELP);
     return;
   }
 
-  if (!command || command === '--help' || command === '-h' || command === 'help') {
-    process.stdout.write(HELP);
+  // `clip timeline` has a help of its own.
+  const help = isHelpFlag(args[0]) && command !== 'timeline' ? commandHelp(command) : undefined;
+  if (help) {
+    process.stdout.write(help);
+    return;
+  }
+
+  // The MCP server speaks its protocol over stdio, so nothing else may write to
+  // stdout once it runs.
+  if (command === 'mcp') {
+    const { runMcpServer } = await import('./mcp/server.js');
+    await runMcpServer();
     return;
   }
 
@@ -589,19 +631,27 @@ async function main(argv: string[]): Promise<void> {
   if (command === 'ui') {
     const server = await startUiServer();
     process.stdout.write(`MakeMyClip Editor UI: ${server.url}\n`);
-    process.stdout.write('Press Ctrl+C to stop.\n');
-    const stopAndExit = async () => {
-      process.stdout.write('\nShutting down…\n');
-      await server.stop();
-      process.exit(0);
-    };
-    process.on('SIGINT', stopAndExit);
-    process.on('SIGTERM', stopAndExit);
-    // Keep the process alive — serve() already binds a listener but doesn't
-    // hold the event loop open on its own when called from a short-lived CLI
-    // script. A no-op interval is the simplest way to stay running until
-    // SIGINT/SIGTERM fires.
-    setInterval(() => undefined, 1 << 30);
+    keepServing(server);
+    return;
+  }
+
+  if (command === 'demo') {
+    const unknown = args.find((arg) => arg !== '--no-ui');
+    if (unknown !== undefined) {
+      process.stderr.write('Usage: clip demo [--no-ui]\n');
+      process.exit(1);
+    }
+    const result = await runDemo({
+      hasUi: !args.includes('--no-ui'),
+      print: (line) => process.stdout.write(`${line}\n`),
+    });
+    process.stdout.write(formatDemoReport(result));
+    if (result.server) {
+      process.stdout.write(
+        `\nThe edit is still open at ${result.server.url} (demo.mp4 plays there too).\n`,
+      );
+      keepServing(result.server);
+    }
     return;
   }
 
@@ -615,7 +665,7 @@ async function main(argv: string[]): Promise<void> {
   }
 
   if (command === 'undo') {
-    const [snapshotLabel] = args;
+    const [snapshotLabel] = args[0] === '--' && args.length > 1 ? args.slice(1) : args;
     const result = await undo({ snapshotLabel });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return;

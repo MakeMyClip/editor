@@ -17,6 +17,7 @@ const FILTERS = [
   ' TSC scale             V->V       Scale the input video size.',
   '',
 ].join('\n');
+const X264_ROW = ' V....D libx264              libx264 H.264 (codec h264)\n';
 
 function spawnError(code: string): Error {
   return Object.assign(new Error(`spawn ${code}`), { code });
@@ -45,6 +46,7 @@ function deps(overrides: Partial<DoctorDeps> = {}): DoctorDeps & { calls: string
       calls.push([file, ...args]);
       if (args.includes('-version')) return { stdout: 'ffmpeg version 7.1.1 Copyright (c)\n' };
       if (args.includes('-filters')) return { stdout: FILTERS };
+      if (args.includes('-encoders')) return { stdout: X264_ROW };
       return { stdout: 'usage: whisper-cli [options] file0 file1 ...\n' };
     },
     isFile: (path) => path.endsWith('.bin'),
@@ -119,6 +121,7 @@ describe('doctor', () => {
     expect(d.calls).toEqual([
       [BUNDLED, '-hide_banner', '-version'],
       [BUNDLED, '-hide_banner', '-filters'],
+      [BUNDLED, '-hide_banner', '-encoders'],
       ['whisper-cli', '--help'],
     ]);
   });
@@ -167,7 +170,9 @@ describe('doctor', () => {
 
     expect(check(result.checks, 'ffmpeg')).toMatchObject({
       status: 'fail',
-      fix: expect.stringMatching(/install script.*sudo apt install ffmpeg.*MAKEMYCLIP_FFMPEG_PATH/),
+      fix: expect.stringMatching(
+        /install script.*npm install -g --allow-scripts=ffmpeg-static.*sudo apt install ffmpeg.*MAKEMYCLIP_FFMPEG_PATH/s,
+      ),
     });
   });
 
@@ -205,7 +210,7 @@ describe('doctor', () => {
     );
     expect(check(result.checks, 'whisper-model').detail).toContain('is not set');
     expect(result.howToSet).toContain("MakeMyClip Editor extension's settings");
-    expect(d.calls.map((c) => c[0])).toEqual([homebrew[0], homebrew[0], homebrew[1]]);
+    expect(d.calls.map((c) => c[0])).toEqual([homebrew[0], homebrew[0], homebrew[0], homebrew[1]]);
   });
 
   it('tells extension users to install FFmpeg, which the bundle leaves out', async () => {
@@ -228,6 +233,27 @@ describe('doctor', () => {
     expect(formatDoctorReport(result)).toContain('FFmpeg is MAKEMYCLIP_FFMPEG_PATH');
   });
 
+  it('fails on an FFmpeg without libx264, which every export encodes with', async () => {
+    const result = await doctor(
+      {},
+      deps({
+        env: { MAKEMYCLIP_FFMPEG_PATH: '/usr/bin/ffmpeg' },
+        run: async (file, args) =>
+          args.includes('-encoders')
+            ? { stdout: ' V..... libopenh264          OpenH264 H.264 (codec h264)\n' }
+            : deps().run(file, args),
+      }),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(check(result.checks, 'ffmpeg')).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining('/usr/bin/ffmpeg has no libx264 encoder'),
+      fix: expect.stringMatching(/Set MAKEMYCLIP_FFMPEG_PATH to an FFmpeg.*or unset it/),
+    });
+    expect(check(result.checks, 'drawtext').status).toBe('ok');
+  });
+
   it('warns, without failing, when FFmpeg lacks drawtext or vidstab', async () => {
     const result = await doctor(
       {},
@@ -235,7 +261,9 @@ describe('doctor', () => {
         run: async (_file, args) => ({
           stdout: args.includes('-version')
             ? 'ffmpeg version 6.1 Copyright\n'
-            : ' TSC scale             V->V       Scale the input video size.\n',
+            : args.includes('-encoders')
+              ? X264_ROW
+              : ' TSC scale             V->V       Scale the input video size.\n',
         }),
       }),
     );
@@ -243,11 +271,38 @@ describe('doctor', () => {
     expect(result.ok).toBe(true);
     expect(check(result.checks, 'drawtext')).toMatchObject({
       status: 'warn',
-      fix: expect.stringContaining('MAKEMYCLIP_FFMPEG_PATH=/usr/bin/ffmpeg'),
+      fix: expect.stringContaining('the editor draws text with that one'),
     });
     expect(check(result.checks, 'vidstab')).toMatchObject({
       status: 'warn',
       detail: expect.stringContaining('clip stabilize'),
+    });
+  });
+
+  it('passes the text check with an installed FFmpeg when the bundled one lacks drawtext', async () => {
+    const installed = '/usr/bin/ffmpeg';
+    const result = await doctor(
+      {},
+      deps({
+        isExecutable: (path) => path === BUNDLED || path === installed,
+        run: async (file, args) => ({
+          stdout: args.includes('-version')
+            ? 'ffmpeg version 7.0.2-static Copyright\n'
+            : args.includes('-encoders')
+              ? X264_ROW
+              : file === installed
+                ? FILTERS
+                : ' TSC scale             V->V       Scale the input video size.\n',
+        }),
+      }),
+    );
+
+    expect(check(result.checks, 'ffmpeg').detail).toContain(BUNDLED);
+    expect(check(result.checks, 'drawtext')).toEqual({
+      id: 'drawtext',
+      label: 'Text and captions',
+      status: 'ok',
+      detail: 'drawtext filter of /usr/bin/ffmpeg (the bundled FFmpeg has none)',
     });
   });
 

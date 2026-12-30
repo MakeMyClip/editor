@@ -180,6 +180,57 @@ describe('op-log lockstep across non-recording doc writers (regressions)', () =>
   });
 });
 
+describe('a process stopped between saving the history and the document', () => {
+  const addTrack = (id: string) => [{ op: 'addTrack' as const, track: videoTrack({ id }) }];
+  const trackIds = async () => (await readComposition()).tracks.map((t) => t.id);
+
+  /** Run `write`, then put back the document from before it: the log is saved
+   *  first, so this is what a stop between the two files leaves on disk. */
+  async function stoppedMidway(write: () => Promise<unknown>): Promise<void> {
+    const document = await readFile(compositionPath(), 'utf-8');
+    await write();
+    await writeFile(compositionPath(), document);
+  }
+
+  it('keeps the history of a cut-off edit, which can then be redone', async () => {
+    await mutateComposition(addTrack('v0'));
+    await mutateComposition(addTrack('v1'));
+    await stoppedMidway(() => mutateComposition(addTrack('v2')));
+
+    expect(await readDocOpLog()).toMatchObject({ cursor: 2, rev: (await readComposition()).rev });
+    expect((await redoDocOp()).redone).toBe(true);
+    expect(await trackIds()).toEqual(['v0', 'v1', 'v2']);
+    for (let i = 0; i < 3; i++) expect((await undoLastDocOp()).undone).toBe(true);
+    expect(await trackIds()).toEqual([]);
+  });
+
+  it('keeps the history of a cut-off undo and a cut-off redo', async () => {
+    await mutateComposition(addTrack('v0'));
+    await mutateComposition(addTrack('v1'));
+
+    await stoppedMidway(undoLastDocOp);
+    expect((await readDocOpLog()).cursor).toBe(2);
+    expect((await undoLastDocOp()).undone).toBe(true);
+    expect(await trackIds()).toEqual(['v0']);
+
+    await stoppedMidway(redoDocOp);
+    expect((await readDocOpLog()).cursor).toBe(1);
+    expect((await redoDocOp()).redone).toBe(true);
+    expect(await trackIds()).toEqual(['v0', 'v1']);
+  });
+
+  it('records the next edit over the cut-off one', async () => {
+    await mutateComposition(addTrack('v0'));
+    await stoppedMidway(() => mutateComposition(addTrack('v1')));
+    await mutateComposition(addTrack('v2'));
+
+    expect((await readDocOpLog()).entries).toHaveLength(2);
+    expect((await redoDocOp()).redone).toBe(false);
+    expect((await undoLastDocOp()).undone).toBe(true);
+    expect(await trackIds()).toEqual(['v0']);
+  });
+});
+
 describe('op-log entries written by a newer clip', () => {
   async function storedLog(): Promise<{ version: number; cursor: number; entries: unknown[] }> {
     return JSON.parse(await readFile(compositionOpsPath(), 'utf-8'));

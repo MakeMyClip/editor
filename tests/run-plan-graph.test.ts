@@ -17,7 +17,7 @@ import { emptyComposition } from '../src/timeline/composition.js';
 import { applyOps, mediaClip, videoTrack } from '../src/timeline/ops.js';
 import {
   compileExport,
-  INLINE_GRAPH_MAX,
+  INLINE_COMMAND_MAX,
   spillLongGraph,
   writeSideFile,
 } from '../src/timeline/run-plan.js';
@@ -74,7 +74,7 @@ describe('spillLongGraph', () => {
   });
 
   it('moves a long graph to the file option', () => {
-    const graph = `[0:v]${'drawtext=text=x,'.repeat(INLINE_GRAPH_MAX / 10)}null[v]`;
+    const graph = `[0:v]${'drawtext=text=x,'.repeat(INLINE_COMMAND_MAX / 10)}null[v]`;
     const spilled = spillLongGraph(args(graph), '/ws/g.txt', '-filter_complex_script');
     expect(spilled.graph).toBe(graph);
     expect(spilled.args).toEqual([
@@ -86,6 +86,13 @@ describe('spillLongGraph', () => {
       'out.mp4',
     ]);
   });
+});
+
+it('counts the whole command, not only the graph', () => {
+  const graph = 'x'.repeat(INLINE_COMMAND_MAX - 1000);
+  const inputs = Array.from({ length: 40 }, (_, i) => ['-i', `/a/long/folder/name/${i}.mp4`]);
+  const args = ['-y', ...inputs.flat(), '-filter_complex', graph, 'out.mp4'];
+  expect(spillLongGraph(args, '/ws/g.txt', '-/filter_complex').graph).toBe(graph);
 });
 
 describe.skipIf(process.platform === 'win32')('filterGraphFileOption', () => {

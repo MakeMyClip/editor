@@ -198,9 +198,6 @@ export async function planSplitEdit(
     notes.push(
       `"${lender.id}" has only ${sec(handle)} of picture past its ${isL ? 'start' : 'end'}, so it gives up ` +
         `${sec(ripple)} of its own sound at the cut and the clips after it on track "${track.id}" moved up ${sec(ripple)}.` +
-        (hasTextAfter(comp, track, soundCutAt)
-          ? ' Text on other tracks did not move: make the captions again (caption_speech).'
-          : '') +
         (isChecked
           ? ''
           : ` "${lender.id}" has no transcript, so that sound wasn't checked for words: listen at ${sec(soundCutAt)}.`),
@@ -444,13 +441,6 @@ function refuseEmptyPicture(
       );
     }
   }
-}
-
-/** Whether text on a track other than `track` is still on screen after `atSec`. */
-function hasTextAfter(comp: Composition, track: Track, atSec: number): boolean {
-  return comp.tracks.some(
-    (t) => t !== track && t.clips.some((c) => c.kind === 'text' && clipEndSec(c) > atSec),
-  );
 }
 
 /** A J- or L-cut into a clip: where its picture cuts from its start (the sound cut). */

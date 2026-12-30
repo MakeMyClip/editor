@@ -9,8 +9,10 @@ import {
   CompileError,
   clipFraming,
   compileTimeline,
+  exportWarnings,
   isDrawnByAdvances,
   MAX_HIGHLIGHTED_WORDS,
+  maxFoldInputs,
   picturesPastHighlightBudget,
 } from '../src/timeline/compile.js';
 import {
@@ -126,6 +128,22 @@ describe('compileTimeline — single clip', () => {
     expect(fc).toContain('[1:a]aformat=sample_rates=48000:channel_layouts=stereo');
     const mapIdxs = args.map((a, i) => (a === '-map' ? i : -1)).filter((i) => i >= 0);
     expect(args[(mapIdxs[1] ?? -2) + 1]).toBe('[a]');
+  });
+
+  it('generates silence for the clips of a muted track', () => {
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0', muted: true }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'c1', mediaId: M1, sourceOutSec: 2, startSec: 0 }),
+      },
+    ]);
+    const args = compileTimeline(comp, ctx()).steps[0]?.args ?? [];
+    const graph = args[args.indexOf('-filter_complex') + 1] ?? '';
+    expect(args.join(' ')).toContain('anullsrc');
+    expect(graph).toContain('[1:a]');
+    expect(graph).not.toContain('[0:a]');
   });
 
   it('normalizes every segment audio to stereo/48k (uniform layout for the fold)', () => {
@@ -261,8 +279,15 @@ describe('compileTimeline — effects', () => {
   });
 });
 
+/** The files a fold takes its pictures from: its inputs before the first one it
+ *  reads again for sound. */
+function picturesOf(args: string[]): string[] {
+  const inputs = args.filter((_, i) => args[i - 1] === '-i');
+  return inputs.slice(0, inputs.indexOf(inputs[0] ?? '', 1));
+}
+
 describe('compileTimeline — fold (cuts & transitions)', () => {
-  it('hard-cuts three clips into two concat folds, last writing the output', () => {
+  it('hard-cuts three clips in one fold that writes the output', () => {
     const comp = oneTrack(
       {
         op: 'addClip',
@@ -278,13 +303,14 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     );
     const plan = compileTimeline(comp, ctx());
     const labels = plan.steps.map((s) => s.label);
-    expect(labels).toEqual(['segment:a', 'segment:b', 'segment:c', 'fold:cut:1', 'fold:cut:2']);
+    expect(labels).toEqual(['segment:a', 'segment:b', 'segment:c', 'fold:cut:1']);
     expect(plan.steps.at(-1)?.output).toBe('/ws/out.mp4');
     expect(plan.durationSec).toBe(6);
     const cut = plan.steps.find((s) => s.label === 'fold:cut:1')?.args ?? [];
     expect(cut.join(' ')).toContain(
-      '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]',
+      ';[v0][v1][v2]concat=n=3:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];',
     );
+    expect(cut.join(' ')).toContain(';[a0][a1][a2]concat=n=3:v=0:a=1[a] ');
   });
 
   it('cuts each side of a join to the frame nearest its timeline end, carrying the rounding', () => {
@@ -296,18 +322,63 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
       clip: mediaClip({ id, mediaId: M1, sourceOutSec: 1.01, startSec }),
     });
     const plan = compileTimeline(oneTrack(clip('a', 0), clip('b', 1.01), clip('c', 2.02)), ctx());
-    const graphs = plan.steps
-      .filter((s) => s.label.startsWith('fold:'))
-      .map((s) => s.args[s.args.indexOf('-filter_complex') + 1]);
-    const side = (input: number, frames: number, samples: number): string =>
-      `[${input}:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}];` +
-      `[${input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
-    const join =
-      '[v0][v1]concat=n=2:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]';
-    expect(graphs).toEqual([
-      `${side(0, 30, 48480)};${side(1, 31, 48480)};${join}`,
-      `${side(0, 61, 96960)};${side(1, 30, 48480)};${join}`,
+    const fold = plan.steps.at(-1)?.args ?? [];
+    const picture = (input: number, frames: number): string =>
+      `[${input}:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=${frames},trim=end_frame=${frames}[v${input}]`;
+    const sound = (input: number, samples: number): string =>
+      `[${3 + input}:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}[a${input}]`;
+    expect(fold[fold.indexOf('-filter_complex') + 1]?.split(';')).toEqual([
+      picture(0, 30),
+      picture(1, 31),
+      picture(2, 30),
+      '[v0][v1][v2]concat=n=3:v=1:a=0,setpts=round(N/(30*TB)),fps=30[v]',
+      sound(0, 48480),
+      sound(1, 48480),
+      sound(2, 48480),
+      '[a0][a1][a2]concat=n=3:v=0:a=1[a]',
     ]);
+  });
+
+  it('counts a fold in the middle from the timeline start', () => {
+    // At 30 fps, b starts at frame 30.3 and ends at 60.9, and its 0.51 s blend
+    // into c starts at 45.6 and needs 16 frames: up to 62, one past b's end.
+    const clip = (id: string, startSec: number, durationSec: number) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M1, sourceOutSec: durationSec, startSec }),
+    });
+    const plan = compileTimeline(
+      oneTrack(clip('a', 0, 1.01), clip('b', 1.01, 1.02), clip('c', 2.03, 1.01), {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'b', kind: 'fade', durationSec: 0.51 },
+      }),
+      ctx(),
+    );
+    const [blend, last] = plan.steps
+      .filter((s) => s.label.startsWith('fold:'))
+      .map((s) => s.args[s.args.indexOf('-filter_complex') + 1] ?? '');
+    expect(blend).toContain(',trim=end_frame=32[v0];');
+    expect(blend).toContain(',trim=end_frame=30[v1];');
+    expect(blend).toContain(`:duration=0.51:offset=${16 / 30},trim=end_frame=46[vx1];`);
+    expect(blend).toContain(',atrim=end_sample=48960[a0];');
+    expect(blend).toContain('acrossfade=ns=24480,atrim=end_sample=72960[ax1];');
+    expect(last).toContain(',trim=end_frame=30[v0];');
+    expect(last).toContain(',trim=end_frame=46[v1];');
+    expect(last).toContain(',atrim=end_sample=48480[a0];');
+    expect(last).toContain(',atrim=end_sample=72960[a1];');
+  });
+
+  it('keeps one frame of a timeline shorter than half a frame', () => {
+    const clip = (id: string, startSec: number) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M1, sourceOutSec: 0.005, startSec }),
+    });
+    const fold = compileTimeline(oneTrack(clip('a', 0), clip('b', 0.005)), ctx()).steps.at(-1);
+    const fc = fold?.args[fold.args.indexOf('-filter_complex') + 1] ?? '';
+    expect(fc).toContain(',trim=end_frame=1[v0];[v0]setpts=');
+    expect(fc).not.toContain('[1:v]');
   });
 
   it('joins the sound of a clip too short for a frame of its own, but no picture', () => {
@@ -331,7 +402,8 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
     expect(fc).toContain('trim=end_frame=30[v0]');
     expect(fc).not.toContain('[1:v]');
-    expect(fc).toContain('[v0]setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
+    expect(fc).toContain(';[v0]setpts=round(N/(30*TB)),fps=30[v];');
+    expect(fc).toMatch(/;\[a0\]\[a1\]concat=n=2:v=0:a=1\[a\]$/);
   });
 
   it('starts the picture with the second clip when the first is too short for a frame', () => {
@@ -358,7 +430,8 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     expect(fc).toContain(
       '[1:v]fps=30:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[v1]',
     );
-    expect(fc).toContain('[v1]setpts=round(N/(30*TB)),fps=30[v];[a0][a1]concat=n=2:v=0:a=1[a]');
+    expect(fc).toContain(';[v1]setpts=round(N/(30*TB)),fps=30[v];');
+    expect(fc).toMatch(/;\[a0\]\[a1\]concat=n=2:v=0:a=1\[a\]$/);
   });
 
   it('xfades where a transition follows a clip and accounts for overlap in duration', () => {
@@ -382,15 +455,24 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const plan = compileTimeline(comp, ctx());
     const fold = plan.steps.find((s) => s.label === 'fold:xfade:1')?.args ?? [];
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
-    expect(fc).toContain('xfade=transition=dissolve:duration=1:offset=3,trim=end_frame=210[v]'); // offset = accDur(4) − 1
-    expect(fc).toContain('acrossfade=ns=48000');
-    // Each side is cut to its stretch of the timeline first: a ends at 4 s,
-    // b runs from the blend's start (3 s) to 7 s.
-    expect(fc).toContain(
-      'trim=end_frame=120[v0];[0:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a0]',
+    expect(fc).toContain('xfade=transition=dissolve:duration=1:offset=3,trim=end_frame=210[vx1]'); // offset = accDur(4) − 1
+    // Each side is cut to its stretch of the timeline first: a ends at 4 s, b
+    // runs from the blend's start (3 s) to 7 s.
+    expect(fc).toContain('trim=end_frame=120[v0];');
+    expect(fc).toContain('trim=end_frame=120[v1];');
+    // The sound has inputs of its own, so reading it ahead of the picture, for
+    // a blend or a J-cut, doesn't pile up pictures in memory.
+    expect(fold.filter((_, i, args) => args[i - 1] === '-i')).toEqual(
+      [0, 1, 0, 1].map((i) => plan.steps[i]?.output),
     );
     expect(fc).toContain(
-      'trim=end_frame=120[v1];[1:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a1]',
+      ';[2:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad=whole_len=192000,atrim=end_sample=192000[a0];',
+    );
+    // The incoming sound never ends on its own, or FFmpeg 7 drops the blend of
+    // a short clip; the joined sound is cut at 7 s instead.
+    expect(fc).toContain(
+      ';[3:a]aresample=async=1:min_hard_comp=0.001:first_pts=0,apad[a1];' +
+        '[a0][a1]acrossfade=ns=48000,atrim=end_sample=336000[ax1];',
     );
     // 4 + 4 − 1 overlap = 7s
     expect(plan.durationSec).toBe(7);
@@ -419,7 +501,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     const fold = compileTimeline(comp, ctx()).steps.at(-1)?.args ?? [];
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
     expect(fc).toContain('trim=end_frame=16[v1]');
-    expect(fc).toContain('xfade=transition=fade:duration=0.51:offset=0.5,trim=end_frame=30[v]');
+    expect(fc).toContain('xfade=transition=fade:duration=0.51:offset=0.5,trim=end_frame=30[vx1]');
   });
 
   it('keeps a frame of a blend whose timeline ends before the first frame', () => {
@@ -441,7 +523,7 @@ describe('compileTimeline — fold (cuts & transitions)', () => {
     ]);
     const fold = compileTimeline(comp, ctx()).steps.at(-1)?.args ?? [];
     const fc = fold[fold.indexOf('-filter_complex') + 1] ?? '';
-    expect(fc).toContain(',trim=end_frame=1[v]');
+    expect(fc).toContain(',trim=end_frame=1[vx1]');
   });
 
   it('cuts the sound where a blend is too short to share a sample', () => {
@@ -686,6 +768,53 @@ describe('compileTimeline — v1 guards (explicit, not silent-wrong)', () => {
       },
     );
     expect(() => compileTimeline(comp, ctx())).toThrow(/overlap/i);
+  });
+});
+
+describe('exportWarnings', () => {
+  const clipAt = (startSec: number) =>
+    ({
+      op: 'addClip',
+      trackId: 'v0',
+      clip: colorClip({ id: 'c1', color: 'red', durationSec: 3, startSec }),
+    }) as const;
+
+  it('says how much the export leaves out when the timeline starts with a gap', () => {
+    const late = oneTrack(clipAt(2));
+    expect(compileTimeline(late, ctx()).durationSec).toBe(3);
+    expect(exportWarnings(late)).toEqual([
+      expect.stringMatching(
+        /empty until "c1" starts at 2s.*the first 2s of the timeline are left out\. .*color clip of 2s at 0s on track "v0"/,
+      ),
+    ]);
+    expect(exportWarnings(oneTrack(clipAt(0)))).toEqual([]);
+  });
+
+  it('gives a filler length that leaves no gap of its own', () => {
+    // Where a silence cut puts a clip: to the microsecond.
+    const late = oneTrack(clipAt(3.321333));
+    const [, filler] = /color clip of ([\d.]+)s/.exec(exportWarnings(late)[0] ?? '') ?? [];
+    const filled = applyOps(late, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: colorClip({ id: 'c0', color: 'black', durationSec: Number(filler), startSec: 0 }),
+      },
+    ]);
+    expect(exportWarnings(filled)).toEqual([]);
+    expect(compileTimeline(filled, ctx()).durationSec).toBeCloseTo(6.321333, 6);
+  });
+
+  it('names text that sits in the gap', () => {
+    const withTitle = applyOps(oneTrack(clipAt(2)), [
+      { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+      {
+        op: 'addClip',
+        trackId: 'titles',
+        clip: textClip({ id: 't1', text: 'Hi', durationSec: 1, startSec: 0.5 }),
+      },
+    ]);
+    expect(exportWarnings(withTitle)[0]).toContain('left out, with the text there');
   });
 });
 
@@ -1816,8 +1945,8 @@ describe('compileTimeline — one lossy encode', () => {
   });
 
   it('keeps every segment and fold lossless and encodes only the export', () => {
-    // Each fold re-encodes all joined before it: a lossy codec there encoded
-    // the first clip's sound and picture once per cut.
+    // A clip can pass through several folds: a lossy codec there would encode
+    // its sound and picture once in each.
     const comp = oneTrack(
       at('a', M1, 0),
       at('b', M2, 2),
@@ -1837,9 +1966,8 @@ describe('compileTimeline — one lossy encode', () => {
       'segment:b',
       'segment:c',
       'segment:d',
-      'fold:cut:1',
-      'fold:xfade:2',
-      'fold:cut:3',
+      'fold:xfade:1',
+      'fold:cut:2',
     ]);
     for (const step of plan.steps.slice(0, -1)) {
       expect(codecs(step.args), step.label).toEqual(lossless);
@@ -1859,7 +1987,14 @@ describe('compileTimeline — one lossy encode', () => {
   });
 
   it('releases each segment and fold after the last step that reads it', () => {
-    const plan = compileTimeline(oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4)), ctx());
+    const plan = compileTimeline(
+      oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4), {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'a', kind: 'fade', durationSec: 0.5 },
+      }),
+      ctx(),
+    );
     const [a, b, c, ab, abc] = plan.steps.map((step) => step.output);
     expect(plan.steps.map((step) => step.releases)).toEqual([
       undefined,
@@ -1877,6 +2012,190 @@ describe('compileTimeline — one lossy encode', () => {
   });
 });
 
+describe('compileTimeline — fold sizes', () => {
+  const at = (id: string, startSec: number, durationSec: number) => ({
+    op: 'addClip' as const,
+    trackId: 'v0',
+    clip: mediaClip({ id, mediaId: M1, sourceOutSec: durationSec, startSec }),
+  });
+  const timeline = (
+    count: number,
+    {
+      size = {},
+      durationSec = 2,
+      fadeSec = 0,
+    }: {
+      size?: { width?: number; height?: number };
+      durationSec?: number;
+      fadeSec?: number;
+    } = {},
+  ) =>
+    applyOps(emptyComposition(size), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      ...Array.from({ length: count }, (_, i) => at(`c${i}`, i * durationSec, durationSec)),
+      ...Array.from({ length: fadeSec > 0 ? count - 1 : 0 }, (_, i) => ({
+        op: 'addTransition' as const,
+        trackId: 'v0',
+        transition: { afterClipId: `c${i}`, kind: 'fade' as const, durationSec: fadeSec },
+      })),
+    ]);
+  const uhd = { width: 3840, height: 2160 };
+  /** Which clips each fold's inputs hold, by number, in order. */
+  function folds(comp: Composition): number[][][] {
+    const held = new Map<string, number[]>();
+    const joined: number[][][] = [];
+    compileTimeline(comp, ctx()).steps.forEach((step, i) => {
+      if (step.label.startsWith('segment:')) {
+        held.set(step.output, [i]);
+        return;
+      }
+      const inputs = picturesOf(step.args).map((path) => held.get(path) ?? []);
+      joined.push(inputs);
+      held.set(step.output, inputs.flat());
+    });
+    return joined;
+  }
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
+
+  it('joins as many clips in one fold as the canvas size leaves memory for', () => {
+    expect(maxFoldInputs({ width: 640, height: 360 })).toBe(32);
+    expect(maxFoldInputs({ width: 1920, height: 1080 })).toBe(16);
+    expect(maxFoldInputs({ width: 1080, height: 1920 })).toBe(16);
+    expect(maxFoldInputs(uhd)).toBe(4);
+    expect(maxFoldInputs({ width: 15360, height: 8640 })).toBe(2);
+    expect(folds(timeline(16))).toEqual([range(0, 16).map((i) => [i])]);
+  });
+
+  it('first joins only enough clips to leave one last fold', () => {
+    expect(folds(timeline(40))).toEqual([
+      range(0, 16).map((i) => [i]),
+      range(16, 26).map((i) => [i]),
+      [range(0, 16), range(16, 26), ...range(26, 40).map((i) => [i])],
+    ]);
+  });
+
+  it('passes a clip through two or three folds however many cuts there are', () => {
+    for (const [count, most] of [
+      [40, 2],
+      [200, 2],
+      [1000, 3],
+    ] as const) {
+      const joined = folds(timeline(count));
+      const passes = range(0, count).map(
+        (clip) => joined.filter((inputs) => inputs.some((held) => held.includes(clip))).length,
+      );
+      expect(Math.max(...passes), `${count} clips`).toBe(most);
+      expect(Math.max(...joined.map((inputs) => inputs.length))).toBeLessThanOrEqual(16);
+      expect(joined.at(-1)?.flat()).toEqual(range(0, count));
+    }
+  });
+
+  it('does the same when every cut is a dissolve', () => {
+    const joined = folds(timeline(20, { size: uhd, fadeSec: 0.5 }));
+    expect(joined.map((inputs) => inputs.map((held) => held.length))).toEqual([
+      ...Array(5).fill([1, 1, 1, 1]),
+      [4, 4],
+      [8, 4, 4, 4],
+    ]);
+    expect(joined.at(-1)?.flat()).toEqual(range(0, 20));
+  });
+
+  it('never folds apart clips that one blend ties together', () => {
+    // Each 1 s clip is shorter than its two 0.6 s dissolves, so every blend
+    // overlaps the next, and no fold can start inside the run.
+    const joined = folds(timeline(12, { size: uhd, durationSec: 1, fadeSec: 0.6 }));
+    expect(joined).toEqual([
+      [[0], [1], [2], [3]],
+      [range(0, 4), [4], [5], [6]],
+      [range(0, 7), [7], [8]],
+      [range(0, 9), [9], [10], [11]],
+    ]);
+    // A 1 s dissolve out of a 0.2 s clip starts on the clip before it.
+    const reaching = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      at('a', 0, 2),
+      at('b', 2, 2),
+      at('c', 4, 0.2),
+      at('d', 4.2, 2),
+      at('e', 6.2, 2),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'c', kind: 'fade', durationSec: 1 },
+      },
+    ]);
+    expect(folds(reaching)).toEqual([
+      [[1], [2], [3]],
+      [[0], [1, 2, 3], [4]],
+    ]);
+    // The cut before that dissolve hands its sound on in samples, not microseconds.
+    const graphs = compileTimeline(reaching, ctx()).steps.map((s) => s.args.join(' '));
+    expect(graphs.some((g) => /concat=n=2:v=0:a=1,asettb=1\/48000\[ac2\]/.test(g))).toBe(true);
+  });
+
+  it('ties clips together over less than a frame', () => {
+    const fadeAfter = (afterClipId: string, durationSec: number) => ({
+      op: 'addTransition' as const,
+      trackId: 'v0',
+      transition: { afterClipId, kind: 'fade' as const, durationSec },
+    });
+    // The dissolve starts 5 ms before b: on b's first frame, but in a's sound.
+    const bySound = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      at('a', 0, 2),
+      at('b', 2, 0.2),
+      at('c', 2.2, 2),
+      fadeAfter('b', 0.205),
+    ]);
+    expect(folds(bySound)).toEqual([[[0], [1], [2]]]);
+    // The blend into c is over when the next one starts, but it takes whole
+    // frames, one of them the next blend's first, so no fold can end on b.
+    const byPicture = applyOps(emptyComposition(uhd), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      at('a', 0, 1.007),
+      at('b', 1.007, 1),
+      at('c', 2.007, 0.22),
+      at('d', 2.227, 1),
+      at('e', 3.227, 1),
+      ...['a', 'b', 'c', 'd'].map((id) => fadeAfter(id, 0.11)),
+    ]);
+    expect(folds(byPicture)).toEqual([
+      [[1], [2]],
+      [[0], [1, 2], [3], [4]],
+    ]);
+  });
+
+  it('gives a fold in the middle the color of the first picture', () => {
+    const colorOf = (comp: Composition) =>
+      compileTimeline(comp, ctx())
+        .steps.filter(({ label }) => label.startsWith('fold:'))
+        .map(({ args }) => {
+          const inputs = args.filter((_, i) => args[i - 1] === '-i');
+          const [color] = inputs.slice(2 * picturesOf(args).length);
+          const graph = args[args.indexOf('-filter_complex') + 1] ?? '';
+          expect(graph.includes('[color]')).toBe(color !== undefined);
+          return color && Number(/tl-seg-(\d+)-/.exec(color)?.[1]);
+        });
+    // The first fold starts on the first clip and the last on a fold of it;
+    // the second starts on clip 16.
+    expect(colorOf(timeline(40))).toEqual([undefined, 0, undefined]);
+    // A first clip too short for a frame leaves the color to the second.
+    const blankFirst = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      at('a', 0, 0.01),
+      at('b', 0.01, 2),
+      at('c', 2.01, 2),
+      at('d', 4.01, 2),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'c', kind: 'fade', durationSec: 0.5 },
+      },
+    ]);
+    expect(colorOf(blankFirst)).toEqual([1, undefined]);
+  });
+});
+
 describe('compileTimeline — chroma through dissolves', () => {
   const at = (id: string, mediaId: MediaId, startSec: number) => ({
     op: 'addClip' as const,
@@ -1889,7 +2208,12 @@ describe('compileTimeline — chroma through dissolves', () => {
     transition: { afterClipId, kind: 'fade' as const, durationSec: 0.5 },
   });
 
-  it('keeps joins at 4:4:4 from the first dissolve to the last, so the chroma is converted back once', () => {
+  const pixelFormats = (plan: ReturnType<typeof compileTimeline>) =>
+    plan.steps
+      .filter(({ label }) => label.startsWith('fold:'))
+      .map(({ label, args }) => [label, args[args.indexOf('-pix_fmt') + 1]]);
+
+  it('folds each run of dissolves apart at 4:2:0, so clips outside it are never converted', () => {
     const comp = oneTrack(
       at('a', M1, 0),
       at('b', M2, 2),
@@ -1900,44 +2224,33 @@ describe('compileTimeline — chroma through dissolves', () => {
       fade('d'),
     );
     const plan = compileTimeline(comp, ctx());
-    const pixelFormat = ({ args }: (typeof plan.steps)[number]) =>
-      args[args.indexOf('-pix_fmt') + 1];
-    // Five segments, then the joins: a dissolve, two cuts, the export.
-    expect(plan.steps.map(pixelFormat)).toEqual([
-      ...Array(5).fill('yuv420p'),
-      'yuv444p',
-      'yuv444p',
-      'yuv444p',
-      'yuv420p',
+    expect(pixelFormats(plan)).toEqual([
+      ['fold:xfade:1', 'yuv420p'],
+      ['fold:xfade:2', 'yuv420p'],
+      ['fold:cut:3', 'yuv420p'],
     ]);
+    const [a, b, c, d, e, ab, de, all] = plan.steps;
+    const read = (step: (typeof plan.steps)[number] | undefined) => picturesOf(step?.args ?? []);
+    expect(read(ab)).toEqual([a?.output, b?.output]);
+    expect(read(de)).toEqual([d?.output, e?.output]);
+    expect(read(all)).toEqual([ab?.output, c?.output, de?.output]);
   });
 
-  it('writes the last dissolve at 4:2:0, so the clips after it are never converted', () => {
-    const comp = oneTrack(
-      at('a', M1, 0),
-      at('b', M2, 2),
-      at('c', M1, 4),
-      at('d', M2, 6),
-      at('e', M1, 8),
-      fade('a'),
-      fade('b'),
-    );
-    const plan = compileTimeline(comp, ctx());
-    const pixelFormat = ({ args }: (typeof plan.steps)[number]) =>
-      args[args.indexOf('-pix_fmt') + 1];
-    // Joins: a dissolve, the last dissolve, two cuts (the last one the export).
-    expect(plan.steps.map(pixelFormat)).toEqual([
-      ...Array(5).fill('yuv420p'),
-      'yuv444p',
-      'yuv420p',
-      'yuv420p',
-      'yuv420p',
+  it('keeps a run of dissolves too long for one fold at 4:4:4 until its last', () => {
+    // At 4K one fold joins four clips at most.
+    const clips = Array.from({ length: 5 }, (_, i) => at(`c${i}`, M1, i * 2));
+    const fades = clips.slice(1).map((_, i) => fade(`c${i}`));
+    const uhd = applyOps(emptyComposition({ width: 3840, height: 2160 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      ...clips,
+      ...fades,
+      at('last', M2, 10),
     ]);
-    const lone = compileTimeline(
-      oneTrack(at('a', M1, 0), at('b', M2, 2), at('c', M1, 4), fade('a')),
-      ctx(),
-    );
-    expect(lone.steps.map(pixelFormat)).toEqual(Array(5).fill('yuv420p'));
+    expect(pixelFormats(compileTimeline(uhd, ctx()))).toEqual([
+      ['fold:xfade:1', 'yuv444p'],
+      ['fold:xfade:2', 'yuv420p'],
+      ['fold:cut:3', 'yuv420p'],
+    ]);
   });
 
   it('keeps joins at 4:2:0 on a timeline with no dissolve', () => {

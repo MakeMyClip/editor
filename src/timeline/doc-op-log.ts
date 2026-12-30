@@ -14,9 +14,9 @@ import { type CompositionOp, CompositionOpSchema } from './ops.js';
  *  - redo: apply `entries[cursor].forward`, cursor++.
  *  - a fresh edit truncates the redo tail (`entries[cursor..]`) before appending.
  *
- * `rev` mirrors the document rev the log is consistent with — the coupling that
- * lets `reconcile` detect (and conservatively discard) a log left inconsistent by
- * a crash between the two files' writes. These functions are PURE: the I/O layer
+ * `rev` mirrors the document rev the log is consistent with, and `before` says
+ * where the log stood one rev earlier — the coupling that lets `reconcile` detect
+ * a process stopped between the two files' writes, and step the log back. These functions are PURE: the I/O layer
  * (document-store) reads/writes the file, mints entry ids, and applies the ops.
  *
  * Types are hand-written (`CompositionOp[]`, not the schema's inferred type) so
@@ -59,6 +59,8 @@ export interface DocOpLog {
   version: 1;
   rev: number;
   cursor: number;
+  /** The rev and cursor the last write moved on from. */
+  before?: { rev: number; cursor: number };
   entries: StoredDocOpLogEntry[];
 }
 
@@ -75,6 +77,9 @@ export const DocOpLogSchema = z.object({
   version: z.literal(1),
   rev: z.number().int().nonnegative().default(0),
   cursor: z.number().int().nonnegative().default(0),
+  before: z
+    .object({ rev: z.number().int().nonnegative(), cursor: z.number().int().nonnegative() })
+    .optional(),
   entries: z.array(z.unknown()).default([]),
 });
 
@@ -153,14 +158,22 @@ export function redo(log: DocOpLog): { entry: DocOpLogEntry; log: DocOpLog } | n
 
 /**
  * Bring the log into agreement with the authoritative document rev. If they
- * match, the log is trusted as-is. If not, the only cause is a crash BETWEEN the
- * two files' writes — the history can no longer be safely trusted (the last
- * recorded change may or may not be reflected in the doc), so we conservatively
- * DROP it, keeping the document intact. Losing undo history after a crash is an
- * acceptable cost; replaying a stale inverse onto the wrong document is not.
+ * match, the log is trusted as-is. A log exactly one write ahead means the
+ * process stopped (Ctrl+C, a crash) after writing the log and before the
+ * document: the document is still the one from before that write, so the cursor
+ * goes back to where it was then. An edit cut off that way is left to redo.
+ * Any other mismatch says nothing about which edits the document holds, so the
+ * history is DROPPED: losing it is an acceptable cost; replaying a stale inverse
+ * onto the wrong document is not.
  */
 export function reconcile(log: DocOpLog, docRev: number): DocOpLog {
-  return log.rev === docRev ? log : emptyDocOpLog(docRev);
+  if (log.rev === docRev) return log;
+  const { before } = log;
+  // Rev 0 is also what a hand-written document without a `rev` reads as.
+  if (before && docRev > 0 && before.rev === docRev && log.rev === docRev + 1) {
+    return { ...log, rev: docRev, cursor: before.cursor };
+  }
+  return emptyDocOpLog(docRev);
 }
 
 /** Parse + validate a persisted log. Throws on a malformed envelope — not an

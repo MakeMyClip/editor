@@ -2,7 +2,8 @@
 
 `docs/hero.png` (README and npm page) and `docs/social-preview.jpg` (GitHub's social card) are
 made from two parts: `hero.html`, the 2:1 card layout, and a capture of the real browser editor
-(`clip ui`) at 1 s with a 1000 px viewport. `pnpm hero` takes the capture and renders both images.
+(`clip ui`) at 1 s: the timeline in a 1000 px viewport, and the monitor in a 1340 px one, which
+makes it 700 px wide between the side panels. `pnpm hero` takes the capture and renders both images.
 
 ## Rebuild
 
