@@ -16,6 +16,7 @@ import { TrimForm } from './components/forms/TrimForm.js';
 import { Header } from './components/Header.js';
 import { ImportZone } from './components/ImportZone.js';
 import { OpList } from './components/OpList.js';
+import { SidePanel } from './components/SidePanel.js';
 import { Timeline } from './components/Timeline.js';
 import { type TimelineNotice, TimelineTabs } from './components/TimelineTabs.js';
 import { ToolPickerModal } from './components/ToolPickerModal.js';
@@ -176,7 +177,7 @@ export function App() {
         error?: string;
       };
       if (!res.ok || !json.exported) throw new Error(json.error ?? `HTTP ${res.status}`);
-      await refresh(); // each short now shows in Outputs
+      await refresh(); // each short now shows under Media
       const saved = json.exported.flatMap((e) =>
         'error' in e
           ? []
@@ -236,7 +237,7 @@ export function App() {
       });
       const json = (await res.json()) as { id?: string; error?: string; warnings?: string[] };
       if (!res.ok || !json.id) throw new Error(json.error ?? `HTTP ${res.status}`);
-      await refresh(); // the export op now shows in Outputs
+      await refresh(); // the export op now shows under Media
       selectOp(json.id); // and plays in the inspector
       if (json.warnings?.length) setNotice({ kind: 'warn', lines: json.warnings });
     } catch (err) {
@@ -331,61 +332,66 @@ export function App() {
         safetyLoading={safety.loading}
       />
       {safetyError ? <div className="safety-error-bar">{safetyError}</div> : null}
-      <ImportZone onImported={handleImported} />
-      <Timeline
-        session={session}
-        selectedOpId={selectedId}
-        onSelect={selectOp}
-        onConcatSuccess={refresh}
-      />
       <main className="main">
-        <OpList entries={session.entries} selectedId={selectedId} onSelect={selectOp} />
-        <div className="stage">
-          <Viewer key={timeline} timeline={timeline} atSec={playheadSec} rev={composition.rev} />
-          <div className="stage-detail">
-            {error ? (
-              <section className="detail">
-                <div className="placeholder">Could not load session: {error}</div>
-              </section>
-            ) : loading ? (
-              <section className="detail">
-                <div className="placeholder">Loading…</div>
-              </section>
-            ) : activeTool ? (
-              <section className="detail">
-                <ActiveForm
-                  name={activeTool}
-                  session={session}
-                  onSuccess={handleFormSuccess}
-                  onCancel={handleFormCancel}
-                />
-              </section>
-            ) : selected ? (
-              <ClipInspector
-                key={selected.clip.id}
-                timeline={timeline}
-                clip={selected.clip}
-                mediaNames={names}
-                cameras={cameras}
-                playheadSec={playheadSec}
-                hasNext={nextClipOnTrack(selected.track, selected.clip) !== null}
-                canvasFit={composition.fit}
-                trackMediaIds={selected.track.clips
-                  .filter((c) => c.kind === 'media')
-                  .map((c) => c.id)}
-                busy={verbBusy}
-                error={verbError}
-                nextShortId={freeShortId}
-                onApply={handleApplyVerbs}
-                onMakeShort={handleMakeShort}
-                onSeek={setPlayheadSec}
-                onClose={() => setSelectedClipId(null)}
+        <ImportZone onImported={handleImported}>
+          <SidePanel
+            media={
+              <Timeline
+                session={session}
+                selectedOpId={selectedId}
+                onSelect={selectOp}
+                onConcatSuccess={refresh}
               />
-            ) : (
-              // Keyed by op, so a refused file is asked about again on reselect.
-              <DetailPane key={selectedEntry?.id} entry={selectedEntry} />
-            )}
-          </div>
+            }
+            history={
+              <OpList entries={session.entries} selectedId={selectedId} onSelect={selectOp} />
+            }
+          />
+        </ImportZone>
+        <Viewer key={timeline} timeline={timeline} atSec={playheadSec} rev={composition.rev} />
+        <div className="stage-detail">
+          {error ? (
+            <section className="detail">
+              <div className="placeholder">Could not load session: {error}</div>
+            </section>
+          ) : loading ? (
+            <section className="detail">
+              <div className="placeholder">Loading…</div>
+            </section>
+          ) : activeTool ? (
+            <section className="detail">
+              <ActiveForm
+                name={activeTool}
+                session={session}
+                onSuccess={handleFormSuccess}
+                onCancel={handleFormCancel}
+              />
+            </section>
+          ) : selected ? (
+            <ClipInspector
+              key={selected.clip.id}
+              timeline={timeline}
+              clip={selected.clip}
+              mediaNames={names}
+              cameras={cameras}
+              playheadSec={playheadSec}
+              hasNext={nextClipOnTrack(selected.track, selected.clip) !== null}
+              canvasFit={composition.fit}
+              trackMediaIds={selected.track.clips
+                .filter((c) => c.kind === 'media')
+                .map((c) => c.id)}
+              busy={verbBusy}
+              error={verbError}
+              nextShortId={freeShortId}
+              onApply={handleApplyVerbs}
+              onMakeShort={handleMakeShort}
+              onSeek={setPlayheadSec}
+              onClose={() => setSelectedClipId(null)}
+            />
+          ) : (
+            // Keyed by op, so a refused file is asked about again on reselect.
+            <DetailPane key={selectedEntry?.id} entry={selectedEntry} />
+          )}
         </div>
       </main>
       <TimelineTabs

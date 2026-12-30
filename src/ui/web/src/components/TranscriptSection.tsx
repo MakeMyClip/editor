@@ -301,7 +301,7 @@ export function TranscriptSection({
               ) : null}
               {layout === 'split' ? (
                 cameras.length === 0 ? (
-                  <p className="form-hint">Import a second video above to use split screen.</p>
+                  <p className="form-hint">Import a second video to use split screen.</p>
                 ) : (
                   <>
                     <label className="ci-slider">

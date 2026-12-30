@@ -15,7 +15,7 @@ interface DragPayload {
 }
 
 /**
- * Two horizontal tracks below the import zone:
+ * The Media tab:
  *   - Outputs: every playable video clip the session has produced or ingested
  *   - Queue:   staged ordering for the next concat; built by dragging from Outputs
  *
@@ -52,10 +52,11 @@ export function Timeline({
   // is the index the dragged item should land at; passing `queueKeys.length`
   // means "append at end".
   function handleDrop(e: DragEvent<HTMLElement>, targetIndex: number) {
-    e.preventDefault();
-    e.stopPropagation();
+    // A file dropped on the queue is left to the import column around it.
     const raw = e.dataTransfer.getData(CLIP_DRAG_TYPE);
     if (!raw) return;
+    e.preventDefault();
+    e.stopPropagation();
     let payload: DragPayload;
     try {
       payload = JSON.parse(raw) as DragPayload;
@@ -114,9 +115,8 @@ export function Timeline({
     .filter((q): q is { key: string; clip: PlayableClip } => q.clip !== undefined);
 
   return (
-    <section className="timeline" aria-label="Visual timeline">
+    <section className="timeline" aria-label="Media">
       <TimelineTrack
-        label="Outputs"
         emptyHint="Import or run a tool to see clips here."
         clips={outputs}
         selectedOpId={selectedOpId}
@@ -139,14 +139,12 @@ export function Timeline({
 }
 
 function TimelineTrack({
-  label,
   emptyHint,
   clips,
   selectedOpId,
   source,
   onCardClick,
 }: {
-  label: string;
   emptyHint: string;
   clips: PlayableClip[];
   selectedOpId: string | null;
@@ -154,9 +152,8 @@ function TimelineTrack({
   onCardClick: (opId: string) => void;
 }) {
   return (
-    <div className="timeline-track">
-      <div className="timeline-track-label">{label}</div>
-      <div className="timeline-track-strip">
+    <div className="timeline-outputs">
+      <div className="timeline-cards">
         {clips.length === 0 ? (
           <div className="timeline-empty">{emptyHint}</div>
         ) : (
@@ -199,11 +196,8 @@ function TimelineQueue({
   const canConcat = clips.length >= 2 && !loading;
 
   return (
-    <div className="timeline-track timeline-track-queue">
-      <div className="timeline-track-label">
-        Render queue
-        <span className="timeline-track-sub"> · drag from above</span>
-      </div>
+    <div className="timeline-queue">
+      <div className="timeline-track-label">Render queue</div>
       {/* The strip is a generic drop region — using <section> so the
           a11y rules accept the interactive handlers without ignores. */}
       <section
@@ -224,10 +218,7 @@ function TimelineQueue({
               key={key}
               className="timeline-card-wrap"
               onDragOver={onDragOver}
-              onDrop={(e) => {
-                e.stopPropagation();
-                onDrop(e, i);
-              }}
+              onDrop={(e) => onDrop(e, i)}
             >
               <TimelineCard
                 clip={clip}
@@ -248,18 +239,16 @@ function TimelineQueue({
           ))
         )}
       </section>
-      <div className="timeline-queue-actions">
-        {error ? <span className="timeline-queue-error">{error}</span> : null}
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={() => void onConcat()}
-          disabled={!canConcat}
-          title={clips.length < 2 ? 'Drop at least two clips into the queue first.' : 'Run concat'}
-        >
-          {loading ? 'Concatting…' : `Concat ▶ ${clips.length || ''}`}
-        </button>
-      </div>
+      <button
+        type="button"
+        className="btn-primary"
+        onClick={() => void onConcat()}
+        disabled={!canConcat}
+        title={clips.length < 2 ? 'Drop at least two clips into the queue first.' : 'Run concat'}
+      >
+        {loading ? 'Concatting…' : `Concat ▶ ${clips.length || ''}`}
+      </button>
+      {error ? <span className="timeline-queue-error">{error}</span> : null}
     </div>
   );
 }

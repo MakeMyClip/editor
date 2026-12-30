@@ -449,7 +449,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
   /**
    * POST /api/timeline/export — compile the whole document to a rendered file and
-   * log it to the session so it appears in Outputs and is playable. Returns the
+   * log it to the session so it appears under Media and is playable. Returns the
    * op id + output path. With `{ format: 'fcpxml' | 'xmeml' }` it writes an editor
    * project instead (optionally to `output`, confined to the workspace) and
    * returns its files and notes; a project isn't playable, so it isn't logged.
@@ -569,7 +569,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   /**
    * POST /api/timelines/export — render every short, one at a time, to
    * `shorts-<hex>/<id>.mp4` in the workspace, and log each to the session so it
-   * shows in Outputs. A short that can't render is reported with its error.
+   * shows under Media. A short that can't render is reported with its error.
    */
   app.post('/api/timelines/export', async (c) => {
     try {
