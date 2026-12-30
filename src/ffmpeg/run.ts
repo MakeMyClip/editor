@@ -1,6 +1,12 @@
 import { execa } from 'execa';
 import ffmpegStatic from 'ffmpeg-static';
-import { envSetting, findSystemBinary, isExecutable, type SystemLookup } from '../system-binary.js';
+import {
+  envSetting,
+  findSystemBinaries,
+  findSystemBinary,
+  isExecutable,
+  type SystemLookup,
+} from '../system-binary.js';
 
 export const FFMPEG_PATH_ENV = 'MAKEMYCLIP_FFMPEG_PATH';
 
@@ -39,21 +45,19 @@ export interface FfmpegResult {
   durationMs: number;
 }
 
-export async function runFfmpeg(args: string[]): Promise<FfmpegResult> {
+export async function runFfmpeg(
+  args: string[],
   // Resolved per run, so an FFmpeg installed while `clip mcp` or `clip ui`
   // runs is picked up without a restart.
-  return runFfmpegAt(resolveFfmpeg(), args);
-}
-
-async function runFfmpegAt(resolution: FfmpegResolution, args: string[]): Promise<FfmpegResult> {
+  path: string = resolveFfmpeg().path,
+): Promise<FfmpegResult> {
   const start = Date.now();
   try {
-    const { stdout, stderr } = await execa(resolution.path, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const { stdout, stderr } = await execa(path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     return { stdout, stderr, durationMs: Date.now() - start };
   } catch (err) {
-    if (isNotFound(err)) throw new MissingFfmpegError(resolution);
+    const resolution = resolveFfmpeg();
+    if (isNotFound(err) && path === resolution.path) throw new MissingFfmpegError(resolution);
     throw err;
   }
 }
@@ -105,16 +109,13 @@ export class MissingFfmpegError extends Error {
  * resolved FFmpeg is asked again. A failure is retried on the next call, not
  * cached for the life of a long-running `clip ui` or `clip mcp` process.
  */
-function perBinary<T>(ask: (resolution: FfmpegResolution) => Promise<T>): () => Promise<T> {
+function perBinary<T>(ask: (path: string) => Promise<T>): (path?: string) => Promise<T> {
   const answers = new Map<string, Promise<T>>();
-  return () => {
-    const resolution = resolveFfmpeg();
-    const path = resolution.path;
+  return (path = resolveFfmpeg().path) => {
     let answer = answers.get(path);
     if (!answer) {
-      answer = ask(resolution).catch((err: unknown) => {
+      answer = ask(path).catch((err: unknown) => {
         answers.delete(path);
-        if (isNotFound(err)) throw new MissingFfmpegError(resolution);
         throw err;
       });
       answers.set(path, answer);
@@ -142,8 +143,8 @@ export function parseFilterList(stdout: string): Set<string> {
 }
 
 /** The resolved FFmpeg's filters, listed once per binary. */
-export const listFilters: () => Promise<Set<string>> = perBinary(async (resolution) =>
-  parseFilterList((await runFfmpegAt(resolution, ['-hide_banner', '-filters'])).stdout),
+export const listFilters: () => Promise<Set<string>> = perBinary(async (path) =>
+  parseFilterList((await runFfmpeg(['-hide_banner', '-filters'], path)).stdout),
 );
 
 /** The major version from `ffmpeg -version` ("ffmpeg version 6.0", "n7.0.2"),
@@ -159,31 +160,77 @@ export function parseFfmpegMajor(stdout: string): number | null {
  * build that doesn't name its version (a git snapshot) gets the old option
  * while its help still lists it.
  */
-export const filterGraphFileOption: () => Promise<string> = perBinary(async (resolution) => {
-  const major = parseFfmpegMajor(
-    (await runFfmpegAt(resolution, ['-hide_banner', '-version'])).stdout,
-  );
+export const filterGraphFileOption: (path?: string) => Promise<string> = perBinary(async (path) => {
+  const major = parseFfmpegMajor((await runFfmpeg(['-hide_banner', '-version'], path)).stdout);
   if (major !== null) return major < 7 ? '-filter_complex_script' : '-/filter_complex';
-  const help = (await runFfmpegAt(resolution, ['-hide_banner', '-h', 'full'])).stdout;
+  const help = (await runFfmpeg(['-hide_banner', '-h', 'full'], path)).stdout;
   return help.includes('-filter_complex_script') ? '-filter_complex_script' : '-/filter_complex';
 });
 
 /**
- * Fail before rendering text when FFmpeg can't draw it. Since FFmpeg 6.1
- * drawtext needs libharfbuzz as well as libfreetype; the Linux binary
- * `ffmpeg-static` installs has no harfbuzz, so it has no drawtext and FFmpeg
- * itself would only say "No such filter".
+ * Whether the FFmpeg at `path` can render text: drawtext draws it and libx264
+ * encodes the picture. Some distributions ship an FFmpeg without libx264.
  */
-export async function requireDrawtext(): Promise<void> {
-  if ((await listFilters()).has('drawtext')) return;
-  const ffmpegPath = resolveFfmpeg().path;
+export async function canRenderText(
+  path: string,
+  run: (path: string, args: string[]) => Promise<{ stdout: string }>,
+): Promise<boolean> {
+  const filters = parseFilterList((await run(path, ['-hide_banner', '-filters'])).stdout);
+  if (!filters.has('drawtext')) return false;
+  return /^ V\S* libx264\s/m.test((await run(path, ['-hide_banner', '-encoders'])).stdout);
+}
+
+/** The first installed FFmpeg that can render text, or null. */
+export async function findInstalledTextFfmpeg(
+  canRender: (path: string) => Promise<boolean>,
+  lookup: SystemLookup = {},
+): Promise<string | null> {
+  for (const path of findSystemBinaries('ffmpeg', lookup)) {
+    // One that doesn't run is passed over: the next may.
+    if (await canRender(path).catch(() => false)) return path;
+  }
+  return null;
+}
+
+const canRenderTextOnce = perBinary((path) =>
+  canRenderText(path, (file, args) => runFfmpeg(args, file)),
+);
+
+/**
+ * The FFmpeg that draws text: the resolved one, or an installed one when the
+ * bundled build can't. Since FFmpeg 6.1 drawtext needs libharfbuzz as well as
+ * libfreetype; the Linux binary `ffmpeg-static` installs has no harfbuzz, so it
+ * has no drawtext. An FFmpeg the user chose is never swapped for another. Null
+ * when none can draw text.
+ */
+export async function findTextFfmpeg(): Promise<string | null> {
+  const { path, source } = resolveFfmpeg();
+  if ((await listFilters()).has('drawtext')) return path;
+  return source === 'bundled' ? findInstalledTextFfmpeg(canRenderTextOnce) : null;
+}
+
+/** What to do when the FFmpeg from `source` can't draw text. */
+export function drawtextFix(source: FfmpegResolution['source']): string {
+  return source === 'bundled'
+    ? 'Install an FFmpeg that has drawtext and libx264 (on Debian or Ubuntu: `sudo apt install ffmpeg`) ' +
+        `and the editor draws text with that one, or set ${FFMPEG_PATH_ENV} to its path.`
+    : `Set ${FFMPEG_PATH_ENV} to an FFmpeg that lists drawtext in \`ffmpeg -hide_banner -filters\`. ` +
+        `On Debian or Ubuntu: \`sudo apt install ffmpeg\`, then \`export ${FFMPEG_PATH_ENV}=/usr/bin/ffmpeg\`.`;
+}
+
+/**
+ * The FFmpeg to render text with. Throws before anything renders when there is
+ * none, since FFmpeg itself would only say "No such filter".
+ */
+export async function requireDrawtext(): Promise<string> {
+  const textFfmpeg = await findTextFfmpeg();
+  if (textFfmpeg !== null) return textFfmpeg;
+  const { path, source } = resolveFfmpeg();
   throw new MissingFilterError(
     'drawtext',
-    ffmpegPath,
-    `The FFmpeg at ${ffmpegPath} has no drawtext filter (it needs libfreetype and libharfbuzz), ` +
+    path,
+    `The FFmpeg at ${path} has no drawtext filter (it needs libfreetype and libharfbuzz), ` +
       'so it cannot render text for add_text, add_captions, add_title_card or timeline text clips. ' +
-      'Set MAKEMYCLIP_FFMPEG_PATH to an FFmpeg that lists drawtext in `ffmpeg -hide_banner -filters`. ' +
-      'On Debian or Ubuntu: `sudo apt install ffmpeg`, then `export MAKEMYCLIP_FFMPEG_PATH=/usr/bin/ffmpeg` ' +
-      '(for `clip mcp`, set it in the env of the MCP client config).',
+      `${drawtextFix(source)} (For \`clip mcp\`, set it in the env of the MCP client config.)`,
   );
 }

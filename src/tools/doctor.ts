@@ -5,7 +5,15 @@ import { execa } from 'execa';
 import ffmpegStatic from 'ffmpeg-static';
 import { z } from 'zod';
 import { fontFileFor } from '../ffmpeg/font.js';
-import { FFMPEG_PATH_ENV, parseFilterList, resolveFfmpeg } from '../ffmpeg/run.js';
+import {
+  canRenderText,
+  drawtextFix,
+  FFMPEG_PATH_ENV,
+  type FfmpegResolution,
+  findInstalledTextFfmpeg,
+  parseFilterList,
+  resolveFfmpeg,
+} from '../ffmpeg/run.js';
 import { envSetting, isExecutable, isFile } from '../system-binary.js';
 import { WHISPER_MODEL_ENV, WHISPER_PATH_ENV, whisperBinary } from '../transcribe/whisper.js';
 import { getWorkspace } from '../workspace.js';
@@ -109,11 +117,11 @@ export async function doctor(
   _input: DoctorInputType = {},
   deps: DoctorDeps = defaultDoctorDeps(),
 ): Promise<DoctorResult> {
-  const { check: ffmpeg, filters } = await checkFfmpeg(deps);
+  const { check: ffmpeg, filters, source } = await checkFfmpeg(deps);
   const checks = [
     checkNode(deps.nodeVersion),
     ffmpeg,
-    checkDrawtext(filters),
+    await checkDrawtext(deps, filters, source),
     checkVidstab(filters),
     await checkWorkspace(deps),
     checkFont(deps),
@@ -157,9 +165,11 @@ function installFfmpegHint(platform: NodeJS.Platform): string {
   return 'on Debian or Ubuntu, `sudo apt install ffmpeg`';
 }
 
-async function checkFfmpeg(
-  deps: DoctorDeps,
-): Promise<{ check: DoctorCheck; filters: Set<string> | null }> {
+async function checkFfmpeg(deps: DoctorDeps): Promise<{
+  check: DoctorCheck;
+  filters: Set<string> | null;
+  source: FfmpegResolution['source'];
+}> {
   const { path, source } = resolveFfmpeg({
     env: deps.env,
     platform: deps.platform,
@@ -174,6 +184,7 @@ async function checkFfmpeg(
     return {
       check: { ...base, status: 'ok', detail: `${version} (${SOURCE_NAMES[source]}) ${path}` },
       filters,
+      source,
     };
   } catch (err) {
     const install = installFfmpegHint(deps.platform);
@@ -204,24 +215,37 @@ async function checkFfmpeg(
         fix,
       },
       filters: null,
+      source,
     };
   }
 }
 
 const SKIPPED = 'Not checked: FFmpeg did not run.';
 
-function checkDrawtext(filters: Set<string> | null): DoctorCheck {
+async function checkDrawtext(
+  deps: DoctorDeps,
+  filters: Set<string> | null,
+  source: FfmpegResolution['source'],
+): Promise<DoctorCheck> {
   const base = { id: 'drawtext', label: 'Text and captions' } as const;
   if (!filters) return { ...base, status: 'skip', detail: SKIPPED };
   if (filters.has('drawtext')) return { ...base, status: 'ok', detail: 'drawtext filter' };
+  if (source === 'bundled') {
+    const installed = await findInstalledTextFfmpeg((path) => canRenderText(path, deps.run), deps);
+    if (installed) {
+      return {
+        ...base,
+        status: 'ok',
+        detail: `drawtext filter of ${installed} (the bundled FFmpeg has none)`,
+      };
+    }
+  }
   return {
     ...base,
     status: 'warn',
     detail:
       'This FFmpeg has no drawtext filter (it needs libfreetype and libharfbuzz), so text, title cards and captions cannot render.',
-    fix:
-      `Set ${FFMPEG_PATH_ENV} to an FFmpeg that lists drawtext in \`ffmpeg -hide_banner -filters\`. ` +
-      `On Debian or Ubuntu: \`sudo apt install ffmpeg\`, then \`export ${FFMPEG_PATH_ENV}=/usr/bin/ffmpeg\`.`,
+    fix: drawtextFix(source),
   };
 }
 

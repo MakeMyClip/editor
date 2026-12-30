@@ -245,11 +245,38 @@ describe('doctor', () => {
     expect(result.ok).toBe(true);
     expect(check(result.checks, 'drawtext')).toMatchObject({
       status: 'warn',
-      fix: expect.stringContaining('MAKEMYCLIP_FFMPEG_PATH=/usr/bin/ffmpeg'),
+      fix: expect.stringContaining('the editor draws text with that one'),
     });
     expect(check(result.checks, 'vidstab')).toMatchObject({
       status: 'warn',
       detail: expect.stringContaining('clip stabilize'),
+    });
+  });
+
+  it('passes the text check with an installed FFmpeg when the bundled one lacks drawtext', async () => {
+    const installed = '/usr/bin/ffmpeg';
+    const result = await doctor(
+      {},
+      deps({
+        isExecutable: (path) => path === BUNDLED || path === installed,
+        run: async (file, args) => ({
+          stdout: args.includes('-version')
+            ? 'ffmpeg version 7.0.2-static Copyright\n'
+            : args.includes('-encoders')
+              ? ' V....D libx264              libx264 H.264 (codec h264)\n'
+              : file === installed
+                ? FILTERS
+                : ' TSC scale             V->V       Scale the input video size.\n',
+        }),
+      }),
+    );
+
+    expect(check(result.checks, 'ffmpeg').detail).toContain(BUNDLED);
+    expect(check(result.checks, 'drawtext')).toEqual({
+      id: 'drawtext',
+      label: 'Text and captions',
+      status: 'ok',
+      detail: 'drawtext filter of /usr/bin/ffmpeg (the bundled FFmpeg has none)',
     });
   });
 

@@ -99,7 +99,11 @@ export async function writeSideFile(path: string, content: string): Promise<void
 export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   const start = Date.now();
   // Only text segments carry text files; check before the first step renders.
-  if (plan.steps.some((step) => step.textFiles.length > 0)) await requireDrawtext();
+  // The whole plan then runs on the FFmpeg that draws them, so one build
+  // encodes all of an export.
+  const ffmpeg = plan.steps.some((step) => step.textFiles.length > 0)
+    ? await requireDrawtext()
+    : undefined;
   // The pass moves a mix's export over its path. A read-only file there
   // wouldn't stop that, and no step writes the path, so FFmpeg's check that an
   // output isn't one of its inputs never runs: check both first.
@@ -125,14 +129,14 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
           dirname(step.output),
           `.graph-${randomBytes(4).toString('hex')}.txt`,
         );
-        const spilled = spillLongGraph(step.args, graphPath, await filterGraphFileOption());
+        const spilled = spillLongGraph(step.args, graphPath, await filterGraphFileOption(ffmpeg));
         if (spilled.graph !== null) {
           await writeSideFile(graphPath, spilled.graph);
           cleanup.add(graphPath);
           args = spilled.args;
         }
       }
-      await runFfmpeg(args);
+      await runFfmpeg(args, ffmpeg);
       for (const path of step.releases ?? []) {
         if (path === mix || path === plan.output || !cleanup.has(path)) continue;
         try {
@@ -144,7 +148,13 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
       }
     }
     const loudness = plan.loudness
-      ? await normalizeLoudness(mix ?? plan.output, plan.output, plan.loudness.targetLufs, cleanup)
+      ? await normalizeLoudness(
+          mix ?? plan.output,
+          plan.output,
+          plan.loudness.targetLufs,
+          cleanup,
+          ffmpeg,
+        )
       : undefined;
     return {
       output: plan.output,
@@ -198,17 +208,18 @@ async function normalizeLoudness(
   output: string,
   targetLufs: number,
   cleanup: Set<string>,
+  ffmpeg?: string,
 ): Promise<LoudnessResult> {
   const inPlace = input === output;
   // FFmpeg also treats a leading dot as a container suffix, as in `.mp4`.
   const suffix = basename(output).match(/\.[^.]*$/)?.[0] ?? '';
   const temp = join(dirname(output), `.loudnorm-${randomBytes(4).toString('hex')}${suffix}`);
   try {
-    const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }));
+    const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }), ffmpeg);
     const measured = parseLoudnormJson(measure.stderr);
     if (!measured || measured.inputI < NEAR_SILENT_LUFS) {
       // Written as any export without loudness: FFmpeg opens the path itself.
-      if (!inPlace) await runFfmpeg(buildExportSoundArgs({ input, output }));
+      if (!inPlace) await runFfmpeg(buildExportSoundArgs({ input, output }), ffmpeg);
       return {
         targetLufs,
         inputLufs: measured?.inputI ?? null,
@@ -226,6 +237,7 @@ async function normalizeLoudness(
         measured,
         useExportBitrate: !inPlace,
       }),
+      ffmpeg,
     );
     await rename(temp, output);
     const after = parseLoudnormJson(applied.stderr);
