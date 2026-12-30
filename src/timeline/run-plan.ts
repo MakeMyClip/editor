@@ -1,11 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { constants, createReadStream, readdirSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+import { constants, mkdtempSync, readdirSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
 import {
   access,
   chmod,
   lstat,
   mkdir,
-  mkdtemp,
   open,
   readdir,
   realpath,
@@ -13,7 +12,7 @@ import {
   stat,
   unlink,
 } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, parse, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { onExit } from 'signal-exit';
 import {
@@ -133,16 +132,19 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   // FFmpeg checks that an output isn't one of its inputs, but only by the name
   // it writes to.
   assertNotRead(plan);
+  await assertSegmentsNotRead(plan);
   const cleanup = new Set<string>();
-  const place = await makePlace(plan.output);
-  const written = place ? join(place.dir, basename(plan.output)) : plan.output;
+  let place: Place | undefined;
   const removeLeftovers = (): void => {
     for (const path of cleanup) unlinkIfThere(path);
     if (place) removeFolder(place.dir);
   };
-  // Last, so execa has told FFmpeg to stop first.
+  // Last, so execa has told FFmpeg to stop first. It covers the folder from before it
+  // is there until after it is gone.
   const forgetExit = onExit(removeLeftovers, { alwaysLast: true });
   try {
+    place = await makePlace(plan.output);
+    const written = place ? join(place.dir, basename(plan.output)) : plan.output;
     for (const step of plan.steps) {
       for (const textFile of step.textFiles) {
         await writeSideFile(textFile.path, textFile.content);
@@ -188,8 +190,8 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
       ...(loudness ? { loudness } : {}),
     };
   } finally {
-    forgetExit();
     removeLeftovers();
+    forgetExit();
   }
 }
 
@@ -222,10 +224,14 @@ async function makePlace(output: string): Promise<Place | undefined> {
       if (!file.isFile()) return undefined;
       await access(target, constants.W_OK);
     }
-    const dir = await mkdtemp(join(dirname(target), '.export-')).catch(async (err) => {
+    // Made in one go, so no Ctrl+C is handled before the caller has it to remove.
+    let dir: string;
+    try {
+      dir = mkdtempSync(join(dirname(target), '.export-'));
+    } catch (err) {
       if (!file) throw err;
-      return mkdtemp(join(await ensureWorkspace(), '.export-'));
-    });
+      dir = mkdtempSync(join(await ensureWorkspace(), '.export-'));
+    }
     return { dir, target, mode: file?.mode };
   } catch {
     return undefined;
@@ -241,30 +247,40 @@ async function moveOut({ dir, target, mode }: Place, name: string): Promise<void
   for (const other of names) {
     if (other !== name) await moveOver(join(dir, other), join(dirname(target), other));
   }
-  if (!names.includes(name)) return;
-  // Some file systems have no permissions to set.
-  if (mode !== undefined) await chmod(join(dir, name), mode).catch(() => undefined);
-  await moveOver(join(dir, name), target);
+  if (names.includes(name)) await moveOver(join(dir, name), target, mode);
 }
 
 /**
  * Rename `from` to `to`, or copy its bytes where that's refused: over a file that
  * is mounted on its own, another user's in a shared folder, or on another device
  * than the workspace, or while a Windows virus scanner has `from` open. Only a
- * copy that is stopped or fails can leave a partial file.
+ * copy that is stopped or fails can leave a partial file. `mode` is for the renamed
+ * file to have; one that is written over keeps its own.
  */
-async function moveOver(from: string, to: string): Promise<void> {
+async function moveOver(from: string, to: string, mode?: number): Promise<void> {
+  // Some file systems have no permissions to set.
+  const allow = (bits: number) => chmod(from, bits).catch(() => undefined);
   try {
+    if (mode !== undefined) await allow(mode);
     await rename(from, to);
   } catch (err) {
-    // First without O_CREAT, which Linux refuses for another user's file in /tmp.
-    const file = await open(to, constants.O_WRONLY)
-      .catch(() => open(to, 'wx'))
-      .catch(() => {
-        throw err;
-      });
-    await file.truncate();
-    await pipeline(createReadStream(from), file.createWriteStream());
+    const refuse = () => {
+      throw err;
+    };
+    // `mode` may not let this process read its own file.
+    if (mode !== undefined) await allow(0o600);
+    // Opened first: once `to` is empty, its earlier content is gone.
+    const source = await open(from).catch(refuse);
+    try {
+      // First without O_CREAT, which Linux refuses for another user's file in /tmp.
+      const file = await open(to, constants.O_WRONLY)
+        .catch(() => open(to, 'wx'))
+        .catch(refuse);
+      await file.truncate();
+      await pipeline(source.createReadStream(), file.createWriteStream());
+    } finally {
+      await source.close();
+    }
   }
 }
 
@@ -312,6 +328,36 @@ function assertNotRead(plan: FfmpegPlan): void {
       }
     }
   }
+}
+
+/** Beside an `.m3u8`, FFmpeg writes its segments: show0.ts, show1.ts and so on for
+ *  show.m3u8. How many there will be isn't known yet, so any number counts. */
+async function assertSegmentsNotRead(plan: FfmpegPlan): Promise<void> {
+  const { name, ext } = parse(plan.output);
+  if (ext.toLowerCase() !== '.m3u8') return;
+  const inputs = plan.steps.flatMap(({ args }) => args.filter((_, i) => args[i - 1] === '-i'));
+  // Through a link, they go where it leads.
+  const target = await realpath(plan.output).catch(() => plan.output);
+  for (const dir of new Set([dirname(plan.output), dirname(target)])) {
+    for (const file of await readdir(dir).catch(() => [])) {
+      const isSegment =
+        file.toLowerCase().startsWith(name.toLowerCase()) &&
+        /^\d+\.ts$/i.test(file.slice(name.length));
+      if (isSegment && inputs.some((input) => isSameFile(input, join(dir, file)))) {
+        throw new CompileError(
+          `Exporting ${plan.output} can overwrite ${join(dir, file)}, which a clip on the timeline uses; export to another name or folder.`,
+        );
+      }
+    }
+  }
+}
+
+/** A different spelling, symlink or hard link can lead to the same file. */
+function isSameFile(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true;
+  const options = { bigint: true, throwIfNoEntry: false } as const;
+  const [one, other] = [statSync(a, options), statSync(b, options)];
+  return one !== undefined && one.dev === other?.dev && one.ino === other.ino;
 }
 
 async function assertWritable(path: string): Promise<void> {
@@ -400,21 +446,12 @@ export function compileExport(
  * refuse a path one of the timeline's clips reads.
  */
 function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
-  const output = resolve(ctx.output);
-  const statOptions = { bigint: true, throwIfNoEntry: false } as const;
-  const target = statSync(ctx.output, statOptions);
   const seen = new Set<MediaId>();
   for (const { clipId, mediaId } of mediaInputs(comp)) {
     if (seen.has(mediaId)) continue;
     seen.add(mediaId);
     const info = ctx.media.get(mediaId);
-    if (!info) continue;
-    const source = target && statSync(info.path, statOptions);
-    // A different spelling, symlink, or hard link can refer to the same file.
-    if (
-      resolve(info.path) === output ||
-      (source && source.dev === target.dev && source.ino === target.ino)
-    ) {
+    if (info && isSameFile(info.path, ctx.output)) {
       throw new CompileError(
         `The output ${ctx.output} is a source of clip ${clipId}; export to another path so it isn't overwritten.`,
       );
