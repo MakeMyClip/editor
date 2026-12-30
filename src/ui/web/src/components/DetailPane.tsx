@@ -64,7 +64,7 @@ export function DetailPane({ entry }: { entry: SessionEntry | null }) {
   if (!entry) {
     return (
       <section className="detail">
-        <div className="placeholder">Select an op to inspect its output.</div>
+        <div className="placeholder">Select a clip or a file to see its details.</div>
       </section>
     );
   }

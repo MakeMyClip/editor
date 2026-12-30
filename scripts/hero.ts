@@ -18,6 +18,8 @@ import { z } from 'zod';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 const CAPTURE_WIDTH = 1000;
+/** The side panels take 640 px of this, which leaves the monitor 700. */
+const MONITOR_CAPTURE_WIDTH = 1340;
 const PLAYHEAD_SEC = 1;
 
 const CHROME_CANDIDATES = [
@@ -235,18 +237,29 @@ async function captureEditor(page: Cdp, url: string, dir: string): Promise<void>
     'the filmstrip thumbnails',
   );
 
-  const { monitor, timeline } = await page.evaluate(
+  await shot(page, join(dir, 'timeline.png'), 'png', await rectOf(page, '.doc-timeline'));
+
+  // The monitor fills the height between the side panels; close it up around the frame.
+  await viewport(page, MONITOR_CAPTURE_WIDTH, 1200, 2);
+  await page.evaluate(
     `(() => {
-      const rect = (selector) => {
-        const r = document.querySelector(selector).getBoundingClientRect();
-        return { x: r.x, y: r.y + scrollY, width: r.width, height: r.height };
-      };
-      return { monitor: rect('.viewer'), timeline: rect('.doc-timeline') };
+      document.querySelector('.viewer').style.alignSelf = 'start';
+      document.querySelector('.viewer-stage').style.flex = 'none';
+      return true;
     })()`,
-    z.object({ monitor: Rect, timeline: Rect }),
+    z.literal(true),
   );
-  await shot(page, join(dir, 'monitor.png'), 'png', monitor);
-  await shot(page, join(dir, 'timeline.png'), 'png', timeline);
+  await shot(page, join(dir, 'monitor.png'), 'png', await rectOf(page, '.viewer'));
+}
+
+async function rectOf(page: Cdp, selector: string): Promise<Rect> {
+  return page.evaluate(
+    `(() => {
+      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return { x: r.x, y: r.y + scrollY, width: r.width, height: r.height };
+    })()`,
+    Rect,
+  );
 }
 
 /** Runs the built `clip ui`: the tsx-run server serves the Vite source page, not the bundle. */
