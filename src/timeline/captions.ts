@@ -262,8 +262,12 @@ export async function planCaptions(
     start: clip.startSec,
     end: nextClipStart(comp, clip),
   }));
+  // A neighbor's caption is kept where it only meets the cut: its start rounds
+  // to the millisecond, so it can sit half of one early, and its end rounds
+  // down, so it passes the cut by no more than a floating-point error.
   const replaced = (c: Clip): boolean =>
-    !request.clipId || spans.some((s) => c.startSec < s.end && clipEndSec(c) > s.start);
+    !request.clipId ||
+    spans.some((s) => c.startSec < s.end - 0.0006 && clipEndSec(c) > s.start + 1e-6);
   const kept = (track?.clips ?? []).filter((c) => !replaced(c));
   const removed = (track?.clips.length ?? 0) - kept.length;
 
