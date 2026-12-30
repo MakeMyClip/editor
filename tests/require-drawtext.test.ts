@@ -33,8 +33,8 @@ describe('parseFilterList', () => {
 });
 
 // A stand-in FFmpeg that records each argv as a JSON line, prints `filterList`
-// or `encoderList` when asked for them, and otherwise succeeds without writing
-// anything.
+// or `encoderList` when asked for them, and otherwise succeeds, writing only the
+// `out.mp4` of a plan.
 async function installFakeFfmpeg(
   dir: string,
   filterList: string,
@@ -45,10 +45,11 @@ async function installFakeFfmpeg(
     bin,
     [
       '#!/usr/bin/env node',
-      "const { appendFileSync } = require('node:fs');",
+      "const { appendFileSync, writeFileSync } = require('node:fs');",
       `appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
       `if (process.argv.includes('-filters')) process.stdout.write(${JSON.stringify(filterList)});`,
       `if (process.argv.includes('-encoders')) process.stdout.write(${JSON.stringify(encoderList)});`,
+      "if (process.argv.at(-1).endsWith('/out.mp4')) writeFileSync(process.argv.at(-1), 'video');",
       '',
     ].join('\n'),
   );
@@ -146,6 +147,12 @@ describe.skipIf(process.platform === 'win32')('requireDrawtext', () => {
     return { steps: [{ label: 'segment:a', args, output, textFiles }], output, durationSec: 1 };
   }
 
+  /** The step's args as FFmpeg gets them: it writes in a folder of the run's own. */
+  const runArgs = (step: FfmpegPlan['steps'][number] | undefined) => [
+    ...(step?.args.slice(0, -1) ?? []),
+    expect.stringMatching(/\/\.export-\w{6}\/out\.mp4$/),
+  ];
+
   it('stops every text path before it renders, listing filters once', async () => {
     const { bin, MissingFilterError, addText, addCaptions, addTitleCard, runPlan, calls } =
       await load(LIST_WITHOUT_DRAWTEXT);
@@ -176,7 +183,7 @@ describe.skipIf(process.platform === 'win32')('requireDrawtext', () => {
 
     await runPlan(noText);
 
-    expect(await calls()).toEqual([noText.steps[0]?.args]);
+    expect(await calls()).toEqual([runArgs(noText.steps[0])]);
   });
 
   it('lists filters again when a different FFmpeg resolves', async () => {
@@ -258,13 +265,13 @@ describe.skipIf(process.platform === 'win32')('requireDrawtext', () => {
       await runPlan(noText);
       await runPlan({ ...withText, steps: [silent, titled], loudness: { targetLufs: -14 } });
 
-      expect(await bundledCalls()).toEqual([silent.args, LIST_ARGS]);
+      expect(await bundledCalls()).toEqual([runArgs(silent), LIST_ARGS]);
       expect(await installedCalls()).toEqual([
         [
           LIST_ARGS,
           ENCODERS_ARGS,
-          silent.args,
-          titled.args,
+          runArgs(silent),
+          runArgs(titled),
           expect.arrayContaining([expect.stringContaining('loudnorm')]),
         ],
       ]);
