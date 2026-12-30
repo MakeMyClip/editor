@@ -6,6 +6,7 @@ import ffmpegStatic from 'ffmpeg-static';
 import { z } from 'zod';
 import { fontFileFor } from '../ffmpeg/font.js';
 import {
+  ALLOW_FFMPEG_DOWNLOAD,
   canRenderText,
   drawtextFix,
   FFMPEG_PATH_ENV,
@@ -200,10 +201,8 @@ async function checkFfmpeg(deps: DoctorDeps): Promise<{
       fix =
         "ffmpeg-static's FFmpeg isn't installed: it downloads in an install script, which was skipped " +
         '(npm 12 blocks it unless allowed, as does --ignore-scripts). ' +
-        'Rerun or reinstall with `--allow-scripts=ffmpeg-static` ' +
-        '(for example `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor` or ' +
-        '`npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`), ' +
-        `or install FFmpeg (${install}). ${found}`;
+        `${ALLOW_FFMPEG_DOWNLOAD} ` +
+        `Or install FFmpeg (${install}). ${found}`;
     } else {
       fix = `ffmpeg-static has no build for this platform. Install FFmpeg (${install}). ${found}`;
     }

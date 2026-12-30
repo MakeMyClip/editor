@@ -393,7 +393,13 @@ Every edit is undoable (`clip timeline undo` / `redo`, `clip timeline log`), and
 ### Setup & installation
 
 **Do I need FFmpeg installed separately?**
-Usually not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform in an install script when the package installs. If that script is blocked or skipped, for example by npm 12 or `--ignore-scripts`, rerun or reinstall with `--allow-scripts=ffmpeg-static` (`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor` or `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`), install FFmpeg yourself, or set `MAKEMYCLIP_FFMPEG_PATH` to its path. The Linux build can't draw text or captions, so install FFmpeg for those (`sudo apt install ffmpeg` on Debian or Ubuntu); the editor finds it by itself. The Claude Desktop extension doesn't include FFmpeg, so install it first (`brew install ffmpeg` or `winget install Gyan.FFmpeg`). For your own FFmpeg build (LGPL-only, custom codecs, hardware acceleration), set `MAKEMYCLIP_FFMPEG_PATH` to its path and the downloaded binary is ignored. `clip doctor` shows which FFmpeg runs.
+Usually not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform in an install script when the package installs. Three cases need a step from you:
+
+- **The install script was blocked or skipped**, for example by npm 12 or `--ignore-scripts`. With `npx`, run `npm cache npx rm --force`, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`. The first command clears the `npx` cache, which would otherwise reuse the install that has no FFmpeg. For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`.
+- **Text and captions on Linux.** The downloaded build can't draw them, so install FFmpeg (`sudo apt install ffmpeg` on Debian or Ubuntu); the editor finds it by itself.
+- **The Claude Desktop extension.** It doesn't include FFmpeg, so install it first (`brew install ffmpeg` or `winget install Gyan.FFmpeg`).
+
+For your own FFmpeg build (LGPL-only, custom codecs, hardware acceleration), set `MAKEMYCLIP_FFMPEG_PATH` to its path and the downloaded binary is ignored. `clip doctor` shows which FFmpeg runs.
 
 **What platforms does it run on?**
 macOS, Linux, and Windows — anywhere Node 24+ runs. The browser UI binds to `127.0.0.1` and needs no internet connection.

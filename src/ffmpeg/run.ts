@@ -67,6 +67,16 @@ function isNotFound(err: unknown): boolean {
 }
 
 /**
+ * How to get the bundled FFmpeg after its install script was blocked. `npx`
+ * reuses the install that lacks it, so allowing the script does nothing until
+ * the `npx` cache is cleared.
+ */
+export const ALLOW_FFMPEG_DOWNLOAD =
+  'With npx, run `npm cache npx rm --force` to clear its cache, then ' +
+  '`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`. For a global ' +
+  'install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`.';
+
+/**
  * The recovery routes when no FFmpeg can be started. npm 12 blocks the
  * `ffmpeg-static` install script unless it is allowed, so the bundled binary
  * can be missing even though the package installed successfully.
@@ -82,12 +92,9 @@ export function missingFfmpegMessage(resolution: FfmpegResolution): string {
   return (
     'FFmpeg could not be found. The bundled ffmpeg-static binary is missing, which ' +
     'happens when its install script was blocked or skipped (for example by npm 12 ' +
-    'or --ignore-scripts), and no installed ffmpeg was found. Rerun or reinstall ' +
-    'with `--allow-scripts=ffmpeg-static` (for example ' +
-    '`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor` or ' +
-    '`npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`), install ' +
-    `FFmpeg yourself, or set ${FFMPEG_PATH_ENV} to an FFmpeg binary. ` +
-    'Run `clip doctor` to check the setup.'
+    'or --ignore-scripts), and no installed ffmpeg was found. ' +
+    `${ALLOW_FFMPEG_DOWNLOAD} Or install FFmpeg yourself, or set ${FFMPEG_PATH_ENV} ` +
+    'to an FFmpeg binary. Run `clip doctor` to check the setup.'
   );
 }
 
