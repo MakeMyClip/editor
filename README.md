@@ -413,7 +413,7 @@ Every edit is undoable (`clip timeline undo` / `redo`, `clip timeline log`), and
 Usually not for the npm package, the CLI or the Claude Code skill: `ffmpeg-static` downloads an FFmpeg build for your platform in an install script when the package installs. Four cases need a step from you:
 
 - **The install script was blocked or skipped**, for example by npm 12 or `--ignore-scripts`. The error and `clip doctor` print the commands for your kind of install:
-  - With `npx`, find the editor's keys with `npm cache npx ls` and run `npm cache npx rm <key>` for each, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`. Without the first step, `npx` reuses the install that has no FFmpeg. If an MCP client starts the editor with `npx`, add the flag to its config too.
+  - With `npx`, find the editor's keys with `npm cache npx ls` and run `npm cache npx rm <key>` for each, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor@latest doctor`. Without the first step, `npx` reuses the install that has no FFmpeg. If an MCP client starts the editor with `npx`, add the flag to its config too.
   - For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`.
   - In a project, run `npm install-scripts approve ffmpeg-static` (npm 12), then `npm rebuild ffmpeg-static`.
 

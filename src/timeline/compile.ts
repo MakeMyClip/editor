@@ -1570,7 +1570,7 @@ export function exportWarnings(comp: Composition): string[] {
   const gap = `${Number(gapSec.toFixed(6))}s`;
   return [
     `The timeline is empty until "${first.id}" starts at ${gap}. The mp4 starts there too, ` +
-      `so it is ${gap} shorter than the timeline${hasText ? ', and text in the gap is left out' : ''}. ` +
+      `so the first ${gap} of the timeline are left out${hasText ? ', with the text there' : ''}. ` +
       `To keep the gap, put a color clip of ${gap} at 0s on track "${picture?.id}".`,
     ...highlights,
   ];

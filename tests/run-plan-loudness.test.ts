@@ -111,6 +111,10 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
       .filter(Boolean)
       .map((line) => JSON.parse(line) as string[]);
 
+  /** What a run writes before it moves it to the export path. */
+  const scratchFiles = async () =>
+    (await readdir(dir)).filter((name) => /^\.(export|loudnorm)-/.test(name));
+
   it('measures the export, then rewrites it at the target', async () => {
     const result = await run('-26.44');
     expect(result.loudness).toEqual({
@@ -122,11 +126,10 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     });
     expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('normalized');
     const [, measure, apply] = await calls();
-    expect(measure?.slice(2, 4)).toEqual(['-i', join(dir, 'out.mp4')]);
-    expect(apply?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
+    expect(measure?.[3]).toMatch(/\/\.export-\w{6}\/(out)?\.mp4$/);
+    expect(apply?.at(-1)).toMatch(/\/\.export-\w{6}\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
     expect(apply).not.toContain('-b:a');
-    // The temp file was renamed over the export, nothing else left behind.
-    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
+    expect(await scratchFiles()).toEqual([]);
   });
 
   it('leaves silent and near-silent exports as they are', async () => {
@@ -143,7 +146,7 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     await writeFile(join(dir, 'fail-apply'), '');
     await expect(run('-26.44')).rejects.toThrow();
     expect(existsSync(join(dir, 'out.mp4'))).toBe(false);
-    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
+    expect(await scratchFiles()).toEqual([]);
   });
 
   it('reads a mix and writes the export from it, encoding the sound once', async () => {
@@ -155,9 +158,9 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     expect(apply?.slice(3, 5)).toEqual(['-i', join(dir, 'mix.mov')]);
     expect(apply?.slice(-7, -1)).toEqual(['-c:a', 'aac', '-b:a', '192k', '-ar', '48000']);
     // Written beside the export, then moved over it.
-    expect(apply?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
+    expect(apply?.at(-1)).toMatch(/\/\.export-\w{6}\/(out)?\.mp4$/);
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
-    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
+    expect(await scratchFiles()).toEqual([]);
   });
 
   it('still encodes a silent mix into the export, unchanged', async () => {
@@ -170,13 +173,13 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     ]);
     expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('rendered');
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
-    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
+    expect(await scratchFiles()).toEqual([]);
   });
 
   it('keeps the container suffix for a mix exported to .mp4', async () => {
     const result = await run('-26.44', () => mixPlan('.mp4'));
     const [, , apply] = await calls();
-    expect(apply?.at(-1)).toMatch(/\/\.loudnorm-[0-9a-f]{8}\.mp4$/);
+    expect(apply?.at(-1)).toMatch(/\/\.export-\w{6}\/(out)?\.mp4$/);
     expect(await readFile(result.output, 'utf8')).toBe('normalized');
   });
 
@@ -218,7 +221,7 @@ describe.skipIf(process.platform === 'win32')('runPlan loudness pass', () => {
     await expect(run('-26.44', mixPlan)).rejects.toThrow();
     expect(await readFile(join(dir, 'out.mp4'), 'utf8')).toBe('an earlier export');
     expect(existsSync(join(dir, 'mix.mov'))).toBe(false);
-    expect((await readdir(dir)).filter((f) => f.startsWith('.loudnorm-'))).toEqual([]);
+    expect(await scratchFiles()).toEqual([]);
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
