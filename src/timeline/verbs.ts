@@ -9,6 +9,7 @@ import {
   HOOK_TRACK,
   planCaptions,
 } from './captions.js';
+import { anchoredBaselineY } from './cards.js';
 import { ColorSchema } from './color.js';
 import { type MediaInfo, videoLayers } from './compile.js';
 import {
@@ -26,7 +27,13 @@ import {
   TextStyleSchema,
   TransitionKindSchema,
 } from './composition.js';
-import { followPicture, type PictureEdit, removedRanges } from './follow-picture.js';
+import {
+  followPicture,
+  isPresetTrack,
+  moveOps,
+  type PictureEdit,
+  removedRanges,
+} from './follow-picture.js';
 import { applyOps, type CompositionOp, colorClip, mediaClip, textClip, videoTrack } from './ops.js';
 import { PRESET_CATALOG, PresetNameSchema, planPreset } from './presets.js';
 import {
@@ -800,14 +807,23 @@ export async function lowerVerb(
       );
       const hasStyle = Object.keys(style).length > 0;
       if (text === undefined && !hasStyle) return [];
-      const edited = findClip(comp, clipId)?.clip;
+      const found = findClip(comp, clipId);
+      const edited = found?.clip;
       // An anchor asked for places the text up and down again, not its baseline.
       if (
         fields.anchor !== undefined &&
         edited?.kind === 'text' &&
         edited.style.baselineY !== undefined
       ) {
-        style.baselineY = null;
+        // Off its own track, the baseline tells a card or hook line from a caption.
+        style.baselineY =
+          edited.style.margin && !isPresetTrack(found?.track.id)
+            ? anchoredBaselineY(comp, {
+                ...edited.style,
+                anchor: fields.anchor,
+                fontSize: fields.fontSize ?? edited.style.fontSize,
+              })
+            : null;
       }
       const isFontTouched = [text, fields.fontFamily, fields.fontWeight, fields.uppercase].some(
         (v) => v !== undefined,
@@ -1046,14 +1062,11 @@ async function lowerPictureVerb(
     case 'move':
       if (verb.startSec === undefined && verb.toTrack === undefined) return { ops: [] };
       return {
-        ops: [
-          {
-            op: 'moveClip',
-            clipId: verb.clipId,
-            ...(verb.startSec !== undefined ? { startSec: verb.startSec } : {}),
-            ...(verb.toTrack !== undefined ? { toTrackId: verb.toTrack } : {}),
-          },
-        ],
+        ops: moveOps(comp, {
+          clipId: verb.clipId,
+          ...(verb.startSec !== undefined ? { startSec: verb.startSec } : {}),
+          ...(verb.toTrack !== undefined ? { toTrackId: verb.toTrack } : {}),
+        }),
       };
     case 'remove':
       return { ops: [{ op: 'removeClip', clipId: verb.clipId }] };

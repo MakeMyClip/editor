@@ -7,12 +7,14 @@ import {
   joinWords,
   MIN_CAPTION_SEC,
 } from './captions.js';
+import { anchoredBaselineY } from './cards.js';
 import { videoLayers } from './compile.js';
 import {
   type Clip,
   type Composition,
   clipDuration,
   clipEndSec,
+  findClip,
   type MediaClip,
   makeClipId,
   type TextClip,
@@ -185,7 +187,7 @@ export async function followPicture(
       const kept = followed.clips.reduce((sum, c) => sum + c.durationSec, 0);
       if (followed.isInPause) inPause.push(text);
       if (followed.mayShowCutWords) unmatched.push(text);
-      if (followed.quotesCutWords) quoting.push(text);
+      if (followed.quotesCutWords && first) quoting.push(text);
       if (isOwn && !first) gone.push(text);
       else if (isOwn && kept < text.durationSec / 2) cutShort.push(text);
     }
@@ -627,12 +629,14 @@ function spell(kept: (CaptionWord & { i: number })[], words: CaptionWord[]): str
   let out = '';
   for (const [k, word] of kept.entries()) {
     const previous = kept[k - 1];
-    const spaces = words.slice(previous ? previous.i + 1 : word.i, word.i + 1).map((w) => w.space);
+    if (!previous) {
+      out = word.text;
+      continue;
+    }
+    const spaces = words.slice(previous.i + 1, word.i + 1).map((w) => w.space);
     // A line break beside a word taken out still breaks the line there.
-    const space = spaces.find((s) => s.includes('\n')) || word.space || spaces.find(Boolean) || '';
-    if (!previous) out = word.text;
-    else if (space !== '' || word.i === previous.i + 1) out += space + word.text;
-    else out = joinWords([out, word.text]);
+    const space = spaces.length > 1 ? spaces.find((s) => s.includes('\n')) : word.space;
+    out = space === undefined ? joinWords([out, word.text]) : out + space + word.text;
   }
   return out;
 }
@@ -730,21 +734,30 @@ function speechReader(
   const wordsBetween = async (clips: Clip[], from: number, to: number): Promise<SpokenWord[]> => {
     const words: SpokenWord[] = [];
     let previous: { mediaId: string; index: number } | undefined;
+    let before: Said | null = null;
     for (const clip of clips) {
       const loaded = await load(clip);
+      // Footage that goes back in its source says its words again.
+      const isAgain = before && loaded && before.clip.sourceOutSec > loaded.clip.sourceInSec + 1e-4;
       for (const w of loaded?.words ?? []) {
         if (w.startSec < from || w.startSec >= to) continue;
         const mediaId = loaded?.clip.mediaId ?? '';
         const last = words.at(-1);
         // A word said across a split is on both clips.
-        if (previous?.mediaId === mediaId && previous.index === w.index) {
-          if (last?.index === w.index && loaded?.listed.has(w.index)) last.clipIds.unshift(clip.id);
+        const isListedHere = loaded?.listed.has(w.index);
+        if (
+          previous?.mediaId === mediaId &&
+          previous.index === w.index &&
+          !(isAgain && isListedHere && before?.listed.has(w.index))
+        ) {
+          if (last?.index === w.index && isListedHere) last.clipIds.unshift(clip.id);
           continue;
         }
         previous = { mediaId, index: w.index };
         if (last && isClosingMark(w.said)) last.said += w.said;
         else words.push({ ...w, clipIds: [...w.clipIds] });
       }
+      before = loaded ?? before;
     }
     return words;
   };
@@ -800,8 +813,8 @@ function speechReader(
         words.some((w, i) => {
           if (w.startSec >= clipEndSec(text)) return false;
           let said = '';
-          for (const word of words.slice(i)) {
-            said += normalizeWord(word.said);
+          for (let j = i; j < words.length; j++) {
+            said += normalizeWord((words[j] as SpokenWord).said);
             if (said.length >= quote.length || !quote.startsWith(said)) break;
           }
           return said === quote;
@@ -866,13 +879,39 @@ function spelledFrom(text: string, words: SpokenWord[]): CaptionWord[] | null {
   return from >= end && spelled.length > 0 ? spelled : null;
 }
 
+export function isPresetTrack(trackId: string | undefined): boolean {
+  return trackId === CARD_TRACK || trackId === HOOK_TRACK;
+}
+
+/** The ops that move a clip. A card or hook line that leaves its track without
+ *  a baseline, since an anchor placed it, gets one there: it's what tells the
+ *  line from a caption (see `isCaption`). */
+export function moveOps(
+  comp: Composition,
+  move: { clipId: string; startSec?: number; toTrackId?: string },
+): CompositionOp[] {
+  const ops: CompositionOp[] = [{ op: 'moveClip', ...move }];
+  const { clip, track } = findClip(comp, move.clipId) ?? {};
+  if (
+    clip?.kind === 'text' &&
+    clip.style.margin &&
+    clip.style.baselineY === undefined &&
+    isPresetTrack(track?.id) &&
+    !isPresetTrack(move.toTrackId ?? track?.id)
+  ) {
+    const baselineY = anchoredBaselineY(comp, clip.style);
+    ops.push({ op: 'setText', clipId: clip.id, style: { baselineY } });
+  }
+  return ops;
+}
+
 /** Whether a text is a caption. On a track with a name of its own, what tells
- *  is the word timings or the margin that captions are made with: a title can
+ *  is the highlight or the margin that captions are made with: a title can
  *  quote a line as it is said too, but it's the user's own. */
 function isCaption(track: Track, text: Clip): boolean {
-  if (text.kind !== 'text' || track.id === CARD_TRACK || track.id === HOOK_TRACK) return false;
-  if (track.id === DEFAULT_CAPTION_TRACK || text.words) return true;
-  // Card and hook lines moved to another track have a baseline too.
+  if (text.kind !== 'text' || isPresetTrack(track.id)) return false;
+  if (track.id === DEFAULT_CAPTION_TRACK || text.words || text.style.highlight) return true;
+  // Card and hook lines moved to another track have a baseline too (`moveOps`).
   return text.style.margin !== undefined && text.style.baselineY === undefined;
 }
 

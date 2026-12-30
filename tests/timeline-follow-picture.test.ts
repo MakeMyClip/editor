@@ -401,6 +401,17 @@ describe('captions follow a cut', () => {
     expect(texts(await edit(before, [cutWords(2)]))[0]?.text).toBe('one two\nthree.');
   });
 
+  it('leaves no space between Chinese words when one beside them was cut', async () => {
+    const spoken = new Map([[A, transcriptOf(A, '早 um 安 好 | 四 五 六 七')]]);
+    const comp = recording();
+    const plan = await planCaptions(comp, { clipId: 'a', maxWords: 4 }, (id) =>
+      context(spoken).transcript(comp, id),
+    );
+    const before = applyOps(comp, plan.ops);
+    expect(texts(before)[0]?.text).toBe('早 um 安好');
+    expect(texts(await edit(before, [cutWords(1)], context(spoken)))[0]?.text).toBe('早安好');
+  });
+
   it('keeps a word said twice that the caption shows once, whichever one is cut', async () => {
     const spoken = new Map([[A, transcriptOf(A, 'I I think so. | four five six seven.')]]);
     const comp = recording();
@@ -819,6 +830,7 @@ describe('cards and other text follow the picture', () => {
       const after = await edit(titled(comp, 'one two', 0.8), [cutWords(0, 1)], gone);
       expect(shown(after, 'titles')).toEqual([]);
       expect(gone.warnings.join(' ')).toMatch(/removed with the picture under it: "one two"/);
+      expect(gone.warnings.join(' ')).not.toMatch(/left as written/);
     }
   });
 
@@ -878,6 +890,124 @@ describe('cards and other text follow the picture', () => {
       ]);
       expect(texts(await edit(corrected, [cutWords(2)]), 'subs')[0]?.text).toBe('One too, three.');
     }
+
+    // One with a highlight, which an older version gave no margin.
+    const { tracks, ...rest } = await captioned({ preset: 'word-highlight', maxWords: 4 });
+    const before = {
+      ...rest,
+      tracks: tracks.map((t) => ({ ...t, id: t.id === 'captions' ? 'subs' : t.id })),
+    };
+    const id = texts(before, 'subs')[0]?.id ?? '';
+    expect(texts(before, 'subs')[0]?.style.margin).toBeUndefined();
+    const corrected = applyOps(before, [{ op: 'setText', clipId: id, text: 'One too, um three.' }]);
+    expect(texts(await edit(corrected, [cutWords(2)]), 'subs')[0]?.text).toBe('One too, three.');
+  });
+
+  it('keeps the words of a hook moved to another track, whenever its anchor changed', async () => {
+    const hook = textClip({
+      id: 'hook',
+      text: 'one two',
+      startSec: 0,
+      durationSec: 3,
+      style: { anchor: 'top-center', margin: { x: 151, y: 240 }, baselineY: 400 },
+    });
+    const before = applyOps(recording(), [
+      { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+      { op: 'addTrack', track: videoTrack({ id: 'hooks' }) },
+      { op: 'addClip', trackId: 'hooks', clip: hook },
+    ]);
+    const move: CompositionVerb = { verb: 'move', clipId: 'hook', toTrack: 'titles' };
+    const anchor: CompositionVerb = { verb: 'edit_text', clipId: 'hook', anchor: 'bottom-center' };
+    for (const verbs of [
+      [move, anchor],
+      [anchor, move],
+    ]) {
+      const moved = await edit(before, verbs);
+      const style = texts(moved, 'titles')[0]?.style;
+      expect(style).toMatchObject({ anchor: 'bottom-center', margin: hook.style.margin });
+      // Its baseline sits the margin and a descender up from the bottom.
+      expect(style?.baselineY).toBeGreaterThan(before.height - 240 - 20);
+      expect(style?.baselineY).toBeLessThan(before.height - 240);
+      const ctx = context();
+      expect(texts(await edit(moved, [cutWords(1)], ctx), 'titles')[0]?.text).toBe('one two');
+      expect(ctx.warnings.join(' ')).toMatch(/quotes words the edit cut/);
+      // Nor is it a caption of a clip replaced under the same id.
+      const replaced = await edit(moved, [
+        { verb: 'remove', clipId: 'a' },
+        { verb: 'add_color', id: 'a', color: 'red', durationSec: 4.4, startSec: 0 },
+      ]);
+      expect(texts(replaced, 'titles')[0]?.text).toBe('one two');
+    }
+    // On its own track the anchor alone places it.
+    expect(texts(await edit(before, [anchor]), 'hooks')[0]?.style).not.toHaveProperty('baselineY');
+  });
+
+  it('keeps a word that a pause cut runs through as one word', async () => {
+    const words = [
+      { text: 'one', startSec: 0, endSec: 0.4 },
+      { text: 'two', startSec: 0.4, endSec: 1.6 },
+      { text: 'three.', startSec: 1.6, endSec: 2 },
+    ];
+    const spoken = new Map([[A, { ...SAID_A, words }]]);
+    const comp = applyOps(recording(), [{ op: 'removeClip', clipId: 'b' }]);
+    const plan = await planCaptions(comp, { maxWords: 2 }, (id) =>
+      context(spoken).transcript(comp, id),
+    );
+    const op: CompositionOp = {
+      op: 'silenceCut',
+      clipId: 'a',
+      keepRegions: [
+        { sourceInSec: 0, sourceOutSec: 0.5 },
+        { sourceInSec: 0.9, sourceOutSec: 4.4 },
+      ],
+      newClipIds: ['a2'],
+    };
+    const cut = await edit(applyOps(comp, plan.ops), [{ verb: 'remove_silence', clipId: 'a' }], {
+      ...context(spoken),
+      analyzeSilence: async () => ({ op, silenceCount: 1, removedSec: 0.4, keepRegions: [] }),
+    });
+    expect(shown(cut)[0]).toBe('one two 0-1.2');
+    const after = await edit(cut, [{ verb: 'remove', clipId: 'a' }], context(spoken));
+    expect(shown(after)[0]).toBe('two 0.5-1.2');
+  });
+
+  it('keeps the word two clips of the same footage both say on each of them', async () => {
+    const again = applyOps(recording(), [
+      { op: 'removeClip', clipId: 'b' },
+      { op: 'setTrim', clipId: 'a', sourceOutSec: 1.6 },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: 'a2',
+          mediaId: A,
+          startSec: 1.6,
+          sourceInSec: 1.2,
+          sourceOutSec: 4.4,
+        }),
+      },
+    ]);
+    const said = await captioned({ maxWords: 4 }, again);
+    expect(shown(said)).toEqual([
+      'one two um three. 0-1.6',
+      'three. 1.6-2.4',
+      'four five six seven. 3-4.8',
+    ]);
+    // The first caption stays up into the second clip.
+    const before = applyOps(said, [
+      { op: 'moveClip', clipId: 'cap2', startSec: 1.8 },
+      { op: 'setDuration', clipId: 'cap2', durationSec: 0.7 },
+      { op: 'setDuration', clipId: 'cap1', durationSec: 1.8 },
+    ]);
+    const parted = await edit(before, [{ verb: 'move', clipId: 'a2', startSec: 10 }]);
+    expect(texts(parted).map((c) => c.text)).toEqual([
+      'one two um three.',
+      'three.',
+      'four five six seven.',
+    ]);
+    expect(texts(parted)[0]?.startSec).toBe(0);
+    const removed = await edit(before, [{ verb: 'remove', clipId: 'a2' }]);
+    expect(texts(removed).map((c) => c.text)).toEqual(['one two um three.']);
   });
 
   it("keeps an end card's lines when its background is replaced in one edit", async () => {

@@ -48,7 +48,12 @@ import {
   TimelineIdError,
   undoLastDocOp,
 } from './timeline/document-store.js';
-import { followPicture, type PictureEdit, removedRanges } from './timeline/follow-picture.js';
+import {
+  followPicture,
+  moveOps,
+  type PictureEdit,
+  removedRanges,
+} from './timeline/follow-picture.js';
 import {
   exportInterchange,
   InterchangeFormatSchema,
@@ -522,12 +527,14 @@ async function editPicture(
 /** `editPicture` for ops that hold for whatever the document is when they land:
  *  planned again when another edit lands first. */
 async function editClip(
-  op: CompositionOp,
+  op: CompositionOp | ((comp: Composition) => CompositionOp[]),
   timeline: string,
 ): Promise<{ text?: Record<string, number>; warnings: string[] }> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await editPicture(await readComposition(timeline), { ops: [op] }, { timeline });
+      const comp = await readComposition(timeline);
+      const ops = typeof op === 'function' ? op(comp) : [op];
+      return await editPicture(comp, { ops }, { timeline });
     } catch (err) {
       if (!(err instanceof CompositionConflictError) || attempt === MAX_EDIT_ATTEMPTS) throw err;
     }
@@ -702,7 +709,7 @@ export async function runTimeline(args: string[]): Promise<void> {
       const start = num(startSec, 0);
       const toTrackId = flags.track || undefined;
       const { text, warnings } = await editClip(
-        { op: 'moveClip', clipId, startSec: start, toTrackId },
+        (comp) => moveOps(comp, { clipId, startSec: start, toTrackId }),
         timeline,
       );
       out({ moved: clipId, startSec: start, trackId: toTrackId, text, ...warned(warnings) });
