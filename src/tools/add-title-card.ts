@@ -55,6 +55,7 @@ export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<Add
   const cardOutput = newOutputPath('title-card-render', 'mp4');
   const drawFilter =
     `drawtext=textfile=${quoteFilterArg(textfile)}` +
+    ':expansion=none' +
     `:fontsize=${input.fontSize}` +
     `:fontcolor=${quoteFilterArg(input.fontColor)}` +
     `:x=(w-text_w)/2:y=(h-text_h)/2`;

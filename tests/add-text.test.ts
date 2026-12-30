@@ -83,6 +83,11 @@ describe('buildAddTextArgs', () => {
     expect(filter).toContain("textfile='/tmp/text.txt'");
   });
 
+  it('draws percent signs as typed', () => {
+    const filter = buildAddTextArgs(baseArgs)[4];
+    expect(filter).toContain(':expansion=none:');
+  });
+
   it('uses default fontsize 48 when omitted', () => {
     const filter = buildAddTextArgs(baseArgs)[4];
     expect(filter).toContain('fontsize=48');

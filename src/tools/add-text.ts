@@ -67,7 +67,7 @@ export async function addText(rawInput: AddTextInputType): Promise<AddTextResult
 
   // Route text through a tempfile so drawtext never sees user-controlled text
   // inline in the filter graph. Sidesteps the most painful class of FFmpeg
-  // footguns (colon/quote/comma/percent escaping inside drawtext's `text=`).
+  // footguns (colon/quote/comma escaping inside drawtext's `text=`).
   const textfileId = randomBytes(4).toString('hex');
   const textfile = resolve(workspace, `add-text-${textfileId}.txt`);
   await writeFile(textfile, input.text, 'utf8');
