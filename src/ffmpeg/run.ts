@@ -111,7 +111,7 @@ export interface FfmpegSetup {
 /**
  * How to get an FFmpeg when none was found. npm 12 blocks the `ffmpeg-static`
  * install script unless it is allowed, and `npx` reuses the install that lacks
- * the binary, so allowing the script does nothing until its cache is cleared.
+ * the binary, so allowing the script does nothing until that install is gone.
  */
 export function missingFfmpegFix(
   { env, platform, bundled }: FfmpegSetup = {
@@ -128,14 +128,18 @@ export function missingFfmpegFix(
   if (bundled === null) {
     return `ffmpeg-static has no build for this platform. Install FFmpeg (${install}). ${found}`;
   }
+  // npx installs each package in a folder of its own, `_npx/<key>`.
+  const npxKey = /[\\/]_npx[\\/]([0-9a-f]+)[\\/]/.exec(bundled)?.[1];
+  const reinstall = npxKey
+    ? `Run \`npm cache npx rm ${npxKey}\` to remove this install, which npx would reuse, then ` +
+      '`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`; if an MCP client starts ' +
+      'the editor with npx, add that flag to its args too. '
+    : 'For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`. ' +
+      'In a project, run `npm install-scripts approve ffmpeg-static` (npm 12), then `npm rebuild ffmpeg-static`. ';
   return (
     "ffmpeg-static's FFmpeg isn't installed: it downloads in an install script, which was skipped " +
     '(npm 12 blocks it unless allowed, as does --ignore-scripts). ' +
-    'With npx, run `npm cache npx rm --force` to clear its cache, then ' +
-    '`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`; if an MCP client starts ' +
-    'the editor with npx, add that flag to its args too. For a global install, run ' +
-    '`npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`. If npm is set to ignore ' +
-    'scripts, also pass `--ignore-scripts=false`. ' +
+    `${reinstall}If npm is set to ignore scripts, also pass \`--ignore-scripts=false\`. ` +
     `Or install FFmpeg yourself (${install}). ${found}`
   );
 }

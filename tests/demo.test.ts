@@ -181,7 +181,7 @@ describe('formatDemoReport', () => {
     const report = formatDemoReport(result);
 
     expect(report).toContain('Done: /demo/demo.mp4 (15.3 s)');
-    expect(report).toContain('npx -y @makemyclip/editor ui');
+    expect(report).toContain('npx -y --allow-scripts=ffmpeg-static @makemyclip/editor@latest ui');
     expect(report).not.toContain('Left out');
   });
 
@@ -189,7 +189,9 @@ describe('formatDemoReport', () => {
     const report = formatDemoReport({ ...result, skipped: ['Caption the speech'] });
 
     expect(report).toContain('no FFmpeg here can draw text: caption the speech.');
-    expect(report).toContain('For the fix, run npx -y @makemyclip/editor doctor');
+    expect(report).toContain(
+      'For the fix, run npx -y --allow-scripts=ffmpeg-static @makemyclip/editor@latest doctor',
+    );
   });
 
   it.each([
