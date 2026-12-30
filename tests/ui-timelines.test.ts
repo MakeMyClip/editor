@@ -113,9 +113,9 @@ describe('?timeline= on the /api/timeline routes', () => {
     expect((await readComposition('best-1')).loudness).toEqual({ targetLufs: -16 });
 
     const undo = await call('POST', `/api/timeline/undo?rev=${seen + 1}&timeline=best-1`);
-    expect(undo.json).toMatchObject({ undone: true, rev: seen + 2 });
+    expect(undo.json).toMatchObject({ undone: true, document: { rev: seen + 2 } });
     const redo = await call('POST', '/api/timeline/redo?timeline=best-1');
-    expect(redo.json).toMatchObject({ redone: true, rev: seen + 3 });
+    expect(redo.json).toMatchObject({ redone: true, document: { rev: seen + 3 } });
 
     expect((await call('POST', '/api/timeline/undo?rev=last')).status).toBe(400);
   });

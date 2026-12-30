@@ -32,6 +32,7 @@ import { createHistoryQueue, type HistoryDirection } from './lib/history-queue.j
 import type { SplitHalf } from './lib/playable-clips.js';
 import { MAIN_TIMELINE, nextShortId, withTimeline } from './lib/timelines.js';
 import { applyTimelineVerbs, type Verb } from './lib/verbs.js';
+import type { Composition } from './types.js';
 
 /** A short `POST /api/timelines/export` rendered, or why it couldn't. */
 type ExportedShort =
@@ -51,7 +52,13 @@ export function App() {
     select: selectTimeline,
     refresh: refreshTimelines,
   } = useTimelines();
-  const { composition, isLoaded, missing, refresh: refreshTimeline } = useTimeline(timeline);
+  const {
+    composition,
+    isLoaded,
+    missing,
+    show: showComposition,
+    refresh: refreshTimeline,
+  } = useTimeline(timeline);
   const [historyQueue] = useState(createHistoryQueue);
   const safety = useSessionSafety();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -95,11 +102,12 @@ export function App() {
   // A short deleted elsewhere (the agent, another tab) falls back to main.
   useEffect(() => {
     if (missing && timeline !== MAIN_TIMELINE) {
+      historyQueue.forget(timeline);
       selectTimeline(MAIN_TIMELINE);
       setSelectedClipId(null);
       setPlayheadSec(0);
     }
-  }, [missing, timeline, selectTimeline]);
+  }, [missing, timeline, selectTimeline, historyQueue]);
 
   // Selecting an op and selecting a doc-clip are mutually exclusive — each owns
   // the inspector pane, so picking one clears the other.
@@ -127,7 +135,12 @@ export function App() {
     historyQueue.addEdit(
       timeline,
       edit.then(
-        ({ applied, document }) => (applied > 0 && id === timeline ? document.rev : null),
+        ({ applied, document }) => {
+          if (applied === 0 || id !== timeline) return null;
+          // Before an undo is sent: the clip's fields only follow a change they see.
+          showComposition(document);
+          return document.rev;
+        },
         () => null,
       ),
     );
@@ -186,6 +199,7 @@ export function App() {
         const json = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(json.error ?? `HTTP ${res.status}`);
       }
+      historyQueue.forget(id);
       await refreshTimelines();
       if (id === timeline) openTimeline(MAIN_TIMELINE);
     } catch (err) {
@@ -257,11 +271,17 @@ export function App() {
           });
           if (res.status === 409) {
             setSafetyError('Nothing was undone: the timeline was changed at the same time.');
+            void refreshTimeline();
             return null;
           }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const json = (await res.json()) as { undone?: boolean; redone?: boolean; rev: number };
-          return json.undone || json.redone ? json.rev : (rev ?? json.rev);
+          const { undone, redone, document } = (await res.json()) as {
+            undone?: boolean;
+            redone?: boolean;
+            document: Composition;
+          };
+          showComposition(document);
+          return undone || redone ? document.rev : (rev ?? document.rev);
         } catch (err) {
           setSafetyError(
             `Timeline ${direction} failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -269,7 +289,6 @@ export function App() {
           return null;
         }
       },
-      refresh: () => Promise.all([refreshTimeline(), refresh()]),
     });
   }
 

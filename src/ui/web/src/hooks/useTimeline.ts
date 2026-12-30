@@ -31,6 +31,8 @@ export function useTimeline(
   loading: boolean;
   error: string | null;
   missing: boolean;
+  /** Shows the document that an edit was answered with, ahead of the next fetch. */
+  show: (doc: Composition) => void;
   refresh: () => Promise<void>;
 } {
   // Kept with the timeline it belongs to, so a switch shows nothing of the last one.
@@ -68,6 +70,18 @@ export function useTimeline(
     }
   }, [timeline]);
 
+  const show = useCallback(
+    (doc: Composition) => {
+      if (wanted.current !== timeline) return;
+      // What was asked for before the edit was answered may not have it yet.
+      shown.current = ++asked.current;
+      setLoaded((last) =>
+        last?.timeline === timeline && last.doc.rev >= doc.rev ? last : { timeline, doc },
+      );
+    },
+    [timeline],
+  );
+
   useEffect(() => {
     void load();
     const timer = window.setInterval(load, intervalMs);
@@ -81,6 +95,7 @@ export function useTimeline(
     loading,
     error,
     missing: missingTimeline === timeline,
+    show,
     refresh: load,
   };
 }
