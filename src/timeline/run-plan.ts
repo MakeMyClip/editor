@@ -14,9 +14,9 @@ import {
   type CompileContext,
   CompileError,
   compileTimeline,
+  exportWarnings,
   type FfmpegPlan,
   type MediaInfo,
-  picturesPastHighlightBudget,
 } from './compile.js';
 import { type Composition, mediaInputs } from './composition.js';
 import { readComposition } from './document-store.js';
@@ -340,7 +340,7 @@ export async function exportTimelines(
         tag: `${run}-${timeline}`,
       });
       const result = await runPlan(plan);
-      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
+      const warnings = exportWarnings(comp);
       results.push({
         timeline,
         rev: comp.rev,

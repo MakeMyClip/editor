@@ -460,6 +460,11 @@ function assertSplitEdits(
   });
 }
 
+/** The media of a muted track: each file as if it had no sound. */
+function withoutSound(media: Map<MediaId, MediaInfo>): Map<MediaId, MediaInfo> {
+  return new Map([...media].map(([id, info]) => [id, { ...info, hasAudio: false }]));
+}
+
 function assertCompilable(clip: Clip): void {
   const t = clip.transform;
   if (t && (t.rotationDeg !== 0 || t.opacity !== 1)) {
@@ -1549,6 +1554,28 @@ export function picturesPastHighlightBudget(
   });
 }
 
+/**
+ * What the mp4 export leaves out of the timeline without refusing it: the empty
+ * stretch before the first clip, and the word highlight on captions with too
+ * many words.
+ */
+export function exportWarnings(comp: Composition): string[] {
+  const { picture, overlays } = videoLayers(comp);
+  const first = picture?.clips.reduce((a, b) => (b.startSec < a.startSec ? b : a));
+  const gapSec = first?.startSec ?? 0;
+  const highlights = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
+  if (!first || gapSec <= ABUT_EPSILON) return highlights;
+  const hasText = overlays.some((t) => t.clips.some((c) => c.startSec < gapSec - ABUT_EPSILON));
+  // To the microsecond: a clip of a rounded length would leave a gap that export refuses.
+  const gap = `${Number(gapSec.toFixed(6))}s`;
+  return [
+    `The timeline is empty until "${first.id}" starts at ${gap}. The mp4 starts there too, ` +
+      `so it is ${gap} shorter than the timeline${hasText ? ', and text in the gap is left out' : ''}. ` +
+      `To keep the gap, put a color clip of ${gap} at 0s on track "${picture?.id}".`,
+    ...highlights,
+  ];
+}
+
 /** Inset of anchored text from the frame edges when its style sets none. */
 export const TEXT_EDGE_PX = 40;
 
@@ -1736,7 +1763,9 @@ function soundJoins(pieces: Piece[], firstInput: number): string[] {
       return;
     }
     if (joined.length > 1) {
-      graph.push(cut(joined, `[ac${i}]`));
+      // concat hands on times in whole microseconds, and acrossfade adds up its
+      // frames in the time base it gets, which would lose about 16 us a second.
+      graph.push(cut(joined, `,asettb=1/${SAMPLE_RATE}[ac${i}]`));
       joined = [`[ac${i}]`];
     }
     // FFmpeg 7's acrossfade ends at once, with no sound out, when its second
@@ -2069,8 +2098,9 @@ export function checkExportable(
   }
 }
 
-export function compileTimeline(comp: Composition, ctx: CompileContext): FfmpegPlan {
+export function compileTimeline(comp: Composition, context: CompileContext): FfmpegPlan {
   const { track, overlays } = selectLayers(comp);
+  const ctx = track.muted ? { ...context, media: withoutSound(context.media) } : context;
   const clips = [...track.clips].sort((a, b) => a.startSec - b.startSec);
   const transitionAfter = new Map(track.transitions.map((t) => [t.afterClipId, t]));
 

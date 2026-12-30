@@ -10,7 +10,7 @@ import {
   buildFrameAtPlan,
   CompileError,
   checkExportable,
-  picturesPastHighlightBudget,
+  exportWarnings,
 } from '../timeline/compile.js';
 import type { Composition } from '../timeline/composition.js';
 import { historyBlockedMessage } from '../timeline/doc-op-log.js';
@@ -369,7 +369,7 @@ export function buildMcpServer(): McpServer {
           : newOutputPath('timeline-export', 'mp4');
         const plan = compileExport(comp, media, target);
         const result = await runPlan(plan);
-        const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
+        const warnings = exportWarnings(comp);
         return jsonResult({
           exported: result.output,
           durationSec: plan.durationSec,
