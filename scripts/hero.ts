@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { z } from 'zod';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 const CAPTURE_WIDTH = 1000;
@@ -26,28 +27,40 @@ const CHROME_CANDIDATES = [
   'chromium',
 ];
 
-interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+const Rect = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
+type Rect = z.infer<typeof Rect>;
 
-class Cdp {
+const ReplyId = z.object({ id: z.int().positive() });
+const Reply = z.union([
+  z.object({ error: z.object({ message: z.string() }) }),
+  z.object({ result: z.looseObject({}) }),
+]);
+const Evaluation = z.object({
+  result: z.object({ value: z.unknown().optional() }),
+  exceptionDetails: z
+    .object({
+      text: z.string(),
+      exception: z.object({ description: z.string().optional() }).optional(),
+    })
+    .optional(),
+});
+
+export class Cdp {
   private nextId = 0;
-  private pending = new Map<number, (value: unknown) => void>();
+  private pending = new Map<number, PromiseWithResolvers<unknown>>();
 
   private constructor(private socket: WebSocket) {
     socket.addEventListener('message', (event) => {
-      const message = JSON.parse(String(event.data)) as {
-        id?: number;
-        result?: unknown;
-        error?: { message: string };
-      };
-      if (message.id === undefined) return;
-      const done = this.pending.get(message.id);
-      this.pending.delete(message.id);
-      done?.(message.error ? Promise.reject(new Error(message.error.message)) : message.result);
+      let message: unknown;
+      try {
+        message = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      const reply = ReplyId.safeParse(message);
+      if (!reply.success) return;
+      const request = this.pending.get(reply.data.id);
+      if (request) request.resolve(message);
     });
   }
 
@@ -62,29 +75,28 @@ class Cdp {
     return new Cdp(socket);
   }
 
-  send<T = Record<string, never>>(method: string, params: object = {}): Promise<T> {
+  async send(method: string, params: object = {}): Promise<Record<string, unknown>> {
     const id = ++this.nextId;
-    return new Promise<T>((ok, fail) => {
-      this.pending.set(id, (value) =>
-        value instanceof Promise ? value.then(ok, fail) : ok(value as T),
-      );
+    const request = Promise.withResolvers<unknown>();
+    this.pending.set(id, request);
+    try {
       this.socket.send(JSON.stringify({ id, method, params }));
-    });
+      const reply = Reply.parse(await request.promise);
+      if ('error' in reply) throw new Error(reply.error.message);
+      return reply.result;
+    } finally {
+      this.pending.delete(id);
+    }
   }
 
-  async evaluate<T>(expression: string): Promise<T> {
-    const { result, exceptionDetails } = await this.send<{
-      result: { value: T };
-      exceptionDetails?: { text: string; exception?: { description?: string } };
-    }>('Runtime.evaluate', {
-      expression,
-      returnByValue: true,
-      awaitPromise: true,
-    });
+  async evaluate<T>(expression: string, schema: z.ZodType<T>): Promise<T> {
+    const { result, exceptionDetails } = Evaluation.parse(
+      await this.send('Runtime.evaluate', { expression, returnByValue: true }),
+    );
     if (exceptionDetails) {
       throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return result.value;
+    return schema.parse(result.value);
   }
 
   close(): void {
@@ -129,7 +141,9 @@ async function readDebugPort(profile: string): Promise<number | null> {
 
 async function openPage(port: number): Promise<Cdp> {
   const response = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' });
-  const { webSocketDebuggerUrl } = (await response.json()) as { webSocketDebuggerUrl: string };
+  const { webSocketDebuggerUrl } = z
+    .object({ webSocketDebuggerUrl: z.string() })
+    .parse(await response.json());
   return Cdp.connect(webSocketDebuggerUrl);
 }
 
@@ -143,11 +157,13 @@ async function viewport(page: Cdp, width: number, height: number, scale: number)
 }
 
 async function shot(page: Cdp, path: string, format: 'png' | 'jpeg', clip?: Rect): Promise<void> {
-  const { data } = await page.send<{ data: string }>('Page.captureScreenshot', {
-    format,
-    quality: format === 'jpeg' ? 90 : undefined,
-    clip: clip && { ...clip, scale: 1 },
-  });
+  const { data } = z.object({ data: z.string() }).parse(
+    await page.send('Page.captureScreenshot', {
+      format,
+      quality: format === 'jpeg' ? 90 : undefined,
+      clip: clip && { ...clip, scale: 1 },
+    }),
+  );
   await writeFile(path, Buffer.from(data, 'base64'));
 }
 
@@ -155,62 +171,82 @@ async function load(page: Cdp, url: string): Promise<void> {
   await page.send('Page.enable');
   await page.send('Page.navigate', { url });
   await sleep(500);
-  await page.evaluate(waitFor(`() => document.readyState === 'complete'`, 'the page to load'));
+  await waitFor(
+    () => page.evaluate(`document.readyState === 'complete'`, z.boolean()),
+    'the page to load',
+  );
 }
 
-/** Resolves once `check` returns a truthy value in the page; fails with `what` after 30 s. */
-const waitFor = (check: string, what: string): string =>
-  `new Promise((ok, fail) => { const end = Date.now() + 30000; const t = () => { let v; try { v = (${check})(); } catch (e) { fail(e); return; } if (v) ok(true); else if (Date.now() > end) fail(new Error(${JSON.stringify(`Timed out waiting for ${what}.`)})); else setTimeout(t, 100); }; t(); })`;
-
-const rectOf = (selector: string): string =>
-  `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, width: r.width, height: r.height }; })()`;
+async function waitFor<T>(check: () => Promise<T>, what: string): Promise<NonNullable<T>> {
+  const end = Date.now() + 30_000;
+  while (true) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() >= end) throw new Error(`Timed out waiting for ${what}.`);
+    await sleep(100);
+  }
+}
 
 async function captureEditor(page: Cdp, url: string, dir: string): Promise<void> {
   await viewport(page, CAPTURE_WIDTH, 1200, 2);
   await load(page, url);
-  await page.evaluate(
-    waitFor(
-      `() => document.querySelector('.doc-tl-clip')`,
-      'a clip on the timeline (is the demo workspace empty?)',
-    ),
+  await waitFor(
+    () => page.evaluate(`!!document.querySelector('.doc-tl-clip')`, z.boolean()),
+    'a clip on the timeline (is the demo workspace empty?)',
   );
 
   // Click the scrub rail at the playhead time; a range input maps x to its value.
-  const rail = await page.evaluate<Rect & { max: number }>(
+  const rail = await page.evaluate(
     `(() => { const el = document.querySelector('.doc-tl-rail'); const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, max: Number(el.max) }; })()`,
+    Rect.extend({ max: z.number().positive() }),
   );
   const x = rail.x + (rail.width * PLAYHEAD_SEC) / rail.max;
   const y = rail.y + rail.height / 2;
-  await page.evaluate(
-    waitFor(
-      `() => { window.heroFirstFrame = document.querySelector('.viewer-frame')?.src; return window.heroFirstFrame; }`,
-      'the first frame',
-    ),
+  const firstFrame = await waitFor(
+    () => page.evaluate(`document.querySelector('.viewer-frame')?.src || ''`, z.string()),
+    'the first frame',
   );
   for (const type of ['mousePressed', 'mouseReleased']) {
     await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
   }
   // The monitor keeps the previous frame until the next decodes, so wait for the playhead's own.
-  await page.evaluate(
-    waitFor(
-      `() => { const msg = document.querySelector('.viewer-msg'); if (msg && !/Rendering/.test(msg.textContent)) throw new Error(msg.textContent); const img = document.querySelector('.viewer-frame'); return img && img.complete && img.src !== window.heroFirstFrame && img.alt.includes('at ${PLAYHEAD_SEC.toFixed(2)} seconds'); }`,
-      `the frame at ${PLAYHEAD_SEC} s`,
-    ),
-  );
-  await page.evaluate(
-    waitFor(
-      `() => [...document.querySelectorAll('.doc-tl-clip img')].every((img) => img.complete)`,
-      'the filmstrip thumbnails',
-    ),
+  await waitFor(async () => {
+    const frame = await page.evaluate(
+      `(() => {
+        const msg = document.querySelector('.viewer-msg');
+        if (msg && !/Rendering/.test(msg.textContent)) throw new Error(msg.textContent);
+        const img = document.querySelector('.viewer-frame');
+        return img?.complete ? { src: img.src, alt: img.alt } : null;
+      })()`,
+      z.object({ src: z.string(), alt: z.string() }).nullable(),
+    );
+    return (
+      frame &&
+      frame.src !== firstFrame &&
+      frame.alt.includes(`at ${PLAYHEAD_SEC.toFixed(2)} seconds`)
+    );
+  }, `the frame at ${PLAYHEAD_SEC} s`);
+  await waitFor(
+    () =>
+      page.evaluate(
+        `[...document.querySelectorAll('.doc-tl-clip img')].every((img) => img.complete)`,
+        z.boolean(),
+      ),
+    'the filmstrip thumbnails',
   );
 
-  await shot(page, join(dir, 'monitor.png'), 'png', await page.evaluate<Rect>(rectOf('.viewer')));
-  await shot(
-    page,
-    join(dir, 'timeline.png'),
-    'png',
-    await page.evaluate<Rect>(rectOf('.doc-timeline')),
+  const { monitor, timeline } = await page.evaluate(
+    `(() => {
+      const rect = (selector) => {
+        const r = document.querySelector(selector).getBoundingClientRect();
+        return { x: r.x, y: r.y + scrollY, width: r.width, height: r.height };
+      };
+      return { monitor: rect('.viewer'), timeline: rect('.doc-timeline') };
+    })()`,
+    z.object({ monitor: Rect, timeline: Rect }),
   );
+  await shot(page, join(dir, 'monitor.png'), 'png', monitor);
+  await shot(page, join(dir, 'timeline.png'), 'png', timeline);
 }
 
 /** Runs the built `clip ui`: the tsx-run server serves the Vite source page, not the bundle. */
@@ -267,7 +303,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error: unknown) => {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  process.exit(1);
-});
+if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  main().catch((error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  });
+}
