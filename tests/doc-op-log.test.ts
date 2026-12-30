@@ -146,6 +146,24 @@ describe('reconcile (crash-desync safety)', () => {
     expect(r.cursor).toBe(0);
     expect(r.rev).toBe(6);
   });
+
+  it('steps back a log that is one write ahead', () => {
+    const log = {
+      ...recordOps(emptyDocOpLog(6), entry('dop_1', [], [])),
+      before: { rev: 5, cursor: 0 },
+    };
+    expect(reconcile(log, 5)).toMatchObject({ rev: 5, cursor: 0, entries: log.entries });
+  });
+
+  it.each([
+    // An older clip carries `before` along without updating it.
+    ['`before` is from an earlier write', { rev: 6, before: { rev: 4, cursor: 0 } }, 5],
+    ['the log is further ahead', { rev: 7, before: { rev: 5, cursor: 0 } }, 5],
+    ['the document has no rev', { rev: 1, before: { rev: 0, cursor: 0 } }, 0],
+  ])('drops history when %s', (_case, fields, docRev) => {
+    const log = { ...recordOps(emptyDocOpLog(), entry('dop_1', [], [])), ...fields };
+    expect(reconcile(log, docRev)).toEqual(emptyDocOpLog(docRev));
+  });
 });
 
 describe('persistence (parse / serialize)', () => {
