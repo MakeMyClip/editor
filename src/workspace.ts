@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { envSetting } from './system-binary.js';
 
-const WORKSPACE_ENV = 'MAKEMYCLIP_WORKSPACE';
+export const WORKSPACE_ENV = 'MAKEMYCLIP_WORKSPACE';
 
 export function getWorkspace(): string {
   const explicit = envSetting(WORKSPACE_ENV);

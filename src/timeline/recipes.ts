@@ -386,7 +386,7 @@ function rangeOf(request: RecipeRequest, range: RecipeRangeName): TimeRange {
 }
 
 /** Where the picture ends, which is where an end card starts. */
-function pictureEnd(comp: Composition): number {
+export function pictureEnd(comp: Composition): number {
   const { picture } = videoLayers(comp);
   return picture?.clips.reduce((end, c) => Math.max(end, clipEndSec(c)), 0) ?? 0;
 }
