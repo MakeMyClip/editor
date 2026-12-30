@@ -2,7 +2,7 @@
 
 Run each `timeline` command with `npx -y @makemyclip/editor` in front of it.
 
-To caption speech, run `timeline captions` once the cuts are done: it turns the stored transcripts into text clips on a `captions` track above the video, timed to the words, and export burns them in. With no clip id it captions every transcribed clip and replaces the whole caption track; `timeline captions <clipId>` replaces only the captions over that clip.
+To caption speech, run `timeline captions` once the cuts are done: it turns the stored transcripts into text clips on a `captions` track above the video, timed to the words, and export burns them in. With no clip id it captions every transcribed clip and replaces the whole caption track; `timeline captions <clipId>` replaces only the captions over that clip. It stops, changing nothing, when it would remove captions it can't make again: those over a clip whose source has no transcript (the error lists them), or all of them when the cut has no transcribed speech left.
 
 ## Phrase length
 
