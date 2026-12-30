@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runTimeline, TIMELINE_COMMANDS } from '../src/cli-timeline.js';
 import { emptyComposition } from '../src/timeline/composition.js';
-import { readComposition, readDocOpLog, resetComposition } from '../src/timeline/document-store.js';
+import {
+  listTimelines,
+  readComposition,
+  readDocOpLog,
+  resetComposition,
+} from '../src/timeline/document-store.js';
 
 const COMMANDS = Object.entries(TIMELINE_COMMANDS).map(([command, takes]) => ({
   command,
@@ -101,6 +106,32 @@ describe('clip timeline options', () => {
   it('refuses a value for an option that takes none', async () => {
     await expectRefused(['captions', '--dry-run=false'], /^--dry-run takes no value\./);
     await expectRefused(['short', 'a', 'b', '1', '2', '--replace=no'], /^--replace takes no value/);
+  });
+
+  it('refuses an option that would do nothing', async () => {
+    for (const range of [
+      ['--from', '1'],
+      ['--to', '2'],
+    ]) {
+      await expectRefused(['transcribe', 'clip_a', ...range], /^--from and --to pick sentences/);
+    }
+    await expectRefused(
+      ['captions', '--transcript', 'whisper-1'],
+      /^A transcript id checks one clip: name the clip/,
+    );
+  });
+
+  it('deletes the timeline its argument names, and refuses another in --timeline', async () => {
+    for (const id of ['short-a', 'short-b']) await resetComposition(emptyComposition(), id);
+
+    await expectRefused(
+      ['delete', 'short-a', '--timeline', 'short-b'],
+      /^`delete` removes the timeline named by its argument \("short-a"\), not --timeline\.$/,
+    );
+    expect((await listTimelines()).map((t) => t.id)).toEqual(['main', 'short-a', 'short-b']);
+
+    await runTimeline(['delete', 'short-a', '--timeline', 'short-a']);
+    expect((await listTimelines()).map((t) => t.id)).toEqual(['main', 'short-b']);
   });
 
   it('takes negative values and the equals form', async () => {

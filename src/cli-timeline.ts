@@ -1146,6 +1146,11 @@ export async function runTimeline(args: string[]): Promise<void> {
       const [id] = positional;
       if (!id) throw new Error('Usage: clip timeline delete <id>');
       const target = timelineId(id);
+      if (flags.timeline !== undefined && timeline !== target) {
+        throw new Error(
+          `\`delete\` removes the timeline named by its argument ("${target}"), not --timeline.`,
+        );
+      }
       await deleteTimeline(target);
       out({ deleted: target });
       return;
@@ -1161,6 +1166,10 @@ export async function runTimeline(args: string[]): Promise<void> {
 
     case 'transcribe': {
       const [clipId] = positional;
+      const hasRange = flags.from !== undefined || flags.to !== undefined;
+      if (clipId && hasRange && flags.sentences !== 'true') {
+        throw new Error('--from and --to pick sentences: add --sentences, or leave them out.');
+      }
       const comp = await readComposition(timeline);
       const opts = {
         model: flags.model ? resolveInput(flags.model) : undefined,

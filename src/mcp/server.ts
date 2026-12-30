@@ -278,6 +278,12 @@ export function buildMcpServer(): McpServer {
               error: "The words view needs a clipId. Leave view out for the timeline's sentences.",
             });
           }
+          if (fromSec !== undefined || toSec !== undefined) {
+            return jsonResult({
+              error:
+                "fromSec and toSec pick sentences: add view 'sentences', or leave them out for the clip's words.",
+            });
+          }
           return jsonResult(await transcribeClip(comp, clipId, media, { language }));
         }
         const outline = await timelineOutline(comp, media, { clipId, fromSec, toSec, language });
