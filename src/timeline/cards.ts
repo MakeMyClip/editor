@@ -897,6 +897,20 @@ function overlapWarnings(
   return warnings;
 }
 
+function anchoredTop(comp: Composition, style: TextStyle, height: number): number {
+  const margin = style.margin?.y ?? TEXT_EDGE_PX;
+  if (style.anchor.startsWith('top')) return margin;
+  if (style.anchor.startsWith('bottom')) return comp.height - margin - height;
+  return (comp.height - height) / 2;
+}
+
+/** About where a line's anchor puts its baseline. */
+export function anchoredBaselineY(comp: Composition, style: TextStyle): number {
+  const ascent = ASCENT_EM * style.fontSize;
+  const top = anchoredTop(comp, style, ascent + DESCENT_EM * style.fontSize);
+  return Math.max(0, Math.round(top + ascent));
+}
+
 /** About where a text clip's drawing reaches up and down the frame: its
  *  letters at their largest, and its box or outline. */
 function textBand(comp: Composition, clip: TextClip): [number, number] {
@@ -910,16 +924,10 @@ function textBand(comp: Composition, clip: TextClip): [number, number] {
   const shadowY = style.shadow?.y ?? 0;
   const lineCount = clip.text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/u).length;
   const height = lineCount * (ASCENT_EM + DESCENT_EM) * size;
-  let top: number;
-  if (style.baselineY !== undefined) top = style.baselineY - ASCENT_EM * size;
-  else {
-    const margin = style.margin?.y ?? TEXT_EDGE_PX;
-    top = style.anchor.startsWith('top')
-      ? margin
-      : style.anchor.startsWith('bottom')
-        ? comp.height - margin - height
-        : (comp.height - height) / 2;
-  }
+  const top =
+    style.baselineY !== undefined
+      ? style.baselineY - ASCENT_EM * size
+      : anchoredTop(comp, style, height);
   return [
     top - Math.max(box, outline - Math.min(0, shadowY)),
     top + height + Math.max(box, outline + Math.max(0, shadowY)),
