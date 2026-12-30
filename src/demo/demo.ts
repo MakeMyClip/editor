@@ -2,7 +2,12 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { findTextFfmpeg } from '../ffmpeg/run.js';
+import {
+  FFMPEG_PATH_ENV,
+  type FfmpegResolution,
+  findTextFfmpeg,
+  resolveFfmpeg,
+} from '../ffmpeg/run.js';
 import { appendOp, atomicWriteFile } from '../session/store.js';
 import { applyVerbs, readComposition } from '../timeline/document-store.js';
 import { compileExport, runPlan } from '../timeline/run-plan.js';
@@ -27,8 +32,10 @@ export interface DemoResult {
   workspace: string;
   output: string;
   durationSec: number;
-  /** Titles of the steps left out because no FFmpeg here can draw text. */
+  /** Titles of the steps left out because FFmpeg can't draw text. */
   skipped: string[];
+  /** The FFmpeg asked to draw text. Only when it is `bundled` were others tried too. */
+  ffmpeg: FfmpegResolution;
   /** The browser editor, still running; the caller stops it. */
   server?: UiServer;
 }
@@ -51,6 +58,7 @@ export class DemoInterruptedError extends Error {
 export async function runDemo({ hasUi, print }: DemoOptions): Promise<DemoResult> {
   // Asked first, so a missing FFmpeg stops the demo before a browser opens.
   const canDrawText = (await findTextFfmpeg()) !== null;
+  const ffmpeg = resolveFfmpeg();
   const workspace = await mkdtemp(join(tmpdir(), 'makemyclip-demo-'));
   // Everything below, the browser editor included, asks the environment for its workspace.
   process.env[WORKSPACE_ENV] = workspace;
@@ -86,7 +94,7 @@ export async function runDemo({ hasUi, print }: DemoOptions): Promise<DemoResult
     print('Rendering the mp4…');
     const { output, durationSec } = await render(join(workspace, 'demo.mp4'));
     const skipped = DEMO_STEPS.filter((step) => !steps.includes(step)).map((step) => step.title);
-    return { workspace, output, durationSec, skipped, ...(server ? { server } : {}) };
+    return { workspace, output, durationSec, skipped, ffmpeg, ...(server ? { server } : {}) };
   } catch (err) {
     await server?.stop();
     await rm(workspace, { recursive: true, force: true });
@@ -143,12 +151,18 @@ const TRY_IT = `Now try it on your own video. Ask your AI assistant:
 Or import a clip in the browser editor: npx -y @makemyclip/editor ui
 Captions on your own video need whisper.cpp. To check your setup: ${DOCTOR}`;
 
+function noTextReason({ path, source }: FfmpegResolution): string {
+  if (source === 'env') return `the FFmpeg that ${FFMPEG_PATH_ENV} points at can't draw text`;
+  if (source === 'system') return `the installed FFmpeg at ${path} can't draw text`;
+  return 'no FFmpeg here can draw text';
+}
+
 /** What to say once the demo is done. */
-export function formatDemoReport({ output, durationSec, skipped }: DemoResult): string {
+export function formatDemoReport({ output, durationSec, skipped, ffmpeg }: DemoResult): string {
   const lines = [`Done: ${output} (${durationSec.toFixed(1)} s)`];
   if (skipped.length > 0) {
     lines.push(
-      `Left out, because no FFmpeg here can draw text: ${skipped.map((s) => s.toLowerCase()).join(', ')}.`,
+      `Left out, because ${noTextReason(ffmpeg)}: ${skipped.map((s) => s.toLowerCase()).join(', ')}.`,
       `For the fix, run ${DOCTOR}, then run the demo again.`,
     );
   }
