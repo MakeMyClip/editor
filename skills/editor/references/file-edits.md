@@ -68,7 +68,7 @@ Returns JSON:
 { "path": "/var/folders/.../makemyclip-editor/add-text-abc123.mp4", "durationMs": 412 }
 ```
 
-The text is written to a temp file before being passed to ffmpeg, so quotes, colons, commas, brackets, and most Unicode work without manual escaping. Caveat: literal `%{...}` in the text would be interpreted as a drawtext expression (rare in real captions; avoid).
+The text is written to a temp file before being passed to ffmpeg, so quotes, colons, commas, brackets, and most Unicode work without manual escaping. Percent signs and backslashes are drawn as typed.
 
 ## Stitch clips together
 

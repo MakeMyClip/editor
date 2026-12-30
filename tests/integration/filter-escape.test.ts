@@ -12,6 +12,7 @@ import {
   runFfmpeg,
 } from '../../src/ffmpeg/run.js';
 import { addText } from '../../src/tools/add-text.js';
+import { addTitleCard } from '../../src/tools/add-title-card.js';
 import { buildConcatListContent } from '../../src/tools/concat.js';
 
 // The unit tests read escaped output back through a port of FFmpeg's parser;
@@ -57,6 +58,24 @@ async function writeClip(path: string): Promise<void> {
   ]);
 }
 
+/** The brightest luma in the first frame: 16 when it is all black. */
+async function brightest(path: string): Promise<number> {
+  const print = 'signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-';
+  const { stdout } = await runFfmpeg([
+    ...QUIET,
+    '-i',
+    path,
+    '-vf',
+    print,
+    '-frames:v',
+    '1',
+    '-f',
+    'null',
+    '-',
+  ]);
+  return Number(/YMAX=(\d+)/.exec(stdout)?.[1]);
+}
+
 describe.skipIf(!IS_CI)('path escaping against real FFmpeg', () => {
   it('lists the filters this FFmpeg was built with', () => {
     expect(filters.has('movie')).toBe(true);
@@ -99,6 +118,21 @@ describe.skipIf(!IS_CI)('path escaping against real FFmpeg', () => {
         await writeClip(clip);
         const { path } = await addText({ input: clip, text: 'Hi', startSec: 0, endSec: 1 });
         await rm(path);
+      });
+    });
+
+    // White text on a black clip: a frame with nothing drawn stays black.
+    it.each(['50% off', '100%'])('draws %j', async (text) => {
+      await withTempDir(async (dir) => {
+        const clip = join(dir, 'clip.mp4');
+        await writeClip(clip);
+        const titled = await addText({ input: clip, text, startSec: 0, endSec: 1, fontSize: 16 });
+        const card = await addTitleCard({ input: clip, text, durationSec: 0.5, fontSize: 16 });
+
+        expect(await brightest(clip)).toBe(16);
+        expect(await brightest(titled.path)).toBeGreaterThan(150);
+        expect(await brightest(card.path)).toBeGreaterThan(150);
+        await Promise.all([rm(titled.path), rm(card.path)]);
       });
     });
   });
