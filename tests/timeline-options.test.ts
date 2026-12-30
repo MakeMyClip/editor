@@ -47,8 +47,8 @@ describe('clip timeline options', () => {
     expect(process.stdout.write).not.toHaveBeenCalled();
   }
 
-  it('lists each command and its options in the help', async () => {
-    await runTimeline(['--help']);
+  it.each(['--help', '-h'])('lists each command and its options for %s', async (flag) => {
+    await runTimeline([flag]);
     const listed: Record<string, Set<string>> = {};
     for (const line of printed().split('\n')) {
       const [, command = '', rest = ''] = /^ {2}clip timeline ([a-z-]+)(.*)$/.exec(line) ?? [];

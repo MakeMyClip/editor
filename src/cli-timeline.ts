@@ -550,7 +550,7 @@ export async function runTimeline(args: string[]): Promise<void> {
   const parsed = parseArgs(args);
   const [sub, ...positional] = parsed.positional;
   const { flags } = parsed;
-  if (sub === undefined || sub === 'help' || flags.help) {
+  if (sub === undefined || sub === 'help' || sub === '-h' || flags.help) {
     process.stdout.write(TIMELINE_HELP);
     return;
   }
