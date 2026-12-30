@@ -2192,11 +2192,14 @@ describe('caption_speech verb', () => {
         ['captions', '--style', ''],
       ]) {
         await expect(runTimeline(args)).rejects.toThrow(
-          '--style must be one of bold-yellow, clean-box, word-highlight, sentence-highlight, word-box, one-word, got "".',
+          /^--style needs a value\. Usage: clip timeline captions .*\[--style bold-yellow\|clean-box\|/,
         );
       }
+      await expect(runTimeline(['captions', '--style', 'bold'])).rejects.toThrow(
+        '--style must be one of bold-yellow, clean-box, word-highlight, sentence-highlight, word-box, one-word, got "bold".',
+      );
       for (const args of [
-        ['captions', '--outline'],
+        ['captions', '--outline', '0'],
         ['captions', '--outline', '6,black,red'],
         ['captions', '--shadow', '4'],
         ['captions', '--shadow', '4,4,black,red'],

@@ -593,7 +593,7 @@ describe('author card CLI options', () => {
     }
   });
 
-  it('preserves --dry-run around missing card values and accepts literal dashes in text', async () => {
+  it('preserves --dry-run around missing card values and takes dashes in the equals form', async () => {
     const before = await readComposition();
     await expect(
       runTimeline(['preset', 'name-tag', '1', '4', '--name', '--dry-run']),
@@ -602,7 +602,11 @@ describe('author card CLI options', () => {
       runTimeline(['--role', '--dry-run', 'preset', 'name-tag', '1', '4', '--name', 'Alex']),
     ).rejects.toThrow(/--role needs a value/);
     expect(await readComposition()).toEqual(before);
-    await runTimeline(['preset', 'name-tag', '1', '4', '--name', '--Alex']);
+    await expect(runTimeline(['preset', 'name-tag', '1', '4', '--name', '--Alex'])).rejects.toThrow(
+      /--name needs a value\. Use --name=VALUE/,
+    );
+    expect(await readComposition()).toEqual(before);
+    await runTimeline(['preset', 'name-tag', '1', '4', '--name=--Alex']);
     expect((await readComposition()).tracks.at(-1)?.clips).toMatchObject([{ text: '--Alex' }]);
   });
 });
