@@ -113,7 +113,7 @@ export const DEMO_STEPS: readonly DemoStep[] = [
   {
     title: 'Cut the pauses out of both clips',
     plan: () => ({
-      commands: ['clip timeline silence <clipId>'],
+      commands: [HOST, GUEST].map(({ file }) => `clip timeline silence <clipId of ${file}>`),
       verbs: [
         { verb: 'remove_silence', clipId: 'host' },
         { verb: 'remove_silence', clipId: 'guest' },
@@ -144,7 +144,10 @@ export const DEMO_STEPS: readonly DemoStep[] = [
     title: 'Caption the speech',
     isText: true,
     plan: () => ({
-      commands: ['clip timeline captions --style bold-yellow'],
+      commands: [
+        ...[HOST, GUEST].map(({ file }) => `clip timeline transcribe <clipId of ${file}>`),
+        'clip timeline captions --style bold-yellow',
+      ],
       verbs: [{ verb: 'caption_speech', style: 'bold-yellow' }],
     }),
   },

@@ -1,6 +1,7 @@
+import { rmSync } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { constants, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   FFMPEG_PATH_ENV,
@@ -12,7 +13,7 @@ import { appendOp, atomicWriteFile } from '../session/store.js';
 import { applyVerbs, readComposition } from '../timeline/document-store.js';
 import { compileExport, runPlan } from '../timeline/run-plan.js';
 import { MAIN_TIMELINE, type MediaId, makeMediaId } from '../timeline/schema.js';
-import { type Transcript, transcriptPath } from '../timeline/transcript.js';
+import { SCRIPT_MODEL_KEY, type Transcript, transcriptPath } from '../timeline/transcript.js';
 import { startUiServer, type UiServer } from '../ui/server.js';
 import { confinedMediaMap, makeVerbContext } from '../ui/timeline-tools.js';
 import { WORKSPACE_ENV } from '../workspace.js';
@@ -59,9 +60,10 @@ export async function runDemo({ hasUi, print }: DemoOptions): Promise<DemoResult
   // Asked first, so a missing FFmpeg stops the demo before a browser opens.
   const canDrawText = (await findTextFfmpeg()) !== null;
   const ffmpeg = resolveFfmpeg();
-  const workspace = await mkdtemp(join(tmpdir(), 'makemyclip-demo-'));
+  const workspace = await mkdtemp(resolve(tmpdir(), 'makemyclip-demo-'));
   // Everything below, the browser editor included, asks the environment for its workspace.
   process.env[WORKSPACE_ENV] = workspace;
+  const stopListening = removeOnStop(workspace);
   print(`Making a sample edit in ${workspace} (your own files aren't touched).`);
 
   const server = hasUi ? await startUiServer() : undefined;
@@ -85,7 +87,10 @@ export async function runDemo({ hasUi, print }: DemoOptions): Promise<DemoResult
       const doc = await readComposition();
       if (doc.rev !== rev) throw new DemoInterruptedError();
       const { commands, verbs } = step.plan(doc, footage);
-      rev = (await applyVerbs(verbs, context)).doc.rev;
+      const edited = (await applyVerbs(verbs, context)).doc.rev;
+      // applyVerbs plans an edit again when another lands first, such as an undo.
+      if (edited !== rev + 1) throw new DemoInterruptedError();
+      rev = edited;
       print(`${i + 1}/${steps.length}  ${step.title}`);
       for (const command of commands) print(`     ${command}`);
     }
@@ -99,7 +104,27 @@ export async function runDemo({ hasUi, print }: DemoOptions): Promise<DemoResult
     await server?.stop();
     await rm(workspace, { recursive: true, force: true });
     throw err;
+  } finally {
+    stopListening();
   }
+}
+
+/** Until the returned function is called, a stop (Ctrl+C) takes the unfinished demo's files with it. */
+function removeOnStop(workspace: string): () => void {
+  const onStop = (signal: 'SIGINT' | 'SIGTERM'): void => {
+    try {
+      rmSync(workspace, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // Windows keeps a file while FFmpeg, stopped by the same Ctrl+C, still has it open.
+    }
+    process.exit(128 + constants.signals[signal]);
+  };
+  process.on('SIGINT', onStop);
+  process.on('SIGTERM', onStop);
+  return () => {
+    process.off('SIGINT', onStop);
+    process.off('SIGTERM', onStop);
+  };
 }
 
 /** The clips, each with its script stored as the transcript whisper.cpp would have made. */
@@ -122,7 +147,7 @@ async function storeTranscript(speaker: SyntheticSpeaker, path: string): Promise
     language: 'en',
     source: 'whisper-cpp',
     model: 'demo',
-    modelKey: 'demo',
+    modelKey: SCRIPT_MODEL_KEY,
     requestedLanguage: 'en',
     sourceSize: source.size,
     sourceMtimeMs: source.mtimeMs,
