@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 
 interface ShortcutHandlers {
-  onUndo?: () => void;
-  onRedo?: () => void;
+  /** `isRepeat` while the key is held down. */
+  onUndo?: (isRepeat: boolean) => void;
+  onRedo?: (isRepeat: boolean) => void;
   onSnapshot?: () => void;
   onEscape?: () => void;
   onNewOp?: () => void;
@@ -55,12 +56,12 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
 
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey && h.onUndo) {
         e.preventDefault();
-        h.onUndo();
+        h.onUndo(e.repeat);
         return;
       }
       if (mod && e.key.toLowerCase() === 'z' && e.shiftKey && h.onRedo) {
         e.preventDefault();
-        h.onRedo();
+        h.onRedo(e.repeat);
         return;
       }
       if (mod && e.key.toLowerCase() === 's' && !e.shiftKey && h.onSnapshot) {

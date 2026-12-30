@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -36,4 +36,30 @@ describe('clip <command> --help', () => {
     },
     20_000,
   );
+
+  it('restores a snapshot named like the flag when it comes after --', async () => {
+    const run = (...args: string[]) =>
+      execa(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
+        env: { MAKEMYCLIP_WORKSPACE: workspace },
+        timeout: 15_000,
+      });
+    await run('snapshot', 'first');
+    await rename(
+      join(workspace, 'snapshots', 'first.json'),
+      join(workspace, 'snapshots', '-h.json'),
+    );
+    const { stdout } = await run('undo', '--', '-h');
+    expect(JSON.parse(stdout)).toEqual({ restoredFrom: '-h', entryCount: 0 });
+  }, 20_000);
+
+  it('refuses a name that only starts like a command', async () => {
+    const { stdout, stderr, exitCode } = await execa(
+      process.execPath,
+      ['--import', 'tsx', 'src/cli.ts', 'ui ', '-h'],
+      { env: { MAKEMYCLIP_WORKSPACE: workspace }, reject: false, timeout: 15_000 },
+    );
+    expect(exitCode).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('Unknown command');
+  }, 20_000);
 });

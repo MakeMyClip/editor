@@ -26,6 +26,8 @@ export function useTimeline(
   intervalMs = 2000,
 ): {
   composition: Composition;
+  /** False while `composition` is only a stand-in for the timeline. */
+  isLoaded: boolean;
   loading: boolean;
   error: string | null;
   missing: boolean;
@@ -41,19 +43,26 @@ export function useTimeline(
   const wanted = useRef(timeline);
   wanted.current = timeline;
 
+  // An answer can overtake an earlier one, which is then out of date.
+  const asked = useRef(0);
+  const shown = useRef(0);
+
   const load = useCallback(async () => {
+    const turn = ++asked.current;
+    const isOutdated = () => wanted.current !== timeline || turn < shown.current;
     try {
       const res = await fetch(withTimeline('/api/timeline', timeline));
-      if (wanted.current !== timeline) return;
+      if (isOutdated()) return;
       setMissingTimeline(res.status === 404 ? timeline : null);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as { document: Composition };
-      if (wanted.current !== timeline) return;
+      if (isOutdated()) return;
+      shown.current = turn;
       setLoaded({ timeline, doc: json.document });
       setError(null);
       setLoading(false);
     } catch (err) {
-      if (wanted.current !== timeline) return;
+      if (isOutdated()) return;
       setError(err instanceof Error ? err.message : String(err));
       setLoading(false);
     }
@@ -65,6 +74,13 @@ export function useTimeline(
     return () => window.clearInterval(timer);
   }, [intervalMs, load]);
 
-  const composition = loaded?.timeline === timeline ? loaded.doc : EMPTY;
-  return { composition, loading, error, missing: missingTimeline === timeline, refresh: load };
+  const isLoaded = loaded?.timeline === timeline;
+  return {
+    composition: isLoaded ? loaded.doc : EMPTY,
+    isLoaded,
+    loading,
+    error,
+    missing: missingTimeline === timeline,
+    refresh: load,
+  };
 }

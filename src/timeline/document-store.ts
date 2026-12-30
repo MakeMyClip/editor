@@ -398,8 +398,13 @@ export async function applyVerbs(
 
 /** Undo the most recent recorded edit (apply its inverse), moving the op-log
  *  cursor back. `undone: false` when there is nothing to undo; `blocked` then
- *  says the history goes on but this version can't read its next step. */
-export async function undoLastDocOp(timeline: string = MAIN_TIMELINE): Promise<{
+ *  says the history goes on but this version can't read its next step. With
+ *  `expectedRev`, a timeline another writer has moved past that revision throws
+ *  `CompositionConflictError`, so their edit isn't undone in place of yours. */
+export async function undoLastDocOp(
+  timeline: string = MAIN_TIMELINE,
+  opts?: { expectedRev?: number },
+): Promise<{
   undone: boolean;
   blocked: boolean;
   doc: Composition;
@@ -407,6 +412,9 @@ export async function undoLastDocOp(timeline: string = MAIN_TIMELINE): Promise<{
 }> {
   let blocked = false;
   const committed = await commitDocAndLog(timeline, false, (current, log) => {
+    if (opts?.expectedRev !== undefined && current.rev !== opts.expectedRev) {
+      throw new CompositionConflictError(opts.expectedRev, current.rev);
+    }
     const step = undoLog(log);
     blocked = isUndoBlocked(log);
     if (!step) return null;

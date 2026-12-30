@@ -521,16 +521,27 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     }
   });
 
-  /** POST /api/timeline/undo — undo the most recent document edit (op-log). */
+  /**
+   * POST /api/timeline/undo — undo the most recent document edit (op-log). With
+   * `?rev=`, 409 when the timeline is no longer at that revision, so an edit the
+   * caller hasn't seen stays.
+   */
   app.post('/api/timeline/undo', async (c) => {
-    const { undone, label } = await undoLastDocOp(timelineOf(c));
-    return c.json({ undone, label: label ?? null });
+    const rev = z.coerce.number().int().min(0).optional().safeParse(c.req.query('rev'));
+    if (!rev.success) return c.json({ error: 'rev must be a whole number.' }, 400);
+    try {
+      const { undone, label, doc } = await undoLastDocOp(timelineOf(c), { expectedRev: rev.data });
+      return c.json({ undone, label: label ?? null, rev: doc.rev });
+    } catch (err) {
+      if (err instanceof CompositionConflictError) return c.json({ error: err.message }, 409);
+      throw err;
+    }
   });
 
   /** POST /api/timeline/redo — redo the most recently undone document edit. */
   app.post('/api/timeline/redo', async (c) => {
-    const { redone, label } = await redoDocOp(timelineOf(c));
-    return c.json({ redone, label: label ?? null });
+    const { redone, label, doc } = await redoDocOp(timelineOf(c));
+    return c.json({ redone, label: label ?? null, rev: doc.rev });
   });
 
   /** GET /api/timeline/history — undo/redo availability for the doc op-log. */
