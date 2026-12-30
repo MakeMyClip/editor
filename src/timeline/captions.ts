@@ -293,6 +293,9 @@ export async function planCaptions(
   // The margins are made for what is drawn, the options included.
   const { margin: presetMargin, ...lookStyle } = look?.style ?? {};
   const style = defaultCaptionStyle(comp, { ...lookStyle, ...request.style }, presetMargin);
+  // On a track with a name of its own, a margin tells captions from titles, so
+  // they carry one even when it's what text without one keeps.
+  if (trackId !== DEFAULT_CAPTION_TRACK) style.margin ??= { x: TEXT_EDGE_PX, y: TEXT_EDGE_PX };
   // A pop draws the line larger at first, and a highlight box widens the
   // gaps between words, which the line must fit too.
   const maxWidth = captionWidthBudget(comp, style) / popGrowth(style);

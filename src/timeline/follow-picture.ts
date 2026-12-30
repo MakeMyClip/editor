@@ -76,12 +76,19 @@ interface Piece {
 }
 
 interface SpokenWord {
-  clipId: string;
+  /** The clip it is said on. With a split in the middle of it, the one that
+   *  plays most of it, then the one it starts on. */
+  clipIds: string[];
   index: number;
-  text: string;
+  said: string;
   startSec: number;
-  /** The caption has another word in its place. */
-  isReworded?: boolean;
+}
+
+/** A spoken word as a caption shows it. */
+interface CaptionWord extends SpokenWord {
+  text: string;
+  /** The space the caption has before it. */
+  space: string;
 }
 
 /** The source ranges a cut op takes out of its clip. */
@@ -139,22 +146,14 @@ export async function followPicture(
     endSec: pictureEndSec(after, overlays),
     fps: before.fps,
   };
-  const captionTracks = new Map<string, boolean>();
-  const holdsCaptions = async (track: Track): Promise<boolean> => {
-    const known = captionTracks.get(track.id);
-    if (known !== undefined) return known;
-    const isCaptions = await isCaptionTrack(track, picture.clips, speech);
-    captionTracks.set(track.id, isCaptions);
-    return isCaptions;
-  };
 
   const left: TextClip[] = [];
   const gone: TextClip[] = [];
   const cutShort: TextClip[] = [];
   const unmatched: TextClip[] = [];
+  const quoting: TextClip[] = [];
   const inPause: TextClip[] = [];
   for (const track of isUntouched ? [] : overlays) {
-    const isCaptions = await holdsCaptions(track);
     const change: CompositionOp = {
       op: 'updateClips',
       trackId: track.id,
@@ -164,7 +163,8 @@ export async function followPicture(
     };
     for (const text of track.clips) {
       if (text.kind !== 'text') continue;
-      const followed = await followText(text, isCaptions, footage, speech, mintId);
+      const isOwn = !isCaption(track, text);
+      const followed = await followText(text, track, footage, speech, mintId);
       if (followed === 'left') left.push(text);
       if (followed === 'left' || !followed) continue;
       const [first] = followed.clips;
@@ -181,8 +181,9 @@ export async function followPicture(
       const kept = followed.clips.reduce((sum, c) => sum + c.durationSec, 0);
       if (followed.isInPause) inPause.push(text);
       if (followed.mayShowCutWords) unmatched.push(text);
-      if (!isCaptions && !first) gone.push(text);
-      else if (!isCaptions && kept < text.durationSec / 2) cutShort.push(text);
+      if (followed.quotesCutWords) quoting.push(text);
+      if (isOwn && !first) gone.push(text);
+      else if (isOwn && kept < text.durationSec / 2) cutShort.push(text);
     }
     if (change.remove.length + change.move.length > 0) plan.ops.push(change);
   }
@@ -201,6 +202,11 @@ export async function followPicture(
       `Captions that may still show words the edit cut, since their text doesn't match the transcript: ${names}. Correct them with edit_text.`,
   );
   warn(
+    quoting,
+    (names) =>
+      `Text that quotes words the edit cut, left as written: ${names}. Change it with edit_text, or remove it.`,
+  );
+  warn(
     inPause,
     (names) =>
       `Captions removed with the pause the transcript puts them in: ${names}. If their words can still be heard, add them back with add_text.`,
@@ -214,16 +220,15 @@ export async function followPicture(
   for (const clip of picture.clips) {
     const added = await speech.addedTo(clip);
     if (!added) continue;
-    for (const track of overlays) {
-      const isOver = track.clips.some(
-        (c) => overlapSec(c, clip.startSec, clipEndSec(clip)) > EDGE_SEC,
-      );
-      if (!isOver || !(await holdsCaptions(track))) continue;
-      plan.warnings.push(
-        `Clip "${clip.id}" now plays words that have no caption yet (${JSON.stringify(added)}). Make the captions again (caption_speech without a clipId).`,
-      );
-      break;
-    }
+    const isCaptioned = overlays.some((track) =>
+      track.clips.some(
+        (c) => isCaption(track, c) && overlapSec(c, clip.startSec, clipEndSec(clip)) > EDGE_SEC,
+      ),
+    );
+    if (!isCaptioned) continue;
+    plan.warnings.push(
+      `Clip "${clip.id}" now plays words that have no caption yet (${JSON.stringify(added)}). Make the captions again (caption_speech without a clipId).`,
+    );
   }
   return plan;
 }
@@ -340,6 +345,8 @@ interface Followed {
   isMoved: boolean;
   isShortened: boolean;
   mayShowCutWords: boolean;
+  /** It isn't a caption, and says words that were cut. */
+  quotesCutWords: boolean;
   /** Its words count as heard, but the pause they were timed in is cut. */
   isInPause: boolean;
 }
@@ -350,11 +357,12 @@ interface Followed {
  *  user's own line. */
 async function followText(
   text: TextClip,
-  isCaption: boolean,
+  track: Track,
   { pictures, pieces, added, endSec: pictureEnd, fps }: Footage,
   speech: SpeechReader,
   mintId: () => string,
 ): Promise<Followed | 'left' | null> {
+  const isSpeech = isCaption(track, text);
   const start = text.startSec;
   const end = clipEndSec(text);
   let under = pictures
@@ -382,7 +390,7 @@ async function followText(
   let hasNextLeft = false;
   if (isShared) {
     if (stays(over())) return null;
-    const owner = isCaption ? await speech.speaker(text, under) : null;
+    const owner = isSpeech ? await speech.speaker(text, under) : null;
     if (!owner) return 'left';
     hasNextLeft = under.some(
       (c) => Math.abs(c.startSec - clipEndSec(owner)) < EDGE_SEC && !stillFollows(owner, c, pieces),
@@ -398,38 +406,37 @@ async function followText(
     // A new clip in the place of the old, such as a card's background in
     // another color, keeps the text.
     if (
-      !isCaption &&
+      !isSpeech &&
       added.some((c) => c.startSec < start + EDGE_SEC && clipEndSec(c) > end - EDGE_SEC)
     ) {
       return null;
     }
-    const said = isCaption ? await speech.read(text, under) : null;
+    const read = isSpeech ? await speech.read(text, under) : null;
     return {
       clips: [],
       isRigid: false,
       isMoved: false,
       isShortened: false,
       mayShowCutWords: false,
-      isInPause: said?.words.some(speech.isHeard) ?? false,
+      quotesCutWords: false,
+      isInPause: read?.some((w) => speech.heardOn(w) !== undefined) ?? false,
     };
   }
 
   const runs = togetherRuns(kept);
   const isCut =
-    isCaption && under.some((c) => lost(c, kept, start, end) && speech.isCutUnder(c, start, end));
-  const read = isCaption && (isCut || runs.length > 1) ? await speech.read(text, under) : null;
-  const words = (read?.words ?? []).map((w) => {
-    const piece = pieceSaying(w, kept) ?? last;
-    return { ...w, run: speech.isHeard(w) ? runs.find((r) => r.includes(piece)) : undefined };
+    isSpeech && under.some((c) => lost(c, kept, start, end) && speech.isCutUnder(c, start, end));
+  const read = isSpeech && (isCut || runs.length > 1) ? await speech.read(text, under) : null;
+  const words = (read ?? []).map((w) => {
+    const clipId = speech.heardOn(w);
+    const piece = clipId && (pieceSaying(w, clipId, kept) ?? last);
+    return { ...w, run: piece ? runs.find((r) => r.includes(piece)) : undefined };
   });
-  // Side by side, words that aren't the ones said may be in another order or
-  // another language, so which of them to take out can't be told.
   const isRead =
     read !== null &&
-    words.every((w, i) => {
-      const next = words[i + 1];
-      return !w.isReworded || !next?.isReworded || w.run === next.run;
-    });
+    words.every((w, i) =>
+      words.every((v, j) => j >= i || w.run === v.run || !isMixedUp(words, j, i)),
+    );
   if (runs.length > 1 && !isRead) return 'left';
 
   const isCutHere = isRead && words.some((w) => !w.run);
@@ -469,7 +476,7 @@ async function followText(
     };
     if (isStartCut) delete clip.popStartSec;
     const isWholeText = !isRead || own.length === words.length;
-    if (!isWholeText) clip.text = joinWords(own.map((w) => w.text));
+    if (!isWholeText) clip.text = spell(own, words);
     const timings = text.words;
     if (isWholeText && isSameLength && run.every((p) => Math.abs(p.shift - from.shift) < 1e-9)) {
       clips.push({ ...text, id: clip.id, startSec: clip.startSec });
@@ -492,10 +499,13 @@ async function followText(
     clips.push(clip);
   }
   const mayShowCutWords = isCut && !isRead;
+  // A name on a card isn't a quote, though it is said too.
+  const quotesCutWords =
+    !isSpeech && track.id !== CARD_TRACK && (await speech.isQuoteCut(text, under));
   const only = clips.length === 1 ? clips[0] : undefined;
   const isSame =
     only?.startSec === start && only.durationSec === text.durationSec && only.text === text.text;
-  if (isSame && !mayShowCutWords) return null;
+  if (isSame && !mayShowCutWords && !quotesCutWords) return null;
   const length = clips.reduce((sum, c) => sum + c.durationSec, 0);
   return {
     clips,
@@ -503,14 +513,15 @@ async function followText(
     isMoved: only === undefined || Math.abs(only.startSec - start) > EDGE_SEC,
     isShortened: isCutHere || clips.length > 1 || length < text.durationSec - 2 * EDGE_SEC,
     mayShowCutWords,
+    quotesCutWords,
     isInPause: false,
   };
 }
 
-/** The piece of its own clip a word is said in. Its time rounds to the
- *  millisecond, so it can sit just before the piece it starts. */
-function pieceSaying(word: SpokenWord, pieces: Piece[]): Piece | undefined {
-  const own = pieces.filter((p) => p.clipId === word.clipId);
+/** The piece of a clip a word is said in. Its time rounds to the millisecond,
+ *  so it can sit just before the piece it starts. */
+function pieceSaying(word: SpokenWord, clipId: string, pieces: Piece[]): Piece | undefined {
+  const own = pieces.filter((p) => p.clipId === clipId);
   return own.find((p) => word.startSec < p.to - EDGE_SEC) ?? own.at(-1);
 }
 
@@ -567,19 +578,53 @@ function at(pieces: Piece[], sec: number): number {
 
 // ─── the words of a caption ──────────────────────────────────────────────────
 
+/** Whether two words of a caption may stand for each other's speech, so one
+ *  can't be taken out without the other. */
+function isMixedUp(words: CaptionWord[], i: number, j: number): boolean {
+  const [a, b] = [words[i] as CaptionWord, words[j] as CaptionWord];
+  const isReworded = (w: CaptionWord): boolean => !isSameWord(w.text, w.said);
+  // Next to each other, two that aren't the ones said may be in another order
+  // or another language; two written as one ("YouTube") can't be parted.
+  if (j === i + 1) {
+    if (isReworded(a) && isReworded(b)) return true;
+    if (b.space === '' && joinWords([a.text, b.text]) !== a.text + b.text) return true;
+  }
+  return (
+    (isReworded(a) && isSameWord(a.text, b.said)) || (isReworded(b) && isSameWord(b.text, a.said))
+  );
+}
+
+function isSameWord(a: string, b: string): boolean {
+  return a === b || (normalizeWord(a) !== '' && normalizeWord(a) === normalizeWord(b));
+}
+
+/** The words a caption keeps, spaced as it had them. */
+function spell(kept: (CaptionWord & { i: number })[], words: CaptionWord[]): string {
+  let out = '';
+  for (const [k, word] of kept.entries()) {
+    const previous = kept[k - 1];
+    const spaces = words.slice(previous ? previous.i + 1 : word.i, word.i + 1).map((w) => w.space);
+    // A line break beside a word taken out still breaks the line there.
+    const space = spaces.find((s) => s.includes('\n')) || word.space || spaces.find(Boolean) || '';
+    if (!previous) out = word.text;
+    else if (space !== '' || word.i === previous.i + 1) out += space + word.text;
+    else out = joinWords([out, word.text]);
+  }
+  return out;
+}
+
 interface SpeechReader {
-  /** A caption's words as the transcript has them, or null when its text
-   *  isn't what is said there. Unless `isExact`, a corrected one counts. */
-  read: (
-    text: TextClip,
-    under: Clip[],
-    options?: { isExact?: boolean },
-  ) => Promise<{ words: SpokenWord[] } | null>;
+  /** The words said that a caption shows, or null when its text isn't what is
+   *  said there. One with a word corrected counts. */
+  read: (text: TextClip, under: Clip[]) => Promise<CaptionWord[] | null>;
+  /** Whether a text quotes what was said under it, and no longer is. */
+  isQuoteCut: (text: TextClip, under: Clip[]) => Promise<boolean>;
   /** Which of several overlapping clips says a caption's text. */
   speaker: (text: TextClip, under: Clip[]) => Promise<Clip | null>;
   /** Whether more than a pause was cut from a clip between two times. */
   isCutUnder: (clip: Clip, from: number, to: number) => boolean;
-  isHeard: (word: SpokenWord) => boolean;
+  /** The clip a word is still heard on after the edit. */
+  heardOn: (word: SpokenWord) => string | undefined;
   /** What a clip says now that it didn't before, from its longer window. */
   addedTo: (clip: Clip) => Promise<string | null>;
 }
@@ -640,7 +685,12 @@ function speechReader(
       clip,
       transcript,
       words: clipWords(transcript, clip, { anyOverlap: true }).map(
-        ({ index, text, startSec }): SpokenWord => ({ clipId: clip.id, index, text, startSec }),
+        ({ index, text, startSec }): SpokenWord => ({
+          clipIds: [clip.id],
+          index,
+          said: text,
+          startSec,
+        }),
       ),
       listed: new Set(clipWords(transcript, clip).map((w) => w.index)),
       playedNow: now(true),
@@ -650,46 +700,47 @@ function speechReader(
     return loaded;
   };
 
-  const wordsNear = async (text: TextClip, under: Clip[]): Promise<SpokenWord[]> => {
+  const wordsNear = async (text: TextClip, under: Clip[]): Promise<SpokenWord[]> =>
+    wordsBetween(under, text.startSec - NEARBY_SEC, clipEndSec(text) + NEARBY_SEC);
+  const wordsBetween = async (clips: Clip[], from: number, to: number): Promise<SpokenWord[]> => {
     const words: SpokenWord[] = [];
     let previous: { mediaId: string; index: number } | undefined;
-    for (const clip of under) {
+    for (const clip of clips) {
       const loaded = await load(clip);
       for (const w of loaded?.words ?? []) {
-        if (
-          w.startSec < text.startSec - NEARBY_SEC ||
-          w.startSec >= clipEndSec(text) + NEARBY_SEC
-        ) {
+        if (w.startSec < from || w.startSec >= to) continue;
+        const mediaId = loaded?.clip.mediaId ?? '';
+        const last = words.at(-1);
+        // A word said across a split is on both clips.
+        if (previous?.mediaId === mediaId && previous.index === w.index) {
+          if (last?.index === w.index && loaded?.listed.has(w.index)) last.clipIds.unshift(clip.id);
           continue;
         }
-        const mediaId = loaded?.clip.mediaId ?? '';
-        // A word said across a split is on both clips.
-        if (previous?.mediaId === mediaId && previous.index === w.index) continue;
         previous = { mediaId, index: w.index };
-        const last = words.at(-1);
-        if (last && isClosingMark(w.text)) last.text += w.text;
-        else words.push({ ...w });
+        if (last && isClosingMark(w.said)) last.said += w.said;
+        else words.push({ ...w, clipIds: [...w.clipIds] });
       }
     }
     return words;
   };
+  const isListed = ({ clipIds, index }: SpokenWord): boolean =>
+    clipIds.some((id) => said.get(id)?.listed.has(index));
+  const heardOn = ({ clipIds, index }: SpokenWord): string | undefined =>
+    clipIds.find((clipId) => {
+      const loaded = said.get(clipId);
+      if (!loaded) return true;
+      // A word that runs on from the clip before isn't listed as this clip's.
+      return (loaded.listed.has(index) ? loaded.listedNow : loaded.playedNow).has(index);
+    });
   /** The stretch of words that spells the text, the one nearest its start. */
-  const spelledBy = (text: TextClip, words: SpokenWord[]): SpokenWord[] | null => {
-    const spelled = unspaced(text.text);
-    let best: SpokenWord[] | null = null;
+  const spelledBy = (text: TextClip, words: SpokenWord[]): CaptionWord[] | null => {
+    let best: CaptionWord[] | null = null;
     let bestGap = Number.POSITIVE_INFINITY;
     for (let i = 0; i < words.length; i++) {
-      let length = 0;
-      let j = i;
-      while (j < words.length && length < spelled.length) {
-        const part = unspaced((words[j] as SpokenWord).text);
-        if (!spelled.startsWith(part, length)) break;
-        length += part.length;
-        j++;
-      }
       const gap = Math.abs((words[i] as SpokenWord).startSec - text.startSec);
-      if (length === spelled.length && gap < bestGap) {
-        best = words.slice(i, j);
+      const spelled = gap < bestGap ? spelledFrom(text.text, words.slice(i)) : null;
+      if (spelled) {
+        best = spelled;
         bestGap = gap;
       }
     }
@@ -697,26 +748,43 @@ function speechReader(
   };
 
   return {
-    read: async (text, under, { isExact = false } = {}) => {
+    read: async (text, under) => {
       const near = await wordsNear(text, under);
-      const spelled = spelledBy(text, near);
-      if (spelled) return { words: spelled };
-      if (isExact) return null;
-      // A caption with a word corrected still has one word for each said.
-      const shown = text.text.split(/\s+/u).filter(Boolean);
       const own = near.filter(
         (w) =>
-          said.get(w.clipId)?.listed.has(w.index) &&
+          isListed(w) &&
           w.startSec >= text.startSec - EDGE_SEC &&
           w.startSec < clipEndSec(text) - EDGE_SEC,
       );
+      // Of a word said twice, the caption may show the one that is left.
+      const isHeard = (w: SpokenWord): boolean => heardOn(w) !== undefined;
+      const spelled = spelledBy(text, own.filter(isHeard)) ?? spelledBy(text, near);
+      if (spelled) return spelled;
+      // A caption with a word corrected still has one word for each said.
+      const shown = [...text.text.matchAll(/(\s*)(\S+)/gu)];
       if (own.length === 0 || own.length !== shown.length) return null;
-      return {
-        words: own.map((w, i) => {
-          const word = shown[i] as string;
-          return { ...w, text: word, isReworded: normalizeWord(word) !== normalizeWord(w.text) };
-        }),
-      };
+      return own.map((w, i) => {
+        const [, space = '', word = ''] = shown[i] ?? [];
+        return { ...w, text: word, space };
+      });
+    },
+    isQuoteCut: async (text, under) => {
+      const quote = normalizeWord(text.text);
+      const words = await wordsBetween(under, text.startSec - NEARBY_SEC, Number.POSITIVE_INFINITY);
+      const isSaid = (words: SpokenWord[]): boolean =>
+        words.some((w, i) => {
+          if (w.startSec >= clipEndSec(text)) return false;
+          let said = '';
+          for (const word of words.slice(i)) {
+            said += normalizeWord(word.said);
+            if (said.length >= quote.length || !quote.startsWith(said)) break;
+          }
+          return said === quote;
+        });
+      // A line said twice is still said when one of its takes is cut.
+      return (
+        quote !== '' && isSaid(words) && !isSaid(words.filter((w) => heardOn(w) !== undefined))
+      );
     },
     speaker: async (text, under) => {
       const speakers: Clip[] = [];
@@ -734,12 +802,7 @@ function speechReader(
         (w) => w.sourceInSec < start + 1e-6 && w.sourceOutSec > end - 1e-6,
       );
     },
-    isHeard: ({ clipId, index }) => {
-      const loaded = said.get(clipId);
-      if (!loaded) return true;
-      // A word that runs on from the clip before isn't listed as this clip's.
-      return (loaded.listed.has(index) ? loaded.listedNow : loaded.playedNow).has(index);
-    },
+    heardOn,
     addedTo: async (clip) => {
       const old = windowOf(clip);
       const isLonger = windowsNow(clip).some(
@@ -757,26 +820,35 @@ function speechReader(
   };
 }
 
-/** Whether a text track holds captions. One with a name of its own does when
- *  most of its text is said as it comes up. */
-async function isCaptionTrack(
-  track: Track,
-  pictures: Clip[],
-  speech: SpeechReader,
-): Promise<boolean> {
-  if (track.id === CARD_TRACK || track.id === HOOK_TRACK) return false;
-  if (track.id === DEFAULT_CAPTION_TRACK) return true;
-  let spoken = 0;
-  for (const text of track.clips) {
-    if (text.kind !== 'text') continue;
-    if (text.words) return true;
-    const under = pictures.filter(
-      (clip) => overlapSec(clip, text.startSec, clipEndSec(text)) > EDGE_SEC,
-    );
-    const said = (await speech.read(text, under, { isExact: true }))?.words[0];
-    if (said && Math.abs(said.startSec - text.startSec) <= HOLD_SEC + NEARBY_SEC) spoken++;
+/** A text as the words that spell it from the first of them on, whatever the
+ *  spaces between them, or null when they don't. */
+function spelledFrom(text: string, words: SpokenWord[]): CaptionWord[] | null {
+  const spelled: CaptionWord[] = [];
+  const end = text.trimEnd().length;
+  let from = 0;
+  for (const word of words) {
+    if (from >= end) break;
+    const start = from + (text.slice(from).length - text.slice(from).trimStart().length);
+    let to = start;
+    for (const char of unspaced(word.said)) {
+      while (/\s/u.test(text.charAt(to))) to++;
+      if (!text.startsWith(char, to)) return null;
+      to += char.length;
+    }
+    spelled.push({ ...word, text: text.slice(start, to), space: text.slice(from, start) });
+    from = to;
   }
-  return spoken >= track.clips.length / 2;
+  return from >= end && spelled.length > 0 ? spelled : null;
+}
+
+/** Whether a text is a caption. On a track with a name of its own, what tells
+ *  is the word timings or the margin that captions are made with: a title can
+ *  quote a line as it is said too, but it's the user's own. */
+function isCaption(track: Track, text: Clip): boolean {
+  if (text.kind !== 'text' || track.id === CARD_TRACK || track.id === HOOK_TRACK) return false;
+  if (track.id === DEFAULT_CAPTION_TRACK || text.words) return true;
+  // Card and hook lines moved to another track have a baseline too.
+  return text.style.margin !== undefined && text.style.baselineY === undefined;
 }
 
 function unspaced(text: string): string {

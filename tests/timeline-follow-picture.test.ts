@@ -365,6 +365,74 @@ describe('captions follow a cut', () => {
     expect(ctx.warnings.filter((w) => /[Cc]aption/.test(w))).toEqual([]);
   });
 
+  it('keeps a word said across a split when the first piece goes, as a trim does', async () => {
+    // "two" is said from 0.4 to 0.8 s.
+    const split = applyOps(await captioned(), [
+      { op: 'splitClip', clipId: 'a', atSec: 0.5, newClipId: 'a2' },
+    ]);
+    const removed = await edit(split, [
+      { verb: 'remove', clipId: 'a' },
+      { verb: 'move', clipId: 'a2', startSec: 0 },
+    ]);
+    const trimmed = await edit(await captioned(), [
+      { verb: 'trim', clipId: 'a', sourceInSec: 0.5 },
+    ]);
+    expect(shown(removed)[0]).toBe('two um three. 0-1.5');
+    expect(shown(trimmed)[0]).toBe(shown(removed)[0]);
+  });
+
+  it('keeps two words written as one when another word is cut', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'setText', clipId: 'cap1', text: 'onetwo um\nthree.' },
+    ]);
+    expect(texts(await edit(before, [cutWords(2)]))[0]?.text).toBe('onetwo\nthree.');
+
+    // Half of it can't be taken out.
+    const ctx = context();
+    const after = await edit(before, [cutWords(0)], ctx);
+    expect(texts(after)[0]?.text).toBe('onetwo um\nthree.');
+    expect(ctx.warnings.join(' ')).toMatch(/may still show words .*\(cap1\)/);
+  });
+
+  it('keeps the line break beside a word that was cut', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'setText', clipId: 'cap1', text: 'one two\num three.' },
+    ]);
+    expect(texts(await edit(before, [cutWords(2)]))[0]?.text).toBe('one two\nthree.');
+  });
+
+  it('keeps a word said twice that the caption shows once, whichever one is cut', async () => {
+    const spoken = new Map([[A, transcriptOf(A, 'I I think so. | four five six seven.')]]);
+    const comp = recording();
+    const plan = await planCaptions(comp, { clipId: 'a', maxWords: 4 }, (id) =>
+      context(spoken).transcript(comp, id),
+    );
+    const id = plan.ops.flatMap((op) => (op.op === 'addClip' ? [op.clip.id] : []))[0] ?? '';
+    const before = applyOps(comp, [
+      ...plan.ops,
+      { op: 'setText', clipId: id, text: 'I think so.' },
+    ]);
+    for (const index of [0, 1]) {
+      const after = await edit(before, [cutWords(index)], context(spoken));
+      expect(texts(after)[0]?.text).toBe('I think so.');
+    }
+    // With both gone, so is the word.
+    const after = await edit(before, [cutWords(0, 1)], context(spoken));
+    expect(texts(after)[0]?.text).toBe('think so.');
+  });
+
+  it('leaves a caption with the same words in another order alone', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'setText', clipId: 'cap1', text: 'three. two um one' },
+    ]);
+    const ctx = context();
+    const after = await edit(before, [cutWords(0)], ctx);
+    expect(texts(after)[0]?.text).toBe('three. two um one');
+    expect(ctx.warnings.join(' ')).toMatch(/may still show words .*\(cap1\)/);
+    // The word cut sits where it was said.
+    expect(texts(await edit(before, [cutWords(2)]))[0]?.text).toBe('three. two one');
+  });
+
   it('is undone with the cut, to the same document', async () => {
     const before = withEndCard(await captioned());
     const ops = await lowerVerbs(before, [cutWords(2)], context());
@@ -644,13 +712,93 @@ describe('cards and other text follow the picture', () => {
     expect(ctx.warnings.filter((w) => /[Cc]aption/.test(w))).toEqual([]);
   });
 
+  const titled = (comp: Composition, text: string, durationSec: number): Composition =>
+    applyOps(comp, [
+      { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+      {
+        op: 'addClip',
+        trackId: 'titles',
+        clip: textClip({ id: 'title', text, startSec: 0, durationSec }),
+      },
+    ]);
+
+  it('leaves a title that quotes the speech as written, and says when its words are cut', async () => {
+    // Without captions, and though it quotes nearly all that is said.
+    const alone = await edit(recording(), [
+      { verb: 'remove', clipId: 'b' },
+      { verb: 'trim', clipId: 'a', sourceOutSec: 1.8 },
+    ]);
+    for (const comp of [await captioned(), alone]) {
+      for (const text of ['one two um three.', 'One two um', 'ONE TWO\nUM THREE']) {
+        const ctx = context();
+        const after = await edit(titled(comp, text, 1.6), [cutWords(2)], ctx);
+        expect(shown(after, 'titles')).toEqual([`${text} 0-1.2`]);
+        expect(ctx.warnings.join(' ')).toMatch(/quotes words the edit cut.*\(title\)/);
+      }
+
+      const gone = context();
+      const after = await edit(titled(comp, 'one two', 0.8), [cutWords(0, 1)], gone);
+      expect(shown(after, 'titles')).toEqual([]);
+      expect(gone.warnings.join(' ')).toMatch(/removed with the picture under it: "one two"/);
+    }
+  });
+
+  it('says nothing of a title whose line is still said by another take', async () => {
+    const spoken = new Map([[A, transcriptOf(A, 'this is it. this is it. so here')]]);
+    const cut = async (fromIndex: number, toIndex: number): Promise<string> => {
+      const ctx = context(spoken);
+      const after = await edit(
+        titled(recording(), 'This is it', 2.4),
+        [cutWords(fromIndex, toIndex)],
+        ctx,
+      );
+      expect(texts(after, 'titles')[0]?.text).toBe('This is it');
+      return ctx.warnings.join(' ');
+    };
+    expect(await cut(0, 2)).not.toMatch(/quotes/);
+    expect(await cut(3, 5)).not.toMatch(/quotes/);
+    // What is left of the two makes one.
+    expect(await cut(1, 3)).not.toMatch(/quotes/);
+    expect(await cut(2, 5)).toMatch(/quotes words the edit cut/);
+  });
+
+  it("says nothing of a card's name when the words that say it are cut", async () => {
+    const named = applyOps(await captioned(), [
+      { op: 'addTrack', track: videoTrack({ id: 'cards' }) },
+      {
+        op: 'addClip',
+        trackId: 'cards',
+        clip: textClip({ id: 'name', text: 'One Two', startSec: 0, durationSec: 3 }),
+      },
+    ]);
+    const ctx = context();
+    expect(shown(await edit(named, [cutWords(0, 1)], ctx), 'cards')).toEqual(['One Two 0-2.2']);
+    expect(ctx.warnings).toEqual([]);
+  });
+
   it('takes captions on a track with a name of its own along like any others', async () => {
-    const comp = recording();
-    const plan = await planCaptions(comp, { maxWords: 4, track: 'subs' }, (id) =>
-      context().transcript(comp, id),
-    );
-    const after = await edit(applyOps(comp, plan.ops), [cutWords(2)]);
-    expect(texts(after, 'subs')[0]?.text).toBe('one two three.');
+    const on = async (comp: Composition, track: string, clipId: string): Promise<Composition> => {
+      const request = { maxWords: 4, track, clipId };
+      const plan = await planCaptions(comp, request, (id) => context().transcript(comp, id));
+      return applyOps(comp, plan.ops);
+    };
+    // On a wide canvas and a tall one, over part of the speech or beside
+    // captions on the usual track.
+    const tall = { ...recording(), width: 1080, height: 1920 };
+    const only = [await on(recording(), 'subs', 'a'), await on(tall, 'subs', 'a')];
+    const both = await on(await on(recording(), 'captions', 'b'), 'subs', 'a');
+    for (const before of [...only, both]) {
+      const ctx = context();
+      const after = await edit(before, [cutWords(2)], ctx);
+      expect(texts(after, 'subs')[0]?.text).toBe('one two three.');
+      expect(ctx.warnings).toEqual([]);
+
+      const id = texts(before, 'subs')[0]?.id ?? '';
+      const corrected = applyOps(before, [
+        { op: 'setText', clipId: id, text: 'One too, um three.' },
+      ]);
+      expect(texts(await edit(corrected, [cutWords(2)]), 'subs')[0]?.text).toBe('One too, three.');
+    }
   });
 
   it("keeps an end card's lines when its background is replaced in one edit", async () => {
@@ -696,5 +844,112 @@ describe('cards and other text follow the picture', () => {
       { verb: 'move', clipId: 'cap2', startSec: 1.7 },
     ]);
     expect(shown(after)[1]).toBe('four five six seven. 1.7-3.5');
+  });
+});
+
+describe('the same cut made two ways', () => {
+  /** Numbers from 0 to 1, the same for a seed every time. */
+  function randomOf(seed: number): () => number {
+    let state = seed * 7919;
+    return () => {
+      state = (state * 1103515245 + 12345) & 0x7fffffff;
+      return state / 0x7fffffff;
+    };
+  }
+
+  /** Words of any length, some with a pause after them. */
+  function speech(random: () => number): Transcript {
+    const words: Transcript['words'] = [];
+    let sec = 0;
+    for (let i = 0; i < 14; i++) {
+      const endSec = sec + 0.12 + random() * 0.5;
+      const round = (value: number): number => Math.round(value * 1000) / 1000;
+      words.push({ text: `word${i}`, startSec: round(sec), endSec: round(endSec) });
+      sec = endSec + (random() < 0.2 ? 0.3 + random() : 0);
+    }
+    return { ...SAID_A, words };
+  }
+
+  const REWRITES: ((words: string[], random: () => number) => string)[] = [
+    (words) => words.join(' '),
+    // One word corrected, two written as one, all of them in another order or
+    // another language, and one said twice.
+    (words, random) => words.with(Math.floor(random() * words.length), 'corrected').join(' '),
+    (words) => words.join(' ').replace(' ', ''),
+    (words) => words.toReversed().join(' '),
+    (words) => words.map((_, i) => `otra${i}`).join(' '),
+    (words) => [...words, words[0]].join(' '),
+  ];
+
+  it.each(Array.from({ length: 150 }, (_, i) => i + 1))('agrees, seed %i', async (seed) => {
+    const random = randomOf(seed);
+    const said = speech(random);
+    const lengthSec = Math.min(8, said.words.at(-1)?.endSec ?? 0);
+    const spoken = new Map([[A, said]]);
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: lengthSec }),
+      },
+    ]);
+    const plan = await planCaptions(comp, { maxWords: 1 + Math.floor(random() * 5) }, (id) =>
+      context(spoken).transcript(comp, id),
+    );
+    let before = applyOps(comp, plan.ops);
+    for (const caption of texts(before)) {
+      const rewrite = REWRITES[Math.floor(random() * REWRITES.length)] ?? REWRITES[0];
+      const text = rewrite?.(caption.text.split(' '), random) ?? caption.text;
+      before = applyOps(before, [{ op: 'setText', clipId: caption.id, text }]);
+    }
+
+    const [from = 0, to = 0] = [random(), random()]
+      .map((r) => Math.round((0.1 + r * (lengthSec - 0.2)) * 1000) / 1000)
+      .sort((x, y) => x - y);
+    const split = (clipId: string, atSec: number): CompositionVerb => ({
+      verb: 'split',
+      clipId,
+      atSec,
+    });
+    const cut = async (verbs: CompositionVerb[][]): Promise<[string[], string[]]> => {
+      const ctx = context(spoken);
+      let doc = before;
+      for (const step of verbs) {
+        const ids = doc.tracks[0]?.clips.map((c) => c.id) ?? [];
+        const named = step.map((v) =>
+          'clipId' in v && v.clipId ? { ...v, clipId: ids[Number(v.clipId)] ?? '' } : v,
+        ) as CompositionVerb[];
+        doc = await edit(doc, named, ctx);
+      }
+      return [shown(doc), ctx.warnings];
+    };
+
+    // Clips by their place on the track at each step.
+    const start = await cut([[{ verb: 'trim', clipId: '0', sourceInSec: from }]]);
+    expect(
+      await cut([
+        [split('0', from)],
+        [{ verb: 'remove', clipId: '0' }],
+        [{ verb: 'move', clipId: '0', startSec: 0 }],
+      ]),
+    ).toEqual(start);
+
+    const end = await cut([[{ verb: 'trim', clipId: '0', sourceOutSec: to }]]);
+    expect(await cut([[split('0', to)], [{ verb: 'remove', clipId: '1' }]])).toEqual(end);
+
+    if (to - from < 0.1) return;
+    const middle = await cut([
+      [split('0', from)],
+      [{ verb: 'trim', clipId: '1', sourceInSec: to }],
+    ]);
+    expect(
+      await cut([
+        [split('0', from)],
+        [split('1', to)],
+        [{ verb: 'remove', clipId: '1' }],
+        [{ verb: 'move', clipId: '1', startSec: from }],
+      ]),
+    ).toEqual(middle);
   });
 });
