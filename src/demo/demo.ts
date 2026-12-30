@@ -2,7 +2,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { listFilters } from '../ffmpeg/run.js';
+import { findTextFfmpeg } from '../ffmpeg/run.js';
 import { appendOp, atomicWriteFile } from '../session/store.js';
 import { applyVerbs, readComposition } from '../timeline/document-store.js';
 import { compileExport, runPlan } from '../timeline/run-plan.js';
@@ -27,7 +27,7 @@ export interface DemoResult {
   workspace: string;
   output: string;
   durationSec: number;
-  /** Titles of the steps left out because this FFmpeg can't draw text. */
+  /** Titles of the steps left out because no FFmpeg here can draw text. */
   skipped: string[];
   /** The browser editor, still running; the caller stops it. */
   server?: UiServer;
@@ -50,7 +50,7 @@ export class DemoInterruptedError extends Error {
  */
 export async function runDemo({ hasUi, print }: DemoOptions): Promise<DemoResult> {
   // Asked first, so a missing FFmpeg stops the demo before a browser opens.
-  const canDrawText = (await listFilters()).has('drawtext');
+  const canDrawText = (await findTextFfmpeg()) !== null;
   const workspace = await mkdtemp(join(tmpdir(), 'makemyclip-demo-'));
   // Everything below, the browser editor included, asks the environment for its workspace.
   process.env[WORKSPACE_ENV] = workspace;
@@ -124,7 +124,7 @@ async function storeTranscript(speaker: SyntheticSpeaker, path: string): Promise
   return transcript;
 }
 
-/** Export the timeline and log it, so the browser editor lists it under Outputs. */
+/** Export the timeline and log it, so the browser editor lists it. */
 async function render(output: string): Promise<{ output: string; durationSec: number }> {
   const comp = await readComposition();
   const plan = compileExport(comp, await confinedMediaMap(comp), output);
@@ -148,7 +148,7 @@ export function formatDemoReport({ output, durationSec, skipped }: DemoResult): 
   const lines = [`Done: ${output} (${durationSec.toFixed(1)} s)`];
   if (skipped.length > 0) {
     lines.push(
-      `Left out, because this FFmpeg can't draw text: ${skipped.map((s) => s.toLowerCase()).join(', ')}.`,
+      `Left out, because no FFmpeg here can draw text: ${skipped.map((s) => s.toLowerCase()).join(', ')}.`,
       `For the fix, run ${DOCTOR}, then run the demo again.`,
     );
   }

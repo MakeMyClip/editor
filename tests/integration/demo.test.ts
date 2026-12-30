@@ -7,12 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DemoInterruptedError, runDemo } from '../../src/demo/demo.js';
 import { DEMO_STEPS } from '../../src/demo/steps.js';
 import { probe } from '../../src/ffmpeg/probe.js';
-import { listFilters } from '../../src/ffmpeg/run.js';
+import { findTextFfmpeg } from '../../src/ffmpeg/run.js';
 import { readDocOpLog, undoLastDocOp } from '../../src/timeline/document-store.js';
 import { startUiServer } from '../../src/ui/server.js';
 
-// `clip demo` with real FFmpeg. CI's Linux build can't draw text, so there it
-// covers the demo with those steps left out.
+// `clip demo` with real FFmpeg. On Linux without an installed FFmpeg that draws
+// text, this covers the demo with those steps left out.
 const IS_CI = process.env.CI === 'true';
 
 vi.mock('../../src/ui/server.js', () => ({ startUiServer: vi.fn() }));
@@ -33,7 +33,7 @@ afterEach(async () => {
 
 describe.skipIf(!IS_CI)('clip demo', () => {
   it('makes and renders the sample edit, and leaves the user workspace alone', async () => {
-    const canDrawText = (await listFilters()).has('drawtext');
+    const canDrawText = (await findTextFfmpeg()) !== null;
     const printed: string[] = [];
 
     const result = await runDemo({ hasUi: false, print: (line) => printed.push(line) });

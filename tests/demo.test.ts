@@ -173,7 +173,7 @@ describe('formatDemoReport', () => {
   it('says why steps were left out and where the fix is', () => {
     const report = formatDemoReport({ ...result, skipped: ['Caption the speech'] });
 
-    expect(report).toContain("this FFmpeg can't draw text: caption the speech.");
+    expect(report).toContain('no FFmpeg here can draw text: caption the speech.');
     expect(report).toContain('For the fix, run npx -y @makemyclip/editor doctor');
   });
 });

@@ -629,7 +629,7 @@ async function main(argv: string[]): Promise<void> {
     process.stdout.write(formatDemoReport(result));
     if (result.server) {
       process.stdout.write(
-        `\nThe edit is still open at ${result.server.url} (demo.mp4 is under Outputs).\n`,
+        `\nThe edit is still open at ${result.server.url} (demo.mp4 plays there too).\n`,
       );
       keepServing(result.server);
     }
