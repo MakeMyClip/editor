@@ -225,7 +225,12 @@ export interface CaptionCue {
   startSec: number;
   endSec: number;
   /** Its words and when each is spoken, in timeline seconds. */
-  words: { text: string; startSec: number }[];
+  words: {
+    text: string;
+    startSec: number;
+    /** Its index in the transcript. */
+    index: number;
+  }[];
 }
 
 /**
@@ -281,6 +286,10 @@ export async function planCaptions(
   // end on a word said on across one, into the clip after.
   const splitEnds: number[] = [];
   const runOn: TextClip[] = [];
+  // The first and last words of each caption made now, so a word carried
+  // across a split is matched by the word itself, not a caption's whole text.
+  const firstWordOf = new Map<string, ClipWord>();
+  const lastWordOf = new Map<string, ClipWord>();
   const timedTranscripts = new Map<Transcript, Transcript>();
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript: original }) => {
     const transcript =
@@ -299,6 +308,7 @@ export async function planCaptions(
       Boolean(style.pop) &&
       (transcript.words[words.at(-1)?.index ?? -1]?.endSec ?? clip.sourceOutSec) >
         clip.sourceOutSec;
+    const wordByIndex = new Map(words.map((w) => [w.index, w]));
     return groupCaptions(
       words,
       clipEndSec(clip),
@@ -325,26 +335,39 @@ export async function planCaptions(
           (cue.words.length - 1) * wordGapPx(style),
         ),
       });
+      const firstWord = wordByIndex.get(cue.words[0]?.index ?? -1);
+      const lastWord = wordByIndex.get(cue.words.at(-1)?.index ?? -1);
+      if (firstWord) firstWordOf.set(caption.id, firstWord);
+      if (lastWord) lastWordOf.set(caption.id, lastWord);
       if (i === 0 && isFirstCarried) carried.push(caption);
       if (i === cues.length - 1 && isLastRunOn) runOn.push(caption);
       return { op: 'addClip', trackId, clip: caption };
     });
   });
-  // Where the caption before the split popped the same text in, the one after
-  // carries that pop on rather than popping again.
+  // Where the caption before the split popped the carried word in, the one
+  // after carries that pop on rather than popping again.
   const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
   const captionsNow = [...kept, ...addedClips];
   for (const caption of carried) {
-    const popped = captionsNow.find(
-      (c): c is TextClip =>
-        c.kind === 'text' &&
-        c !== caption &&
-        Boolean(c.style.pop && caption.style.pop) &&
-        c.text === caption.text &&
+    const carriedWord = firstWordOf.get(caption.id);
+    const popped = captionsNow.find((c): c is TextClip => {
+      if (
+        c.kind !== 'text' ||
+        c === caption ||
+        !c.style.pop ||
+        !caption.style.pop ||
         // A cue's end rounds down to the millisecond and its start to the
         // nearest one, so the two can sit a millisecond apart at a split.
-        Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
-    );
+        Math.abs(clipEndSec(c) - caption.startSec) >= 0.002
+      ) {
+        return false;
+      }
+      const lastWord = lastWordOf.get(c.id);
+      if (carriedWord && lastWord) {
+        return lastWord.index === carriedWord.index && lastWord.text === carriedWord.text;
+      }
+      return endsWithWord(c.text, carriedWord?.text ?? caption.text);
+    });
     if (popped) {
       caption.popStartSec = roundMs(popped.startSec + (popped.popStartSec ?? 0) - caption.startSec);
     }
@@ -358,9 +381,11 @@ export async function planCaptions(
     if (caption.kind !== 'text' || !caption.style.pop) continue;
     let origin: number | undefined;
     if (splitEnds.some((end) => Math.abs(end - caption.startSec) < 0.002)) {
-      const popped = runOn.find(
-        (c) => c.text === caption.text && Math.abs(clipEndSec(c) - caption.startSec) < 0.002,
-      );
+      const popped = runOn.find((c) => {
+        if (Math.abs(clipEndSec(c) - caption.startSec) >= 0.002) return false;
+        const runOnWord = lastWordOf.get(c.id);
+        return runOnWord ? startsWithWord(caption.text, runOnWord.text) : c.text === caption.text;
+      });
       if (popped) origin = popped.startSec + (popped.popStartSec ?? 0);
     } else {
       if (caption.popStartSec === undefined) continue;
@@ -369,7 +394,7 @@ export async function planCaptions(
       const oldOrigin = roundMs(caption.startSec + caption.popStartSec);
       const previous = repops.find(
         ({ caption: c }) =>
-          c.text === caption.text &&
+          sharesBoundaryWord(c.text, caption.text) &&
           Math.abs(clipEndSec(c) - caption.startSec) < 0.002 &&
           roundMs(c.startSec + (c.popStartSec ?? 0)) === oldOrigin,
       );
@@ -795,7 +820,7 @@ export function groupCaptions(
       startSec: roundMs(start),
       // Down, so a clip that ends between milliseconds still holds its caption.
       endSec: floorMs(end),
-      words: group.words.map((w) => ({ text: w.text, startSec: w.startSec })),
+      words: group.words.map((w) => ({ text: w.text, startSec: w.startSec, index: w.index })),
     });
   });
   return cues;
@@ -1224,6 +1249,37 @@ export function captionFonts(face: FontChoice = {}): CaptionFont {
     if (!widths.has(file)) widths.set(file, glyphWidthsOf(file) ?? undefined);
     return widths.get(file);
   };
+}
+
+/** Whether a caption starts or ends with the carried word. Latin and Cyrillic
+ *  words are separated by spaces in a caption; CJK words are joined directly. */
+function startsWithWord(text: string, word: string): boolean {
+  return (
+    text === word || text.startsWith(`${word} `) || (hasJoinedScript(word) && text.startsWith(word))
+  );
+}
+
+function endsWithWord(text: string, word: string): boolean {
+  return (
+    text === word || text.endsWith(` ${word}`) || (hasJoinedScript(word) && text.endsWith(word))
+  );
+}
+
+/** Whether the word at the end of one caption is the one the next starts with. */
+function sharesBoundaryWord(before: string, after: string): boolean {
+  const beforeWords = before.split(' ');
+  const afterWords = after.split(' ');
+  if (beforeWords.at(-1) === afterWords[0]) return true;
+  if (beforeWords.length > 1 || afterWords.length > 1) return false;
+  if (!hasJoinedScript(before) && !hasJoinedScript(after)) return false;
+  for (let n = Math.min(before.length, after.length); n > 0; n--) {
+    if (after.startsWith(before.slice(-n))) return true;
+  }
+  return false;
+}
+
+function hasJoinedScript(text: string): boolean {
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text);
 }
 
 function roundMs(sec: number): number {

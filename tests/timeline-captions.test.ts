@@ -1051,6 +1051,138 @@ describe('planCaptions', () => {
     ).toBeUndefined();
   });
 
+  it('carries a pop by the word a plain split runs through when captions hold more than one word', async () => {
+    // "dd." (1.5–2 s) runs across a split at 1.8 s; with two words per line the
+    // caption before the split says "cc dd." rather than "dd." alone.
+    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.8, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1.8, sourceOutSec: 3, startSec: 1.8 }),
+      },
+    ]);
+    const transcript = transcriptOf(M, [
+      word(0, 'aa', 0.2, 0.5),
+      word(1, 'bb', 0.5, 0.8),
+      word(2, 'cc', 0.8, 1.2),
+      word(3, 'dd.', 1.5, 2),
+    ]);
+    const plan = await planCaptions(
+      currentDoc,
+      { preset: 'one-word', maxWords: 2 },
+      lookup(new Map([[M, transcript]])),
+      counter(),
+    );
+    const captions = applyOps(currentDoc, plan.ops).tracks[1]?.clips ?? [];
+    expect(
+      captions.map((c) => [
+        c.kind === 'text' ? c.text : '',
+        c.startSec,
+        c.kind === 'text' && c.popStartSec,
+      ]),
+    ).toEqual([
+      ['aa bb', 0.2, undefined],
+      ['cc dd.', 0.8, undefined],
+      ['dd.', 1.8, -1],
+    ]);
+  });
+
+  it('carries a pop to a kept caption after a split by the carried word', async () => {
+    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.8, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1.8, sourceOutSec: 3, startSec: 1.8 }),
+      },
+    ]);
+    const transcript = transcriptOf(M, [
+      word(0, 'aa', 0.2, 0.5),
+      word(1, 'bb', 0.5, 0.8),
+      word(2, 'cc', 0.8, 1.2),
+      word(3, 'dd.', 1.5, 2),
+    ]);
+    const transcripts = lookup(new Map([[M, transcript]]));
+    currentDoc = applyOps(
+      currentDoc,
+      (
+        await planCaptions(
+          currentDoc,
+          { clipId: 'b', preset: 'one-word', maxWords: 2 },
+          transcripts,
+          counter('b'),
+        )
+      ).ops,
+    );
+    const kept = currentDoc.tracks[1]?.clips[0];
+    const a = await planCaptions(
+      currentDoc,
+      { clipId: 'a', preset: 'one-word', maxWords: 2 },
+      transcripts,
+      counter('a'),
+    );
+    expect(a.ops).toContainEqual({ op: 'setText', clipId: kept?.id, popStartSec: -1 });
+    const captions = applyOps(currentDoc, a.ops).tracks[1]?.clips ?? [];
+    expect(captions.at(-1)).toMatchObject({ text: 'dd.', startSec: 1.8, popStartSec: -1 });
+  });
+
+  it('carries a kept pop before a split from the caption the carried word is in', async () => {
+    currentDoc = applyOps(emptyComposition({ fps: 30 }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: 1.8, startSec: 0 }),
+      },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'b', mediaId: M, sourceInSec: 1.8, sourceOutSec: 3, startSec: 1.8 }),
+      },
+    ]);
+    const transcript = transcriptOf(M, [
+      word(0, 'aa', 0.2, 0.5),
+      word(1, 'bb', 0.5, 0.8),
+      word(2, 'cc', 0.8, 1.2),
+      word(3, 'dd.', 1.5, 2),
+    ]);
+    const transcripts = lookup(new Map([[M, transcript]]));
+    currentDoc = applyOps(
+      currentDoc,
+      (
+        await planCaptions(
+          currentDoc,
+          { clipId: 'a', preset: 'one-word', maxWords: 2 },
+          transcripts,
+          counter('a'),
+        )
+      ).ops,
+    );
+    const b = await planCaptions(
+      currentDoc,
+      { clipId: 'b', preset: 'one-word', maxWords: 2 },
+      transcripts,
+      counter('b'),
+    );
+    const added = b.ops.find((op) => op.op === 'addClip' && op.clip.kind === 'text');
+    expect(added?.op === 'addClip' && added.clip).toMatchObject({
+      text: 'dd.',
+      startSec: 1.8,
+      popStartSec: -1,
+    });
+  });
+
   it('carries a pop on over a plain split when the clip after it was captioned first', async () => {
     currentDoc = applyOps(emptyComposition(), [
       { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
