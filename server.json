@@ -54,6 +54,13 @@
           "format": "filepath",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "npm_config_allow_scripts",
+          "description": "Lets npm 12 run the ffmpeg-static install script, which downloads FFmpeg.",
+          "value": "ffmpeg-static",
+          "isRequired": false,
+          "isSecret": false
         }
       ]
     }
