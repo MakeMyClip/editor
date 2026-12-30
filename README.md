@@ -28,7 +28,7 @@ npx -y --allow-scripts=ffmpeg-static @makemyclip/editor demo
 
 You need Node 24 or later, and no footage, API key or whisper.cpp. The demo makes two sample clips and edits them while you watch in your browser: pauses cut, zooms, captions, a hook card and an end card. Then it hands you the mp4.
 
-<sub>On Linux, the FFmpeg that npm installs can't draw text, so the demo leaves out the captions and cards there and says how to fix it.</sub>
+<sub>On Linux, the FFmpeg that npm installs can't draw text. Install FFmpeg too (`sudo apt install ffmpeg` on Debian or Ubuntu), or the demo leaves out the captions and cards.</sub>
 
 **MakeMyClip Editor is a free, open-source (MIT) video editor that AI agents drive.** You ask Claude to edit a recording; it calls the editor's tools, and FFmpeg and a local whisper.cpp do the work on your computer. It ships as a Claude Code skill, the `clip` CLI, an MCP server, and a browser timeline editor. No cloud upload, no account, no API key, no telemetry, no generative AI.
 
