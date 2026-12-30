@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ClipInspector } from './components/ClipInspector.js';
 import { DetailPane } from './components/DetailPane.js';
 import { DocTimeline } from './components/DocTimeline.js';
@@ -106,12 +106,28 @@ export function App() {
     setVerbError(null);
   }
 
+  /** The edit being applied; resolves to whether it changed the open timeline. */
+  const pendingEdit = useRef<Promise<boolean> | null>(null);
+
+  function applyVerbs(verbs: Verb[], id: string) {
+    const edit = applyTimelineVerbs(verbs, id);
+    const landed = edit.then(
+      ({ applied }) => applied > 0 && id === timeline,
+      () => false,
+    );
+    pendingEdit.current = landed;
+    void landed.then(() => {
+      if (pendingEdit.current === landed) pendingEdit.current = null;
+    });
+    return edit;
+  }
+
   /** Resolves to the number of ops applied, or null if the edit failed. */
   async function handleApplyVerbs(verbs: Verb[]): Promise<number | null> {
     setVerbBusy(true);
     setVerbError(null);
     try {
-      const { applied, warnings } = await applyTimelineVerbs(verbs, timeline);
+      const { applied, warnings } = await applyVerbs(verbs, timeline);
       await Promise.all([refreshTimeline(), refresh()]);
       if (warnings.length > 0) setNotice({ kind: 'warn', lines: warnings });
       return applied;
@@ -128,7 +144,7 @@ export function App() {
     setVerbBusy(true);
     setVerbError(null);
     try {
-      const { warnings } = await applyTimelineVerbs([verb], id);
+      const { warnings } = await applyVerbs([verb], id);
       await Promise.all([refreshTimelines(), refresh()]);
       openTimeline(id);
       setNotice({
@@ -216,6 +232,9 @@ export function App() {
 
   async function handleTimelineHistory(direction: 'undo' | 'redo'): Promise<void> {
     setVerbError(null);
+    setSafetyError(null);
+    // ⌘Z while an edit runs is meant for that edit, not for the one before it.
+    if (pendingEdit.current && !(await pendingEdit.current)) return;
     try {
       const res = await fetch(withTimeline(`/api/timeline/${direction}`, timeline), {
         method: 'POST',
@@ -315,7 +334,9 @@ export function App() {
   // The hook reads the latest handler refs internally, so passing fresh
   // closures here doesn't thrash the window event listener.
   useKeyboardShortcuts({
-    onUndo: () => void handleUndo(),
+    // What the timeline's own arrows do. The header's Undo takes back a file step.
+    onUndo: () => void handleTimelineHistory('undo'),
+    onRedo: () => void handleTimelineHistory('redo'),
     onSnapshot: () => void handleSnapshot(),
     onNewOp: () => setPickerOpen(true),
     onEscape: () => {

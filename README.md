@@ -259,7 +259,7 @@ Five screen recordings → one polished product demo. Type this into Claude Code
 
 > *Import these five recordings. Trim each to the most interesting 8–12 seconds. Add black title cards saying "Demo 1: Inbox", "Demo 2: Search", "Demo 3: Compose", "Demo 4: Calendar", "Demo 5: Reports" between them. Concat in order. Render to 1080p mp4.*
 
-The agent runs roughly `ingest × 5` → `trim × 5` → `add_title_card × 5` → `concat` → `render`. The final mp4 lands in your workspace folder, every step is appended to `session.json`, and you can `⌘Z` any of it.
+The agent runs roughly `ingest × 5` → `trim × 5` → `add_title_card × 5` → `concat` → `render`. The final mp4 lands in your workspace folder, every step is appended to `session.json`, and `clip undo` takes back the last one.
 
 Or skip the chat and do it from a script:
 
@@ -461,7 +461,7 @@ No language model — the agent is whatever you already run: Claude Code, or Cla
 Each tool and timeline verb ships with a Zod input schema (parameter docs inline via `.describe()`) and a one-line description. The Claude Code skill and the MCP server expose that catalog to the agent; it reads the descriptions, picks a tool, and fills in the arguments.
 
 **What if the agent makes a mistake?**
-Every edit appends to `session.json` and produces a new output file in the workspace; nothing is destructive. Press `⌘Z` to pop the last op; click Snapshot before risky operations to save a named restore point; the entire workspace is a folder you can `git init`.
+Undo it. Your source files are never changed, and edits can be undone, except `clip timeline new`, which starts the timeline over. In the browser editor, `⌘Z` takes back the last timeline edit, and **Undo** at the top the last file step, such as an import or a trim. On the command line, those are `clip timeline undo` and `clip undo`. Snapshot saves a named restore point for the file steps, and the entire workspace is a folder you can `git init`.
 
 ### License & comparisons
 
