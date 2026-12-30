@@ -784,7 +784,7 @@ describe('exportWarnings', () => {
     expect(compileTimeline(late, ctx()).durationSec).toBe(3);
     expect(exportWarnings(late)).toEqual([
       expect.stringMatching(
-        /empty until "c1" starts at 2s.*2s shorter.*color clip of 2s at 0s on track "v0"/,
+        /empty until "c1" starts at 2s.*the first 2s of the timeline are left out\. .*color clip of 2s at 0s on track "v0"/,
       ),
     ]);
     expect(exportWarnings(oneTrack(clipAt(0)))).toEqual([]);
@@ -814,7 +814,7 @@ describe('exportWarnings', () => {
         clip: textClip({ id: 't1', text: 'Hi', durationSec: 1, startSec: 0.5 }),
       },
     ]);
-    expect(exportWarnings(withTitle)[0]).toContain('text in the gap is left out');
+    expect(exportWarnings(withTitle)[0]).toContain('left out, with the text there');
   });
 });
 

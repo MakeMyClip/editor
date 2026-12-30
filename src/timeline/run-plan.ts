@@ -1,7 +1,20 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, lstatSync, openSync, statSync, unlinkSync } from 'node:fs';
-import { access, mkdir, open, rename, stat, unlink } from 'node:fs/promises';
+import { constants, createReadStream, readdirSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  realpath,
+  rename,
+  stat,
+  unlink,
+} from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { onExit } from 'signal-exit';
 import {
   buildExportSoundArgs,
@@ -10,7 +23,7 @@ import {
   parseLoudnormJson,
 } from '../ffmpeg/args/loudnorm.js';
 import { filterGraphFileOption, requireDrawtext, runFfmpeg } from '../ffmpeg/run.js';
-import { getWorkspace } from '../workspace.js';
+import { ensureWorkspace, getWorkspace } from '../workspace.js';
 import {
   type CompileContext,
   CompileError,
@@ -102,8 +115,9 @@ export async function writeSideFile(path: string, content: string): Promise<void
  * that reads it has run: they are lossless, and a clip can be in a segment and
  * several folds, so kept to the end they would add up to several copies of the
  * export.
- * Cleanup also runs when a step fails or the process is stopped (Ctrl+C), and
- * takes the half-written export with it: it would look done.
+ * The export is written in a folder of its own and moved to its path once done,
+ * so a render that fails or is stopped (Ctrl+C) leaves a file at the path as it
+ * was, whatever another run puts there meanwhile. Cleanup runs then too.
  */
 export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   const start = Date.now();
@@ -113,23 +127,18 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   const ffmpeg = plan.steps.some((step) => step.textFiles.length > 0)
     ? await requireDrawtext()
     : undefined;
-  // The pass moves a mix's export over its path. A read-only file there
-  // wouldn't stop that, and no step writes the path, so FFmpeg's check that an
-  // output isn't one of its inputs never runs: check both first.
   const mix = plan.loudness?.input;
-  if (mix) {
-    await assertWritable(plan.output);
-    assertNotRead(plan);
-  }
+  // Check before a long render what only its last write would find out.
+  if (mix) await assertWritable(plan.output);
+  // FFmpeg checks that an output isn't one of its inputs, but only by the name
+  // it writes to.
+  assertNotRead(plan);
   const cleanup = new Set<string>();
-  // Set while FFmpeg writes the export at its path.
-  let isHalfWritten: (() => boolean) | undefined;
-  const writingExport = (): void => {
-    isHalfWritten = watchWrites(plan.output);
-  };
+  const place = await makePlace(plan.output);
+  const written = place ? join(place.dir, basename(plan.output)) : plan.output;
   const removeLeftovers = (): void => {
     for (const path of cleanup) unlinkIfThere(path);
-    if (isHalfWritten?.()) unlinkIfThere(plan.output);
+    if (place) removeFolder(place.dir);
   };
   // Last, so execa has told FFmpeg to stop first.
   const forgetExit = onExit(removeLeftovers, { alwaysLast: true });
@@ -141,16 +150,15 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
       }
       // Register the intermediate BEFORE running so a step that fails after the
       // muxer opens its output (ffmpeg runs with -y) doesn't leak a partial file.
-      if (step.output === plan.output) writingExport();
-      else cleanup.add(step.output);
-      let { args } = step;
-      if (commandLength(step.args) > INLINE_COMMAND_MAX) {
-        // Beside the step's output: a folder the plan already writes to.
+      const isExport = step.output === plan.output;
+      if (!isExport) cleanup.add(step.output);
+      let args = isExport ? [...step.args.slice(0, -1), written] : step.args;
+      if (commandLength(args) > INLINE_COMMAND_MAX) {
         const graphPath = join(
-          dirname(step.output),
+          await ensureWorkspace(),
           `.graph-${randomBytes(4).toString('hex')}.txt`,
         );
-        const spilled = spillLongGraph(step.args, graphPath, await filterGraphFileOption(ffmpeg));
+        const spilled = spillLongGraph(args, graphPath, await filterGraphFileOption(ffmpeg));
         if (spilled.graph !== null) {
           await writeSideFile(graphPath, spilled.graph);
           cleanup.add(graphPath);
@@ -169,16 +177,10 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
       }
     }
     const loudness = plan.loudness
-      ? await normalizeLoudness(
-          mix ?? plan.output,
-          plan.output,
-          plan.loudness.targetLufs,
-          cleanup,
-          writingExport,
-          ffmpeg,
-        )
+      ? await normalizeLoudness(mix ?? written, written, plan.loudness.targetLufs, cleanup, ffmpeg)
       : undefined;
-    isHalfWritten = undefined;
+    await assertNotEmpty(place?.dir ?? plan.output, plan);
+    if (place) await moveOut(place, basename(plan.output));
     return {
       output: plan.output,
       steps: plan.steps.length,
@@ -191,31 +193,104 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   }
 }
 
+/** Where an export is written, and the file it takes the place of when done. */
+interface Place {
+  /** A new folder only this user can open. Removing it also stops an FFmpeg that
+   *  hasn't opened its output yet from leaving one behind. */
+  dir: string;
+  /** The export path, or the file a link there leads to. */
+  target: string;
+  /** Permissions of the file already at `target`, for the new one to keep. */
+  mode: number | undefined;
+}
+
 /**
- * Returns whether the file at `path` is one FFmpeg, about to write there, has
- * written to by then. It can fail before it opens an earlier export, and
- * another run can finish its own export there meanwhile: both are to keep.
- * FFmpeg writes a file in place, so its inode tells whose it is; for that, a
- * path with nothing there gets an empty file first. A link never counts.
+ * A folder to write `output` in: beside the file it replaces, so the move stays
+ * on one device, or in the workspace when that file's folder takes nothing new.
+ * Undefined where only FFmpeg writing to the path itself will do, or will say
+ * what is wrong: a device, a link to nothing, a read-only file, a missing folder.
  */
-function watchWrites(path: string): () => boolean {
-  const fileAt = () => {
-    const found = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    return found?.isFile() ? found : undefined;
-  };
-  let isNew = false;
+async function makePlace(output: string): Promise<Place | undefined> {
   try {
-    closeSync(openSync(path, 'wx'));
-    isNew = true;
+    const isThere = await lstat(output).then(
+      () => true,
+      () => false,
+    );
+    const target = isThere ? await realpath(output) : output;
+    const file = isThere ? await stat(target) : undefined;
+    if (file) {
+      if (!file.isFile()) return undefined;
+      await access(target, constants.W_OK);
+    }
+    const dir = await mkdtemp(join(dirname(target), '.export-')).catch(async (err) => {
+      if (!file) throw err;
+      return mkdtemp(join(await ensureWorkspace(), '.export-'));
+    });
+    return { dir, target, mode: file?.mode };
   } catch {
-    // Something is there, or FFmpeg can't write there either and says why.
+    return undefined;
   }
-  const before = fileAt();
-  return () => {
-    const now = fileAt();
-    if (!before || now?.ino !== before.ino) return false;
-    return isNew || now.size !== before.size || now.mtimeNs !== before.mtimeNs;
-  };
+}
+
+/**
+ * Move the finished export to its path, after any files that go with it, such as
+ * the segments of an `.m3u8`.
+ */
+async function moveOut({ dir, target, mode }: Place, name: string): Promise<void> {
+  const names = await readdir(dir);
+  for (const other of names) {
+    if (other !== name) await moveOver(join(dir, other), join(dirname(target), other));
+  }
+  if (!names.includes(name)) return;
+  // Some file systems have no permissions to set.
+  if (mode !== undefined) await chmod(join(dir, name), mode).catch(() => undefined);
+  await moveOver(join(dir, name), target);
+}
+
+/**
+ * Rename `from` to `to`, or copy its bytes where that's refused: over a file that
+ * is mounted on its own, another user's in a shared folder, or on another device
+ * than the workspace, or while a Windows virus scanner has `from` open. Only a
+ * copy that is stopped or fails can leave a partial file.
+ */
+async function moveOver(from: string, to: string): Promise<void> {
+  try {
+    await rename(from, to);
+  } catch (err) {
+    // First without O_CREAT, which Linux refuses for another user's file in /tmp.
+    const file = await open(to, constants.O_WRONLY)
+      .catch(() => open(to, 'wx'))
+      .catch(() => {
+        throw err;
+      });
+    await file.truncate();
+    await pipeline(createReadStream(from), file.createWriteStream());
+  }
+}
+
+/**
+ * FFmpeg succeeds without writing a frame when a seek lands past the picture.
+ * `path` is the file it was to write, or the folder it wrote in.
+ */
+async function assertNotEmpty(path: string, plan: FfmpegPlan): Promise<void> {
+  const found = await stat(path).catch(() => undefined);
+  const files = found?.isDirectory()
+    ? await Promise.all((await readdir(path)).map((name) => stat(join(path, name))))
+    : [found];
+  if (files.some((file) => file && (file.size > 0 || !file.isFile()))) return;
+  throw new CompileError(
+    `FFmpeg wrote nothing for ${plan.steps.at(-1)?.label}: there is no picture to render there.`,
+  );
+}
+
+/** Not `rmSync`: before Node 24.13.1 it misses a Windows path with an accent in it. */
+function removeFolder(dir: string): void {
+  try {
+    for (const name of readdirSync(dir)) unlinkIfThere(join(dir, name));
+    rmdirSync(dir);
+  } catch {
+    // Already gone, or Windows still has a file in it open.
+  }
 }
 
 function unlinkIfThere(path: string): void {
@@ -252,67 +327,56 @@ async function assertWritable(path: string): Promise<void> {
 
 /**
  * Measure the mix (`input`), then write it to `output` at the target loudness,
- * with its sound encoded for delivery. The normalized result goes to a temp file
- * beside the export (same folder and extension, so the rename stays on one
- * device and the container doesn't change) and replaces it only once written,
- * so a failed normalize leaves the export path as it was. A mix too quiet to
- * normalize is written to `output` directly, as an export without loudness is.
- * A plan with no mix has already written the export at its original levels, so
- * a failed pass removes it, and such a file is never left looking done.
+ * with its sound encoded for delivery. A mix too quiet to normalize is written
+ * as an export without loudness is. A plan with no mix has written the export at
+ * its original levels (`input` is `output`): the normalized one goes to a file
+ * beside it and replaces it.
  */
 async function normalizeLoudness(
   input: string,
   output: string,
   targetLufs: number,
   cleanup: Set<string>,
-  writingExport: () => void,
   ffmpeg?: string,
 ): Promise<LoudnessResult> {
   const inPlace = input === output;
-  // FFmpeg also treats a leading dot as a container suffix, as in `.mp4`.
-  const suffix = basename(output).match(/\.[^.]*$/)?.[0] ?? '';
-  const temp = join(dirname(output), `.loudnorm-${randomBytes(4).toString('hex')}${suffix}`);
-  try {
-    const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }), ffmpeg);
-    const measured = parseLoudnormJson(measure.stderr);
-    if (!measured || measured.inputI < NEAR_SILENT_LUFS) {
-      // Written as any export without loudness: FFmpeg opens the path itself.
-      if (!inPlace) {
-        writingExport();
-        await runFfmpeg(buildExportSoundArgs({ input, output }), ffmpeg);
-      }
-      return {
-        targetLufs,
-        inputLufs: measured?.inputI ?? null,
-        outputLufs: null,
-        truePeakDb: null,
-        mode: 'skipped',
-      };
-    }
-    cleanup.add(temp);
-    const applied = await runFfmpeg(
-      buildLoudnormApplyArgs({
-        input,
-        output: temp,
-        targetLufs,
-        measured,
-        useExportBitrate: !inPlace,
-      }),
-      ffmpeg,
-    );
-    await rename(temp, output);
-    const after = parseLoudnormJson(applied.stderr);
+  const measure = await runFfmpeg(buildLoudnormMeasureArgs({ input, targetLufs }), ffmpeg);
+  const measured = parseLoudnormJson(measure.stderr);
+  if (!measured || measured.inputI < NEAR_SILENT_LUFS) {
+    if (!inPlace) await runFfmpeg(buildExportSoundArgs({ input, output }), ffmpeg);
     return {
       targetLufs,
-      inputLufs: measured.inputI,
-      outputLufs: after?.outputI ?? null,
-      truePeakDb: after?.outputTp ?? null,
-      mode: after?.mode ?? measured.mode,
+      inputLufs: measured?.inputI ?? null,
+      outputLufs: null,
+      truePeakDb: null,
+      mode: 'skipped',
     };
-  } catch (err) {
-    if (inPlace) await unlink(output).catch(() => undefined);
-    throw err;
   }
+  // FFmpeg picks the container by the suffix, and takes a leading dot as one, as in `.mp4`.
+  const suffix = basename(output).match(/\.[^.]*$/)?.[0] ?? '';
+  const normalized = inPlace
+    ? join(dirname(output), `.loudnorm-${randomBytes(4).toString('hex')}${suffix}`)
+    : output;
+  if (inPlace) cleanup.add(normalized);
+  const applied = await runFfmpeg(
+    buildLoudnormApplyArgs({
+      input,
+      output: normalized,
+      targetLufs,
+      measured,
+      useExportBitrate: !inPlace,
+    }),
+    ffmpeg,
+  );
+  if (inPlace) await rename(normalized, output);
+  const after = parseLoudnormJson(applied.stderr);
+  return {
+    targetLufs,
+    inputLufs: measured.inputI,
+    outputLufs: after?.outputI ?? null,
+    truePeakDb: after?.outputTp ?? null,
+    mode: after?.mode ?? measured.mode,
+  };
 }
 
 /**
@@ -331,9 +395,9 @@ export function compileExport(
 }
 
 /**
- * `compileTimeline` for an export someone asked for. An export with loudness
- * replaces its path only once written, past FFmpeg's check that an output isn't
- * its input, so refuse a path one of the timeline's clips reads.
+ * `compileTimeline` for an export someone asked for. An export replaces its
+ * path only once written, past FFmpeg's check that an output isn't its input, so
+ * refuse a path one of the timeline's clips reads.
  */
 function compileForExport(comp: Composition, ctx: CompileContext): FfmpegPlan {
   const output = resolve(ctx.output);
