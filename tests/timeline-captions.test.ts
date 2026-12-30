@@ -1625,6 +1625,103 @@ describe('planCaptions', () => {
     ).rejects.toThrow(/captions need a track of their own/);
   });
 
+  it.each(['cards', 'hooks'])(
+    'refuses the %s track, whose text it would replace',
+    async (track) => {
+      currentDoc = cutRecording();
+      await expect(
+        planCaptions(currentDoc, { track }, lookup(new Map([[M, RECORDING]])), counter()),
+      ).rejects.toThrow(new RegExp(`^Track "${track}" is for .* Pick another track\\.$`));
+    },
+  );
+
+  describe('beside a clip whose source has no transcript', () => {
+    /** cutRecording, then clip n (4–7) from another source, with old captions. */
+    function withOutro(captions: { id: string; text: string; startSec: number }[]): Composition {
+      return applyOps(cutRecording(), [
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'n', mediaId: N, sourceInSec: 0, sourceOutSec: 3, startSec: 4 }),
+        },
+        { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+        ...captions.map((c) => ({
+          op: 'addClip' as const,
+          trackId: 'captions',
+          clip: textClip({ ...c, durationSec: 0.3 }),
+        })),
+      ]);
+    }
+    const plan = (doc: Composition, clipId?: string) => {
+      currentDoc = doc;
+      return planCaptions(doc, { clipId }, lookup(new Map([[M, RECORDING]])), counter());
+    };
+    const texts = (doc: Composition): string[] =>
+      (doc.tracks.find((t) => t.id === 'captions')?.clips ?? []).flatMap((c) =>
+        c.kind === 'text' ? [c.text] : [],
+      );
+
+    it('refuses to remove the captions over it, listing them', async () => {
+      const doc = withOutro([
+        { id: 'old', text: 'an old line', startSec: 0.5 },
+        { id: 'n1', text: 'written by hand', startSec: 4 },
+        { id: 'n2', text: 'and one more', startSec: 5 },
+      ]);
+      await expect(plan(doc)).rejects.toThrow(
+        /^Captions over n would be removed, .*: n1 "written by hand", n2 "and one more"\. /,
+      );
+      expect(texts(applyOps(doc, (await plan(doc, 'a')).ops))).toEqual([
+        'first part of it',
+        'written by hand',
+        'and one more',
+      ]);
+    });
+
+    it('names a few of many', async () => {
+      const lines = Array.from({ length: 7 }, (_, i) => ({
+        id: `n${i}`,
+        text: `line ${i}`,
+        startSec: 4 + i * 0.3,
+      }));
+      const doc = withOutro(lines);
+      await expect(plan(doc)).rejects.toThrow(/n4 "line 4" and 2 more\. /);
+    });
+
+    it('removes the captions a cut left over it, which say the words of a transcribed clip', async () => {
+      const doc = withOutro([
+        { id: 'late', text: 'part here', startSec: 4.2 },
+        { id: 'past', text: 'written by hand', startSec: 8 },
+      ]);
+      const result = await plan(doc);
+      expect(result.warnings).toEqual([]);
+      expect(texts(applyOps(doc, result.ops))).toEqual(['first part of it', 'second part here']);
+    });
+
+    it('replaces a caption that also shows over a transcribed clip', async () => {
+      const doc = withOutro([{ id: 'both', text: 'written by hand', startSec: 3.9 }]);
+      const result = await plan(doc);
+      expect(texts(applyOps(doc, result.ops))).toEqual(['first part of it', 'second part here']);
+    });
+  });
+
+  it.each([undefined, 'a'])(
+    'refuses to remove captions without making any (clip %s)',
+    async (clipId) => {
+      currentDoc = applyOps(cutRecording(), [
+        { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+        {
+          op: 'addClip',
+          trackId: 'captions',
+          clip: textClip({ id: 'old', text: 'an old line', startSec: 0.5, durationSec: 1 }),
+        },
+      ]);
+      const silent = lookup(new Map([[M, transcriptOf(M, [])]]));
+      await expect(planCaptions(currentDoc, { clipId }, silent, counter())).rejects.toThrow(
+        /^No caption cues can be made from the stored transcripts, so this would only remove/,
+      );
+    },
+  );
+
   it('plans nothing when there is nothing to say and nothing to replace', async () => {
     currentDoc = cutRecording();
     const silent = transcriptOf(M, []);

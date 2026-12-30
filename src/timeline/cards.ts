@@ -6,7 +6,14 @@ import {
   glyphVerticalBoundsOf,
   isInvisible,
 } from '../ffmpeg/font.js';
-import { type CaptionFont, captionFonts, safeArea, textWidthEm } from './captions.js';
+import {
+  CARD_TRACK,
+  type CaptionFont,
+  captionFonts,
+  HOOK_TRACK,
+  safeArea,
+  textWidthEm,
+} from './captions.js';
 import { BOX_PADDING_PX, POP_SCALE, TEXT_EDGE_PX, videoLayers } from './compile.js';
 import {
   type Anchor,
@@ -37,11 +44,7 @@ import { type CompositionOp, colorClip, textClip, videoTrack } from './ops.js';
 export type CardName = 'name-tag' | 'end-card';
 export type HookName = 'hook-title' | 'hook-card';
 
-/** The text track cards go on: not the caption track, which captions replace. */
-export const CARD_TRACK = 'cards';
-/** The text track hooks go on, apart from the cards, so a hook can show
- *  while a name tag does. */
-export const HOOK_TRACK = 'hooks';
+export { CARD_TRACK, HOOK_TRACK };
 
 export interface CardRequest {
   card: CardName | HookName;

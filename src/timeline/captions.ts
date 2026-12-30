@@ -37,10 +37,17 @@ import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './
  * phrases (or one word at a time), each a text clip on a caption track above
  * the picture, timed to the speech. Export burns them in. Making captions
  * replaces the ones already there, so running it again after an edit brings
- * them back in line with the speech.
+ * them back in line with the speech. It refuses to remove text it can't make
+ * again: cards and hooks, and captions over a clip whose source has no
+ * transcript.
  */
 
 export const DEFAULT_CAPTION_TRACK = 'captions';
+/** The text track cards go on: not the caption track, which captions replace. */
+export const CARD_TRACK = 'cards';
+/** The text track hooks go on, apart from the cards, so a hook can show
+ *  while a name tag does. */
+export const HOOK_TRACK = 'hooks';
 export const DEFAULT_CAPTION_WORDS = 7;
 
 /** Widest caption, in Latin characters (a CJK character counts as two). */
@@ -55,6 +62,8 @@ export const PAUSE_SEC = 0.7;
 const HOLD_SEC = 0.4;
 /** Shortest caption shown. */
 const MIN_CAPTION_SEC = 0.3;
+/** Most captions an error names. */
+const MAX_LISTED = 5;
 
 export interface CaptionRequest {
   /** Caption this media clip only; default every transcribed media clip. */
@@ -212,7 +221,8 @@ export interface CaptionPlan {
   warnings: string[];
 }
 
-/** Thrown when captions can't be made (no transcript, a bad caption track). */
+/** Thrown when captions can't be made (no transcript, a bad caption track) or
+ *  would only remove the old ones. */
 export class CaptionError extends Error {
   constructor(message: string) {
     super(message);
@@ -247,6 +257,11 @@ export async function planCaptions(
   mintId: () => string = makeClipId,
 ): Promise<CaptionPlan> {
   const trackId = request.track ?? DEFAULT_CAPTION_TRACK;
+  if (trackId === CARD_TRACK || trackId === HOOK_TRACK) {
+    throw new CaptionError(
+      `Track "${trackId}" is for ${trackId === CARD_TRACK ? 'name tags and end cards' : 'hooks'}, which captions there would replace. Pick another track.`,
+    );
+  }
   const track = comp.tracks.find((t) => t.id === trackId);
   if (track && (track.kind !== 'video' || track.clips.some((c) => c.kind !== 'text'))) {
     throw new CaptionError(
@@ -254,9 +269,14 @@ export async function planCaptions(
     );
   }
 
-  const sources = request.clipId
-    ? [await transcriptFor(request.clipId, request.transcriptId)]
+  const { sources, untranscribed } = request.clipId
+    ? {
+        sources: [await transcriptFor(request.clipId, request.transcriptId)],
+        untranscribed: [],
+      }
     : await everyTranscribedClip(comp, trackId, transcriptFor);
+
+  refuseLostCaptions(track?.clips ?? [], sources, untranscribed);
 
   // A clip's captions run from its start to the next clip on its track, so the
   // ones a trim left past its new end are replaced too.
@@ -264,12 +284,8 @@ export async function planCaptions(
     start: clip.startSec,
     end: nextClipStart(comp, clip),
   }));
-  // A neighbor's caption is kept where it only meets the cut: its start rounds
-  // to the millisecond, so it can sit half of one early, and its end rounds
-  // down, so it passes the cut by no more than a floating-point error.
   const replaced = (c: Clip): boolean =>
-    !request.clipId ||
-    spans.some((s) => c.startSec < s.end - 0.0006 && clipEndSec(c) > s.start + 1e-6);
+    !request.clipId || spans.some((s) => isOver(c, s.start, s.end));
   const kept = (track?.clips ?? []).filter((c) => !replaced(c));
   const removed = (track?.clips.length ?? 0) - kept.length;
 
@@ -349,6 +365,11 @@ export async function planCaptions(
       return { op: 'addClip', trackId, clip: caption };
     });
   });
+  if (added.length === 0 && removed > 0) {
+    throw new CaptionError(
+      'No caption cues can be made from the stored transcripts, so this would only remove the old captions. Check that the current cut includes transcribed speech. If the old captions are out of date, remove them yourself.',
+    );
+  }
   // Where the caption before the split popped the carried word in, the one
   // after carries that pop on rather than popping again.
   const addedClips = added.flatMap((op) => (op.op === 'addClip' ? [op.clip] : []));
@@ -485,6 +506,66 @@ export async function planCaptions(
   };
 }
 
+/**
+ * Whether a caption shows during a stretch of the timeline. One that only meets
+ * its edge doesn't: a caption's start rounds to the millisecond, so it can sit
+ * half of one early, and its end rounds down, so it passes a cut by no more
+ * than a floating-point error.
+ */
+function isOver(caption: Clip, start: number, end: number): boolean {
+  return caption.startSec < end - 0.0006 && clipEndSec(caption) > start + 1e-6;
+}
+
+/** Refuse to remove captions over a clip that has no transcript to make them
+ *  again from. */
+function refuseLostCaptions(
+  captions: Clip[],
+  sources: { clip: MediaClip; transcript: Transcript }[],
+  untranscribed: MediaClip[],
+): void {
+  const lost: string[] = [];
+  const clipIds = new Set<string>();
+  for (const caption of captions) {
+    const under = untranscribed.find((clip) => isOver(caption, clip.startSec, clipEndSec(clip)));
+    if (caption.kind !== 'text' || !under || isRemade(caption, sources)) continue;
+    lost.push(`${caption.id} "${caption.text}"`);
+    clipIds.add(under.id);
+  }
+  if (lost.length === 0) return;
+  const listed = lost.slice(0, MAX_LISTED).join(', ');
+  const more = lost.length > MAX_LISTED ? ` and ${lost.length - MAX_LISTED} more` : '';
+  throw new CaptionError(
+    `Captions over ${[...clipIds].join(', ')} would be removed, with no transcript to make them again from: ${listed}${more}. If they're out of date, remove them first. If the clip has speech, transcribe it to replace them. Captioning one clip by its id replaces only the captions over that clip.`,
+  );
+}
+
+/**
+ * Whether the transcribed clips' new captions stand in for this one: it shows
+ * over one of them, or it says their words. Captions don't move with a cut, so
+ * the old ones can be left over whatever clip moved up into their place.
+ */
+function isRemade(
+  caption: TextClip,
+  sources: { clip: MediaClip; transcript: Transcript }[],
+): boolean {
+  return (
+    sources.some(({ clip }) => isOver(caption, clip.startSec, clipEndSec(clip))) ||
+    [...new Set(sources.map((s) => s.transcript))].some((t) => saysWords(t, caption.text))
+  );
+}
+
+/** Whether a text is some of a transcript's words in a row, however spaced. */
+function saysWords(transcript: Transcript, text: string): boolean {
+  const unspaced = (s: string): string => s.replace(/\s+/gu, '');
+  const target = unspaced(text);
+  const words = transcript.words.map((w) => unspaced(w.text));
+  return words.some((_, from) => {
+    let said = '';
+    for (let i = from; i < words.length && said.length < target.length; i++) said += words[i];
+    return said === target;
+  });
+}
+
 /** When each of a caption's words is said, from the caption's start. The
  *  first is lit from the start, which can be a frame before or after it is
  *  said, and none starts before the one ahead of it. */
@@ -568,20 +649,24 @@ function nextClipStart(comp: Composition, clip: MediaClip): number {
     );
 }
 
-/** Every media clip outside the caption track whose source has a transcript.
- *  Clips of the same source share one lookup. */
+/** Every media clip outside the caption track, by whether its source has a
+ *  transcript. Clips of the same source share one lookup. */
 async function everyTranscribedClip(
   comp: Composition,
   captionTrack: string,
   transcriptFor: TranscriptLookup,
-): Promise<{ clip: MediaClip; transcript: Transcript }[]> {
+): Promise<{
+  sources: { clip: MediaClip; transcript: Transcript }[];
+  untranscribed: MediaClip[];
+}> {
   const clips = comp.tracks
     .filter((t) => t.id !== captionTrack && t.kind === 'video')
     .flatMap((t) => t.clips)
     .filter((c): c is MediaClip => c.kind === 'media')
     .sort((a, b) => a.startSec - b.startSec);
   const bySource = new Map<string, Transcript | null>();
-  const found: { clip: MediaClip; transcript: Transcript }[] = [];
+  const sources: { clip: MediaClip; transcript: Transcript }[] = [];
+  const untranscribed: MediaClip[] = [];
   for (const clip of clips) {
     let transcript = bySource.get(clip.mediaId);
     if (transcript === undefined) {
@@ -593,14 +678,15 @@ async function everyTranscribedClip(
       }
       bySource.set(clip.mediaId, transcript);
     }
-    if (transcript) found.push({ clip, transcript });
+    if (transcript) sources.push({ clip, transcript });
+    else untranscribed.push(clip);
   }
-  if (found.length === 0) {
+  if (sources.length === 0) {
     throw new CaptionError(
       'No clip has a transcript yet. Transcribe one first (`clip timeline transcribe` or timeline_transcript).',
     );
   }
-  return found;
+  return { sources, untranscribed };
 }
 
 /**
