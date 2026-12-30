@@ -148,6 +148,15 @@ describe('clip demo', () => {
     expect(captions).toEqual(beats.flatMap((b) => (b.kind === 'captions' ? [b.style] : [])));
   });
 
+  it('prints a command for each edit it makes, and for the transcripts it brings', async () => {
+    const { commands } = await runSteps();
+
+    for (const file of [HOST.file, GUEST.file]) {
+      expect(commands).toContain(`clip timeline silence <clipId of ${file}>`);
+      expect(commands).toContain(`clip timeline transcribe <clipId of ${file}>`);
+    }
+  });
+
   it('shows the times it used in the commands it prints', async () => {
     const { commands, verbs } = await runSteps();
     const punchIn = verbs.find((v) => v.verb === 'apply_preset' && v.preset === 'punch-in');
