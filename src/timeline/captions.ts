@@ -225,12 +225,14 @@ export interface CaptionCue {
   startSec: number;
   endSec: number;
   /** Its words and when each is spoken, in timeline seconds. */
-  words: {
-    text: string;
-    startSec: number;
-    /** Its index in the transcript. */
-    index: number;
-  }[];
+  words: CaptionWord[];
+}
+
+interface CaptionWord {
+  text: string;
+  startSec: number;
+  /** Its index in the transcript. */
+  index: number;
 }
 
 /**
@@ -288,8 +290,8 @@ export async function planCaptions(
   const runOn: TextClip[] = [];
   // The first and last words of each caption made now, so a word carried
   // across a split is matched by the word itself, not a caption's whole text.
-  const firstWordOf = new Map<string, ClipWord>();
-  const lastWordOf = new Map<string, ClipWord>();
+  const firstWordOf = new Map<string, CaptionWord>();
+  const lastWordOf = new Map<string, CaptionWord>();
   const timedTranscripts = new Map<Transcript, Transcript>();
   const added: CompositionOp[] = sources.flatMap(({ clip, transcript: original }) => {
     const transcript =
@@ -308,7 +310,6 @@ export async function planCaptions(
       Boolean(style.pop) &&
       (transcript.words[words.at(-1)?.index ?? -1]?.endSec ?? clip.sourceOutSec) >
         clip.sourceOutSec;
-    const wordByIndex = new Map(words.map((w) => [w.index, w]));
     return groupCaptions(
       words,
       clipEndSec(clip),
@@ -335,8 +336,8 @@ export async function planCaptions(
           (cue.words.length - 1) * wordGapPx(style),
         ),
       });
-      const firstWord = wordByIndex.get(cue.words[0]?.index ?? -1);
-      const lastWord = wordByIndex.get(cue.words.at(-1)?.index ?? -1);
+      const firstWord = cue.words[0];
+      const lastWord = cue.words.at(-1);
       if (firstWord) firstWordOf.set(caption.id, firstWord);
       if (lastWord) lastWordOf.set(caption.id, lastWord);
       if (i === 0 && isFirstCarried) carried.push(caption);
@@ -1251,35 +1252,36 @@ export function captionFonts(face: FontChoice = {}): CaptionFont {
   };
 }
 
-/** Whether a caption starts or ends with the carried word. Latin and Cyrillic
- *  words are separated by spaces in a caption; CJK words are joined directly. */
+/** Whether a caption starts or ends with the carried word, which has a space
+ *  next to it unless `joinWords` joined it without one. */
 function startsWithWord(text: string, word: string): boolean {
   return (
-    text === word || text.startsWith(`${word} `) || (hasJoinedScript(word) && text.startsWith(word))
+    text === word ||
+    text.startsWith(`${word} `) ||
+    (NO_SPACE_SCRIPT.test(word) && text.startsWith(word))
   );
 }
 
 function endsWithWord(text: string, word: string): boolean {
   return (
-    text === word || text.endsWith(` ${word}`) || (hasJoinedScript(word) && text.endsWith(word))
+    text === word ||
+    text.endsWith(` ${word}`) ||
+    (NO_SPACE_SCRIPT.test(word) && text.endsWith(word))
   );
 }
 
 /** Whether the word at the end of one caption is the one the next starts with. */
 function sharesBoundaryWord(before: string, after: string): boolean {
-  const beforeWords = before.split(' ');
-  const afterWords = after.split(' ');
-  if (beforeWords.at(-1) === afterWords[0]) return true;
-  if (beforeWords.length > 1 || afterWords.length > 1) return false;
-  if (!hasJoinedScript(before) && !hasJoinedScript(after)) return false;
-  for (let n = Math.min(before.length, after.length); n > 0; n--) {
-    if (after.startsWith(before.slice(-n))) return true;
+  const last = before.split(' ').at(-1) ?? '';
+  const first = after.split(' ')[0] ?? '';
+  if (last === first) return true;
+  if (!NO_SPACE_SCRIPT.test(last) || !NO_SPACE_SCRIPT.test(first)) return false;
+  // Words joined without a space have no boundary to split on, so look for text
+  // that ends one caption and starts the next.
+  for (let n = Math.min(last.length, first.length); n > 0; n--) {
+    if (first.startsWith(last.slice(-n))) return true;
   }
   return false;
-}
-
-function hasJoinedScript(text: string): boolean {
-  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text);
 }
 
 function roundMs(sec: number): number {
