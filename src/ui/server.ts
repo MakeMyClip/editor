@@ -695,21 +695,22 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     let path: string | null;
     try {
-      path = confinedPlayablePathOf(entry);
+      path = confinedPlayablePathOf(entry, c.req.query('part'));
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) return c.json({ error: err.message }, 403);
       throw err;
     }
     // Answered from the cache only after the check, so a file swapped for a
     // link out of the workspace after its first probe is refused too.
-    const cached = durationCache.get(opId);
+    const cacheKey = `${opId}#${c.req.query('part') ?? ''}`;
+    const cached = durationCache.get(cacheKey);
     if (cached !== undefined) return c.json({ durationSec: cached });
     if (!path || !existsSync(path)) {
       return c.json({ error: `No playable path for op ${opId}` }, 404);
     }
     try {
       const probed = await probe(path);
-      durationCache.set(opId, probed.durationSec);
+      durationCache.set(cacheKey, probed.durationSec);
       return c.json({ durationSec: probed.durationSec });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -790,27 +791,31 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
    * shapes each tool produces. Ingest hides its file under `result.ref.path`;
    * split has two halves (we play the first); most others use `result.path`.
    */
-  function playablePathOf(entry: { tool: string; result: Record<string, unknown> }): string | null {
+  function playablePathOf(
+    entry: { tool: string; result: Record<string, unknown> },
+    part: string | undefined,
+  ): string | null {
     if (entry.tool === 'ingest') {
       const ref = entry.result.ref as { path?: unknown } | undefined;
       return typeof ref?.path === 'string' ? ref.path : null;
     }
     if (typeof entry.result.path === 'string') return entry.result.path;
-    if (typeof entry.result.before === 'string') return entry.result.before;
-    return null;
+    const half = part === 'after' ? entry.result.after : entry.result.before;
+    return typeof half === 'string' ? half : null;
   }
 
   /**
-   * The op's playable file, confined to the workspace. A CLI run can record a
+   * The op's playable file, confined to the workspace; `part` picks a split's
+   * second half with `after` (default the first). A CLI run can record a
    * path outside it, and a recorded file can later be swapped for a link out of
    * it. Checked before the file is stat'ed, so a refusal doesn't reveal whether
    * an outside file exists. Throws `WorkspaceBoundaryError`.
    */
-  function confinedPlayablePathOf(entry: {
-    tool: string;
-    result: Record<string, unknown>;
-  }): string | null {
-    const path = playablePathOf(entry);
+  function confinedPlayablePathOf(
+    entry: { tool: string; result: Record<string, unknown> },
+    part: string | undefined,
+  ): string | null {
+    const path = playablePathOf(entry, part);
     return path === null ? null : resolveInWorkspace(path);
   }
 
@@ -829,7 +834,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     let path: string | null;
     try {
-      path = confinedPlayablePathOf(entry);
+      path = confinedPlayablePathOf(entry, c.req.query('part'));
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) {
         // The op player says which reason, so it goes out as data.
@@ -900,7 +905,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     let path: string | null;
     try {
-      path = confinedPlayablePathOf(entry);
+      path = confinedPlayablePathOf(entry, c.req.query('part'));
     } catch (err) {
       if (err instanceof WorkspaceBoundaryError) return c.text(err.message, 403);
       throw err;

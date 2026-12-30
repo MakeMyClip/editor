@@ -1,18 +1,15 @@
 import type { SessionEntry } from '../types.js';
 
+export type SplitHalf = 'before' | 'after';
+
 /**
  * One playable clip extracted from a session entry. `subId` distinguishes
  * the halves of a split op; everything else has a single clip and leaves
  * `subId` undefined.
- *
- * `previewOpId` is the opId we ask `/api/preview/:opId` for to render a
- * thumbnail — same as `opId` for everything except split, where we use the
- * split op for both halves (the preview endpoint takes the entry's result
- * path so it works for both).
  */
 export interface PlayableClip {
   opId: string;
-  subId?: 'before' | 'after';
+  subId?: SplitHalf;
   path: string;
   tool: string;
   label: string;
@@ -113,4 +110,31 @@ export function allPlayableClips(entries: SessionEntry[]): PlayableClip[] {
  */
 export function clipKey(clip: PlayableClip): string {
   return clip.subId ? `${clip.opId}#${clip.subId}` : clip.opId;
+}
+
+/** Where the server answers for one clip's file. A split op has two, so its
+ *  halves name theirs. */
+export function clipUrl(
+  route: 'output' | 'preview' | 'duration',
+  { opId, subId }: Pick<PlayableClip, 'opId' | 'subId'>,
+  query: Record<string, string> = {},
+): string {
+  const params = new URLSearchParams({ ...(subId ? { part: subId } : {}), ...query }).toString();
+  return `/api/${route}/${opId}${params ? `?${params}` : ''}`;
+}
+
+/**
+ * Put `key` into the render queue in front of `beforeKey`, or at the end when
+ * that is null. Placed by key, not by position: the queue may still hold clips
+ * whose op was undone, which don't show.
+ */
+export function placeInQueue(
+  keys: readonly string[],
+  key: string,
+  beforeKey: string | null,
+): string[] {
+  if (key === beforeKey) return [...keys];
+  const rest = keys.filter((k) => k !== key);
+  const at = beforeKey === null ? -1 : rest.indexOf(beforeKey);
+  return at === -1 ? [...rest, key] : [...rest.slice(0, at), key, ...rest.slice(at)];
 }

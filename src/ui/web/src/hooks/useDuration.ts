@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { clipUrl, type PlayableClip } from '../lib/playable-clips.js';
 
 // Module-level cache: durations don't change once we measured them (ops
 // are append-only, output files are immutable). Survives across remounts
@@ -9,27 +10,22 @@ const cache = new Map<string, number>();
  * Reads `/api/duration/:opId` lazily for Timeline cards' scrub slider.
  * Returns `null` while loading or on failure (caller hides the slider).
  */
-export function useDuration(opId: string | null): number | null {
-  const [value, setValue] = useState<number | null>(() =>
-    opId === null ? null : (cache.get(opId) ?? null),
-  );
+export function useDuration(clip: PlayableClip): number | null {
+  const url = clipUrl('duration', clip);
+  const [value, setValue] = useState<number | null>(() => cache.get(url) ?? null);
 
   useEffect(() => {
-    if (opId === null) {
-      setValue(null);
-      return;
-    }
-    const cached = cache.get(opId);
+    const cached = cache.get(url);
     if (cached !== undefined) {
       setValue(cached);
       return;
     }
     let cancelled = false;
-    fetch(`/api/duration/${opId}`)
+    fetch(url)
       .then((r) => (r.ok ? (r.json() as Promise<{ durationSec: number }>) : null))
       .then((d) => {
         if (cancelled || !d) return;
-        cache.set(opId, d.durationSec);
+        cache.set(url, d.durationSec);
         setValue(d.durationSec);
       })
       .catch(() => {
@@ -38,7 +34,7 @@ export function useDuration(opId: string | null): number | null {
     return () => {
       cancelled = true;
     };
-  }, [opId]);
+  }, [url]);
 
   return value;
 }

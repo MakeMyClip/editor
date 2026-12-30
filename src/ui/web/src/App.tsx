@@ -27,6 +27,7 @@ import { useSessionSafety } from './hooks/useSessionSafety.js';
 import { useTimeline } from './hooks/useTimeline.js';
 import { useTimelines } from './hooks/useTimelines.js';
 import { bottomVideos, findClip, mediaNames, nextClipOnTrack } from './lib/composition.js';
+import type { SplitHalf } from './lib/playable-clips.js';
 import { MAIN_TIMELINE, nextShortId, withTimeline } from './lib/timelines.js';
 import { applyTimelineVerbs, type Verb } from './lib/verbs.js';
 
@@ -51,6 +52,7 @@ export function App() {
   const { composition, missing, refresh: refreshTimeline } = useTimeline(timeline);
   const safety = useSessionSafety();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedHalf, setSelectedHalf] = useState<SplitHalf>('before');
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [playheadSec, setPlayheadSec] = useState(0);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -91,8 +93,9 @@ export function App() {
 
   // Selecting an op and selecting a doc-clip are mutually exclusive — each owns
   // the inspector pane, so picking one clears the other.
-  function selectOp(id: string) {
+  function selectOp(id: string, half: SplitHalf = 'before') {
     setSelectedId(id);
+    setSelectedHalf(half);
     setSelectedClipId(null);
     setActiveTool(null);
   }
@@ -339,8 +342,8 @@ export function App() {
             media={
               <Timeline
                 session={session}
-                selectedOpId={selectedId}
-                onSelect={selectOp}
+                selected={selectedId === null ? null : { opId: selectedId, half: selectedHalf }}
+                onSelect={(clip) => selectOp(clip.opId, clip.subId)}
                 onConcatSuccess={refresh}
               />
             }
@@ -391,7 +394,11 @@ export function App() {
             />
           ) : (
             // Keyed by op, so a refused file is asked about again on reselect.
-            <DetailPane key={selectedEntry?.id} entry={selectedEntry} />
+            <DetailPane
+              key={`${selectedEntry?.id}#${selectedHalf}`}
+              entry={selectedEntry}
+              half={selectedHalf}
+            />
           )}
         </div>
       </main>

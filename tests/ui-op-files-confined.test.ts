@@ -77,6 +77,16 @@ describe.each(['/api/output', '/api/duration', '/api/preview'])('GET %s/:opId', 
     expect(await errorText(res)).toContain('outside the workspace');
   });
 
+  it("refuses a split's second half outside the workspace", async () => {
+    const before = join(workspace, 'before.mp4');
+    await writeFile(before, 'in the workspace');
+    const after = join(outside, 'private.mp4');
+    const { id } = await appendOp({ tool: 'split', args: {}, result: { before, after } });
+    const res = await fetch(`${server.url}${route}/${id}?part=after`);
+    expect(res.status).toBe(403);
+    expect(await errorText(res)).toContain('outside the workspace');
+  });
+
   it('refuses an output the CLI wrote outside the workspace', async () => {
     const path = join(outside, 'private.mp4');
     const { id } = await appendOp({ tool: 'trim', args: {}, result: { path } });
