@@ -137,19 +137,37 @@ function keepServing(server: UiServer): void {
   setInterval(() => undefined, 1 << 30);
 }
 
+const isHelpFlag = (arg: string | undefined): boolean => arg === '--help' || arg === '-h';
+
+/** The command's lines in the help, with the ones under them that describe it. */
+function commandHelp(command: string): string | undefined {
+  const lines = HELP.split('\n');
+  const start = lines.findIndex((line) => `${line} `.startsWith(`  clip ${command} `));
+  if (start === -1) return undefined;
+  const length = lines.slice(start + 1).findIndex((line) => !line.startsWith('   '));
+  return `Usage:\n${lines.slice(start, start + 1 + length).join('\n')}\n`;
+}
+
 async function main(argv: string[]): Promise<void> {
   const [command, ...args] = argv;
 
-  // The MCP server speaks its protocol over stdio — branch BEFORE any stdout
-  // (help/usage) so nothing pollutes the transport channel.
-  if (command === 'mcp') {
-    const { runMcpServer } = await import('./mcp/server.js');
-    await runMcpServer();
+  if (!command || isHelpFlag(command) || command === 'help') {
+    process.stdout.write(HELP);
     return;
   }
 
-  if (!command || command === '--help' || command === '-h' || command === 'help') {
-    process.stdout.write(HELP);
+  // `clip timeline` has a help of its own.
+  const help = isHelpFlag(args[0]) && command !== 'timeline' ? commandHelp(command) : undefined;
+  if (help) {
+    process.stdout.write(help);
+    return;
+  }
+
+  // The MCP server speaks its protocol over stdio, so nothing else may write to
+  // stdout once it runs.
+  if (command === 'mcp') {
+    const { runMcpServer } = await import('./mcp/server.js');
+    await runMcpServer();
     return;
   }
 
