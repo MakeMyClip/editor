@@ -110,7 +110,7 @@ export function DocTimeline({
           className="btn-secondary doc-tl-histbtn"
           onClick={onUndo}
           disabled={!history.canUndo}
-          title="Undo timeline edit"
+          title="Undo timeline edit (⌘Z)"
         >
           ↶
         </button>
@@ -119,7 +119,7 @@ export function DocTimeline({
           className="btn-secondary doc-tl-histbtn"
           onClick={onRedo}
           disabled={!history.canRedo}
-          title="Redo timeline edit"
+          title="Redo timeline edit (⇧⌘Z)"
         >
           ↷
         </button>
