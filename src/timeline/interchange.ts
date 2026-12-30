@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { z } from 'zod';
 import { probeTimecode } from '../ffmpeg/probe.js';
+import { videoLayers } from './compile.js';
 import type { Composition } from './composition.js';
 import { writeFcpxml } from './interchange-fcpxml.js';
 import { buildLayout, type InterchangeMedia, type Layout } from './interchange-layout.js';
@@ -75,6 +76,11 @@ export function buildInterchange(
   if (comp.loudness) {
     notes.push(
       `Loudness normalization (${comp.loudness.targetLufs} LUFS) applies to the mp4 export only; the project keeps the clips' own levels. Normalize in the editor.`,
+    );
+  }
+  if (videoLayers(comp).picture?.muted) {
+    notes.push(
+      "The timeline's track is muted, which applies to the mp4 export only; mute it in the editor.",
     );
   }
   const dir = dirname(options.output);

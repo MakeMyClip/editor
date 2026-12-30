@@ -21,7 +21,7 @@ import {
   buildFrameAtPlan,
   CompileError,
   checkExportable,
-  picturesPastHighlightBudget,
+  exportWarnings,
 } from '../timeline/compile.js';
 import { canRedo, canUndo } from '../timeline/doc-op-log.js';
 import {
@@ -504,7 +504,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         args: { timeline, rev: comp.rev },
         result: { path: result.output, durationSec: plan.durationSec, ...loudness },
       });
-      const warnings = picturesPastHighlightBudget(comp).map(({ warning }) => warning);
+      const warnings = exportWarnings(comp);
       return c.json({
         id: entry.id,
         output: result.output,

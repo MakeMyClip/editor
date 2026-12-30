@@ -9,6 +9,7 @@ import {
   CompileError,
   clipFraming,
   compileTimeline,
+  exportWarnings,
   isDrawnByAdvances,
   MAX_HIGHLIGHTED_WORDS,
   maxFoldInputs,
@@ -127,6 +128,22 @@ describe('compileTimeline — single clip', () => {
     expect(fc).toContain('[1:a]aformat=sample_rates=48000:channel_layouts=stereo');
     const mapIdxs = args.map((a, i) => (a === '-map' ? i : -1)).filter((i) => i >= 0);
     expect(args[(mapIdxs[1] ?? -2) + 1]).toBe('[a]');
+  });
+
+  it('generates silence for the clips of a muted track', () => {
+    const comp = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0', muted: true }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'c1', mediaId: M1, sourceOutSec: 2, startSec: 0 }),
+      },
+    ]);
+    const args = compileTimeline(comp, ctx()).steps[0]?.args ?? [];
+    const graph = args[args.indexOf('-filter_complex') + 1] ?? '';
+    expect(args.join(' ')).toContain('anullsrc');
+    expect(graph).toContain('[1:a]');
+    expect(graph).not.toContain('[0:a]');
   });
 
   it('normalizes every segment audio to stereo/48k (uniform layout for the fold)', () => {
@@ -751,6 +768,53 @@ describe('compileTimeline — v1 guards (explicit, not silent-wrong)', () => {
       },
     );
     expect(() => compileTimeline(comp, ctx())).toThrow(/overlap/i);
+  });
+});
+
+describe('exportWarnings', () => {
+  const clipAt = (startSec: number) =>
+    ({
+      op: 'addClip',
+      trackId: 'v0',
+      clip: colorClip({ id: 'c1', color: 'red', durationSec: 3, startSec }),
+    }) as const;
+
+  it('says how much the export leaves out when the timeline starts with a gap', () => {
+    const late = oneTrack(clipAt(2));
+    expect(compileTimeline(late, ctx()).durationSec).toBe(3);
+    expect(exportWarnings(late)).toEqual([
+      expect.stringMatching(
+        /empty until "c1" starts at 2s.*2s shorter.*color clip of 2s at 0s on track "v0"/,
+      ),
+    ]);
+    expect(exportWarnings(oneTrack(clipAt(0)))).toEqual([]);
+  });
+
+  it('gives a filler length that leaves no gap of its own', () => {
+    // Where a silence cut puts a clip: to the microsecond.
+    const late = oneTrack(clipAt(3.321333));
+    const [, filler] = /color clip of ([\d.]+)s/.exec(exportWarnings(late)[0] ?? '') ?? [];
+    const filled = applyOps(late, [
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: colorClip({ id: 'c0', color: 'black', durationSec: Number(filler), startSec: 0 }),
+      },
+    ]);
+    expect(exportWarnings(filled)).toEqual([]);
+    expect(compileTimeline(filled, ctx()).durationSec).toBeCloseTo(6.321333, 6);
+  });
+
+  it('names text that sits in the gap', () => {
+    const withTitle = applyOps(oneTrack(clipAt(2)), [
+      { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+      {
+        op: 'addClip',
+        trackId: 'titles',
+        clip: textClip({ id: 't1', text: 'Hi', durationSec: 1, startSec: 0.5 }),
+      },
+    ]);
+    expect(exportWarnings(withTitle)[0]).toContain('text in the gap is left out');
   });
 });
 
@@ -2064,6 +2128,9 @@ describe('compileTimeline — fold sizes', () => {
       [[1], [2], [3]],
       [[0], [1, 2, 3], [4]],
     ]);
+    // The cut before that dissolve hands its sound on in samples, not microseconds.
+    const graphs = compileTimeline(reaching, ctx()).steps.map((s) => s.args.join(' '));
+    expect(graphs.some((g) => /concat=n=2:v=0:a=1,asettb=1\/48000\[ac2\]/.test(g))).toBe(true);
   });
 
   it('ties clips together over less than a frame', () => {

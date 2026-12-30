@@ -44,6 +44,7 @@ const MEDIA = new Map<MediaId, InterchangeMedia>([
 interface TrackSpec {
   id: string;
   kind?: 'video' | 'audio';
+  muted?: boolean;
   clips: Clip[];
   transitions?: Partial<Transition>[];
 }
@@ -665,6 +666,12 @@ describe('interchange — FCPXML', () => {
 });
 
 describe('interchange — loudness', () => {
+  it('notes that a muted track is muted in the mp4 only', () => {
+    const track = { id: 'v0', clips: [media('a', 0, 0, 3)] };
+    expect(exportAs('fcpxml', doc([{ ...track, muted: true }])).notes.join(' ')).toMatch(/muted/);
+    expect(exportAs('fcpxml', doc([track])).notes.join(' ')).not.toMatch(/muted/);
+  });
+
   it('notes that loudness normalization stays with the mp4', () => {
     const comp = doc([{ id: 'v0', clips: [media('a', 0, 0, 3)] }], {
       loudness: { targetLufs: -14 },
