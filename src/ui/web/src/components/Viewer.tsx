@@ -7,9 +7,7 @@ interface Exportable {
 }
 
 type FrameState =
-  | { kind: 'loading' }
-  | { kind: 'ok'; url: string }
-  | { kind: 'error'; message: string };
+  { kind: 'loading' } | { kind: 'ok'; url: string } | { kind: 'error'; message: string };
 
 /**
  * The monitor: the COMPOSITED frame at the playhead, rendered server-side through
