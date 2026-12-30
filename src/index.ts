@@ -67,7 +67,7 @@ export {
   MissingFfmpegError,
   MissingFilterError,
   resolveFfmpeg,
-  runFfmpeg,
+  runResolvedFfmpeg as runFfmpeg,
 } from './ffmpeg/run.js';
 export {
   appendOp,

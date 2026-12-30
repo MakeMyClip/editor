@@ -191,6 +191,16 @@ describe.skipIf(process.platform === 'win32')('requireDrawtext', () => {
     await expect(addText(hi)).resolves.toBeDefined();
   });
 
+  it('lists filters again when the FFmpeg at the same path is replaced', async () => {
+    const { addText, MissingFilterError } = await load(LIST_WITHOUT_DRAWTEXT);
+    const hi = { input: 'in.mp4', text: 'Hi', startSec: 0, endSec: 1 };
+    await expect(addText(hi)).rejects.toThrow(MissingFilterError);
+
+    await installFakeFfmpeg(dir, LIST_WITH_DRAWTEXT);
+
+    await expect(addText(hi)).resolves.toBeDefined();
+  });
+
   it('renders text when the filter is there', async () => {
     const { addText, calls } = await load(LIST_WITH_DRAWTEXT);
 

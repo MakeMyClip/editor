@@ -53,6 +53,7 @@ export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<Add
   await writeFile(textfile, input.text, 'utf-8');
 
   const cardOutput = newOutputPath('title-card-render', 'mp4');
+  const normalizedBase = newOutputPath('title-card-base', 'mp4');
   const drawFilter =
     `drawtext=textfile=${quoteFilterArg(textfile)}` +
     ':expansion=none' +
@@ -99,7 +100,6 @@ export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<Add
     // concat demuxer can stream-copy both halves. (Skipping this is a common
     // cause of concat-mismatch errors when the source has different
     // codecs/params.)
-    const normalizedBase = newOutputPath('title-card-base', 'mp4');
     const baseArgs = ['-y', '-i', resolvedInput];
     baseArgs.push(
       '-c:v',
@@ -122,6 +122,8 @@ export async function addTitleCard(rawInput: AddTitleCardInputType): Promise<Add
     const result = await concat({ inputs: [cardOutput, normalizedBase] });
     return { path: result.path, durationMs: Date.now() - start };
   } finally {
-    await unlink(textfile).catch(() => undefined);
+    for (const path of [textfile, cardOutput, normalizedBase]) {
+      await unlink(path).catch(() => undefined);
+    }
   }
 }

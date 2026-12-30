@@ -11,6 +11,7 @@ import {
   FFMPEG_PATH_ENV,
   type FfmpegResolution,
   findInstalledTextFfmpeg,
+  hasX264,
   installFfmpegHint,
   isExtension,
   missingFfmpegFix,
@@ -165,8 +166,20 @@ async function checkFfmpeg(deps: DoctorDeps): Promise<{
     const { stdout } = await deps.run(path, ['-hide_banner', '-version']);
     const version = /^ffmpeg version (\S+)/m.exec(stdout)?.[1] ?? 'unknown version';
     const filters = parseFilterList((await deps.run(path, ['-hide_banner', '-filters'])).stdout);
+    const detail = `${version} (${SOURCE_NAMES[source]}) ${path}`;
+    const canEncode = hasX264((await deps.run(path, ['-hide_banner', '-encoders'])).stdout);
     return {
-      check: { ...base, status: 'ok', detail: `${version} (${SOURCE_NAMES[source]}) ${path}` },
+      check: canEncode
+        ? { ...base, status: 'ok', detail }
+        : {
+            ...base,
+            status: 'fail',
+            detail: `${detail} has no libx264 encoder, so it can't write video.`,
+            fix:
+              `Set ${FFMPEG_PATH_ENV} to an FFmpeg that lists libx264 in ` +
+              '`ffmpeg -hide_banner -encoders`' +
+              (source === 'env' ? ', or unset it.' : '.'),
+          },
       filters,
       source,
     };

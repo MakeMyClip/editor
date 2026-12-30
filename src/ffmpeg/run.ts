@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { execa } from 'execa';
 import ffmpegStatic from 'ffmpeg-static';
 import {
@@ -64,6 +65,13 @@ export async function runFfmpeg(
   }
 }
 
+/** The package's `runFfmpeg`: only the arguments, so `commands.map(runFfmpeg)`
+ *  doesn't pass the index as the binary. */
+export const runResolvedFfmpeg = (args: string[]): Promise<FfmpegResult> => runFfmpeg(args);
+
+/** What Windows adds to a program's name when the file itself isn't there. */
+const PROGRAM_SUFFIXES = ['', '.exe', '.cmd', '.bat', '.com'];
+
 /**
  * Whether a run failed because there is no FFmpeg at `resolution.path`. On
  * Windows a missing program is exit code 1 from cmd.exe, not ENOENT, so the
@@ -78,7 +86,8 @@ export function isFfmpegMissing(
   if ((failure as { code?: unknown } | null)?.code === 'ENOENT') return true;
   const { path, source } = resolution;
   if (source === 'system') return path === 'ffmpeg';
-  return source === 'env' && /[\\/]/.test(path) && !fileExists(path);
+  if (source !== 'env' || !/[\\/]/.test(path)) return false;
+  return !PROGRAM_SUFFIXES.some((suffix) => fileExists(path + suffix));
 }
 
 /** Whether this runs as the Claude Desktop extension, whose manifest sets the variable. */
@@ -158,23 +167,35 @@ export class MissingFfmpegError extends Error {
 }
 
 /**
- * Memoize a per-binary answer, keyed by the FFmpeg it came from, so a newly
- * resolved FFmpeg is asked again. A failure is retried on the next call, not
- * cached for the life of a long-running `clip ui` or `clip mcp` process.
+ * Memoize a per-binary answer, keyed by the file it came from, so an FFmpeg
+ * newly resolved, or upgraded in place, is asked again. A failure is retried on
+ * the next call, not cached for the life of a long-running `clip ui` or
+ * `clip mcp` process.
  */
 function perBinary<T>(ask: (path: string) => Promise<T>): (path?: string) => Promise<T> {
   const answers = new Map<string, Promise<T>>();
   return (path = resolveFfmpeg().path) => {
-    let answer = answers.get(path);
+    const key = binaryKey(path);
+    let answer = answers.get(key);
     if (!answer) {
       answer = ask(path).catch((err: unknown) => {
-        answers.delete(path);
+        answers.delete(key);
         throw err;
       });
-      answers.set(path, answer);
+      answers.set(key, answer);
     }
     return answer;
   };
+}
+
+/** `path` and which file is there now. A bare name, which the OS looks up, stays as it is. */
+function binaryKey(path: string): string {
+  try {
+    const { ino, size, mtimeMs } = statSync(path);
+    return `${path}\n${ino}:${size}:${mtimeMs}`;
+  } catch {
+    return path;
+  }
 }
 
 /** Thrown before a run when the resolved FFmpeg lacks a filter the edit needs. */
@@ -230,7 +251,12 @@ export async function canRenderText(
 ): Promise<boolean> {
   const filters = parseFilterList((await run(path, ['-hide_banner', '-filters'])).stdout);
   if (!filters.has('drawtext')) return false;
-  return /^ V\S* libx264\s/m.test((await run(path, ['-hide_banner', '-encoders'])).stdout);
+  return hasX264((await run(path, ['-hide_banner', '-encoders'])).stdout);
+}
+
+/** Whether `ffmpeg -encoders` lists libx264, which every rendered picture is encoded with. */
+export function hasX264(stdout: string): boolean {
+  return /^ V\S* libx264\s/m.test(stdout);
 }
 
 /** The first installed FFmpeg that can render text, or null. */

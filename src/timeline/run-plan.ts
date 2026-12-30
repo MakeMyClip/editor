@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { constants, statSync } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, statSync, unlinkSync } from 'node:fs';
 import { access, mkdir, open, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { onExit } from 'signal-exit';
 import {
   buildExportSoundArgs,
   buildLoudnormApplyArgs,
@@ -46,13 +47,17 @@ export interface RunPlanResult {
 /** Quieter than this, an export is room tone at most: boosting it raises only noise. */
 const NEAR_SILENT_LUFS = -50;
 
-/** Longest filtergraph passed inline. Many captions make one long graph, and
- *  Windows caps a whole command line at 32 KiB (Linux one argument at 128 KiB). */
-export const INLINE_GRAPH_MAX = 30_000;
+/** Longest command with its filtergraph inline. Many captions make one long
+ *  graph, and Windows caps a whole command line at 32 KiB (Linux one argument
+ *  at 128 KiB). */
+export const INLINE_COMMAND_MAX = 30_000;
+
+/** The command's length, with the space and quotes around each argument. */
+const commandLength = (args: string[]): number => args.reduce((sum, a) => sum + a.length + 3, 0);
 
 /**
- * The step's args with an over-long `-filter_complex` graph moved to a file
- * read by `fileOption`, and the graph to write there; unchanged otherwise.
+ * The step's args with the `-filter_complex` graph of an over-long command moved
+ * to a file read by `fileOption`, and the graph to write there; unchanged otherwise.
  */
 export function spillLongGraph(
   args: string[],
@@ -61,7 +66,9 @@ export function spillLongGraph(
 ): { args: string[]; graph: string | null } {
   const at = args.indexOf('-filter_complex');
   const graph = at === -1 ? undefined : args[at + 1];
-  if (graph === undefined || graph.length <= INLINE_GRAPH_MAX) return { args, graph: null };
+  if (graph === undefined || commandLength(args) <= INLINE_COMMAND_MAX) {
+    return { args, graph: null };
+  }
   const spilled = [...args];
   spilled.splice(at, 2, fileOption, graphPath);
   return { args: spilled, graph };
@@ -95,7 +102,8 @@ export async function writeSideFile(path: string, content: string): Promise<void
  * that reads it has run: they are lossless, and a clip can be in a segment and
  * several folds, so kept to the end they would add up to several copies of the
  * export.
- * Cleanup runs even on failure so a botched export doesn't litter the workspace.
+ * Cleanup also runs when a step fails or the process is stopped (Ctrl+C), and
+ * takes the half-written export with it: it would look done.
  */
 export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
   const start = Date.now();
@@ -114,6 +122,17 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
     assertNotRead(plan);
   }
   const cleanup = new Set<string>();
+  // Set while FFmpeg writes the export at its path.
+  let isHalfWritten: (() => boolean) | undefined;
+  const writingExport = (): void => {
+    isHalfWritten = watchWrites(plan.output);
+  };
+  const removeLeftovers = (): void => {
+    for (const path of cleanup) unlinkIfThere(path);
+    if (isHalfWritten?.()) unlinkIfThere(plan.output);
+  };
+  // Last, so execa has told FFmpeg to stop first.
+  const forgetExit = onExit(removeLeftovers, { alwaysLast: true });
   try {
     for (const step of plan.steps) {
       for (const textFile of step.textFiles) {
@@ -122,9 +141,10 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
       }
       // Register the intermediate BEFORE running so a step that fails after the
       // muxer opens its output (ffmpeg runs with -y) doesn't leak a partial file.
-      if (step.output !== plan.output) cleanup.add(step.output);
+      if (step.output === plan.output) writingExport();
+      else cleanup.add(step.output);
       let { args } = step;
-      if (step.args.some((a) => a.length > INLINE_GRAPH_MAX)) {
+      if (commandLength(step.args) > INLINE_COMMAND_MAX) {
         // Beside the step's output: a folder the plan already writes to.
         const graphPath = join(
           dirname(step.output),
@@ -154,9 +174,11 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
           plan.output,
           plan.loudness.targetLufs,
           cleanup,
+          writingExport,
           ffmpeg,
         )
       : undefined;
+    isHalfWritten = undefined;
     return {
       output: plan.output,
       steps: plan.steps.length,
@@ -164,9 +186,43 @@ export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
       ...(loudness ? { loudness } : {}),
     };
   } finally {
-    for (const path of cleanup) {
-      await unlink(path).catch(() => undefined);
-    }
+    forgetExit();
+    removeLeftovers();
+  }
+}
+
+/**
+ * Returns whether the file at `path` is one FFmpeg, about to write there, has
+ * written to by then. It can fail before it opens an earlier export, and
+ * another run can finish its own export there meanwhile: both are to keep.
+ * FFmpeg writes a file in place, so its inode tells whose it is; for that, a
+ * path with nothing there gets an empty file first. A link never counts.
+ */
+function watchWrites(path: string): () => boolean {
+  const fileAt = () => {
+    const found = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return found?.isFile() ? found : undefined;
+  };
+  let isNew = false;
+  try {
+    closeSync(openSync(path, 'wx'));
+    isNew = true;
+  } catch {
+    // Something is there, or FFmpeg can't write there either and says why.
+  }
+  const before = fileAt();
+  return () => {
+    const now = fileAt();
+    if (!before || now?.ino !== before.ino) return false;
+    return isNew || now.size !== before.size || now.mtimeNs !== before.mtimeNs;
+  };
+}
+
+function unlinkIfThere(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Already gone, or Windows still has it open.
   }
 }
 
@@ -209,6 +265,7 @@ async function normalizeLoudness(
   output: string,
   targetLufs: number,
   cleanup: Set<string>,
+  writingExport: () => void,
   ffmpeg?: string,
 ): Promise<LoudnessResult> {
   const inPlace = input === output;
@@ -220,7 +277,10 @@ async function normalizeLoudness(
     const measured = parseLoudnormJson(measure.stderr);
     if (!measured || measured.inputI < NEAR_SILENT_LUFS) {
       // Written as any export without loudness: FFmpeg opens the path itself.
-      if (!inPlace) await runFfmpeg(buildExportSoundArgs({ input, output }), ffmpeg);
+      if (!inPlace) {
+        writingExport();
+        await runFfmpeg(buildExportSoundArgs({ input, output }), ffmpeg);
+      }
       return {
         targetLufs,
         inputLufs: measured?.inputI ?? null,

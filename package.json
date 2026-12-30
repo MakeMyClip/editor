@@ -82,6 +82,7 @@
     "get-port": "^7.2.0",
     "hono": "^5.0.1",
     "open": "^11.0.4",
+    "signal-exit": "^4.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

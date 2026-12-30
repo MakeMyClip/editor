@@ -7,6 +7,7 @@ import {
   missingFfmpegMessage,
   runFfmpeg,
 } from '../src/ffmpeg/run.js';
+import * as editor from '../src/index.js';
 
 describe('missingFfmpegMessage', () => {
   it('names the npm 12 recovery routes when no FFmpeg is found', () => {
@@ -103,4 +104,21 @@ describe('isFfmpegMissing', () => {
 
     expect(isFfmpegMissing(resolution, exit1, () => true)).toBe(false);
   });
+
+  it('finds an override written without its .exe, which Windows adds', () => {
+    const resolution = { path: 'C:\\ffmpeg\\bin\\ffmpeg', source: 'env' } as const;
+    const isThere = (path: string): boolean => path === 'C:\\ffmpeg\\bin\\ffmpeg.exe';
+
+    expect(isFfmpegMissing(resolution, exit1, isThere)).toBe(false);
+  });
+});
+
+it("passes only the arguments from the package's runFfmpeg, as in a map", async () => {
+  vi.stubEnv('MAKEMYCLIP_FFMPEG_PATH', process.execPath);
+  try {
+    const [version] = await Promise.all([['--version']].map(editor.runFfmpeg));
+    expect(version?.stdout).toBe(process.version);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
