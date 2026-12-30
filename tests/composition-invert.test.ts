@@ -109,6 +109,39 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     expectRoundtrip(richDoc(), { op: 'moveClip', clipId: 'c2', startSec: 7 });
   });
 
+  it('updateClips moves, replaces and removes clips, with the transition after one', () => {
+    const pre = richDoc();
+    expectRoundtrip(pre, {
+      op: 'updateClips',
+      trackId: 'v0',
+      remove: ['c1'],
+      move: [{ clipId: 'c2', startSec: 1.25 }],
+      add: [mediaClip({ id: 'c3', mediaId: M, sourceOutSec: 1, startSec: 0 })],
+    });
+    const replace: CompositionOp = {
+      op: 'updateClips',
+      trackId: 'v0',
+      remove: ['c1'],
+      move: [],
+      add: [mediaClip({ id: 'c1', mediaId: M, sourceOutSec: 2, startSec: 3 })],
+    };
+    expectRoundtrip(pre, replace);
+    expect(applyOp(pre, replace).tracks[0]?.transitions).toHaveLength(1);
+  });
+
+  it('updateClips refuses a clip that is not on its track and an id already taken', () => {
+    const op = {
+      op: 'updateClips',
+      trackId: 'v0',
+      remove: [],
+      move: [],
+      add: [],
+    } satisfies CompositionOp;
+    expect(() => applyOp(richDoc(), { ...op, remove: ['t1'] })).toThrow(/No clip "t1"/);
+    const taken = textClip({ id: 't1', text: 'hi', durationSec: 1, startSec: 0 });
+    expect(() => applyOp(richDoc(), { ...op, add: [taken] })).toThrow(/already exists/);
+  });
+
   it('moveClip across tracks (drops + restores the source transition)', () => {
     expectRoundtrip(richDoc(), { op: 'moveClip', clipId: 'c1', toTrackId: 'v1' });
   });

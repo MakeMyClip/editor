@@ -65,6 +65,16 @@ export type CompositionOp =
   | { op: 'addClip'; trackId: string; clip: Clip }
   | { op: 'removeClip'; clipId: string }
   | { op: 'moveClip'; clipId: string; startSec?: number; toTrackId?: string }
+  | {
+      /** Change many clips of one track in one step: a cut moves every caption
+       *  after it, and an op for each would copy and check the document each
+       *  time. A clip both removed and added is replaced. */
+      op: 'updateClips';
+      trackId: string;
+      remove: string[];
+      move: { clipId: string; startSec: number }[];
+      add: Clip[];
+    }
   | { op: 'setTrim'; clipId: string; sourceInSec?: number; sourceOutSec?: number }
   | { op: 'setDuration'; clipId: string; durationSec: number }
   | {
@@ -144,6 +154,13 @@ export const CompositionOpSchema = z.discriminatedUnion('op', [
     clipId: z.string(),
     startSec: z.number().optional(),
     toTrackId: z.string().optional(),
+  }),
+  z.object({
+    op: z.literal('updateClips'),
+    trackId: z.string(),
+    remove: z.array(z.string()),
+    move: z.array(z.object({ clipId: z.string(), startSec: z.number() })),
+    add: z.array(ClipSchema),
   }),
   z.object({
     op: z.literal('setTrim'),
@@ -301,6 +318,36 @@ export function applyOp(comp: Composition, op: CompositionOp): Composition {
         target.clips.push(clip);
         sortClips(target);
       }
+      sortClips(track);
+      break;
+    }
+    case 'updateClips': {
+      const track = requireTrack(draft, op.trackId);
+      const byId = new Map(track.clips.map((c) => [c.id, c]));
+      const requireClip = (clipId: string): Clip => {
+        const clip = byId.get(clipId);
+        if (!clip) throw new CompositionOpError(`No clip "${clipId}" on track "${track.id}".`);
+        return clip;
+      };
+      for (const { clipId, startSec } of op.move) {
+        if (startSec < 0) throw new CompositionOpError('startSec cannot be negative.');
+        requireClip(clipId).startSec = startSec;
+      }
+      for (const clipId of op.remove) {
+        requireClip(clipId);
+        byId.delete(clipId);
+      }
+      track.clips = [...byId.values()];
+      const taken = new Set(draft.tracks.flatMap((t) => t.clips).map((c) => c.id));
+      for (const added of op.add) {
+        const clip = parseClip(added);
+        if (taken.has(clip.id)) throw new CompositionOpError(`Clip "${clip.id}" already exists.`);
+        taken.add(clip.id);
+        track.clips.push(clip);
+      }
+      track.transitions = track.transitions.filter((t) =>
+        track.clips.some((c) => c.id === t.afterClipId),
+      );
       sortClips(track);
       break;
     }
@@ -547,6 +594,33 @@ export function invertOp(comp: Composition, op: CompositionOp): CompositionOp[] 
               transition: structuredClone(t),
             });
           }
+        }
+      }
+      return inverse;
+    }
+    case 'updateClips': {
+      const track = requireTrack(comp, op.trackId);
+      const byId = new Map(track.clips.map((c) => [c.id, c]));
+      const removed = new Set(op.remove);
+      const added = new Set(op.add.map((c) => c.id));
+      const inverse: CompositionOp[] = [
+        {
+          op: 'updateClips',
+          trackId: track.id,
+          remove: [...added],
+          move: op.move.flatMap(({ clipId }) => {
+            const clip = byId.get(clipId);
+            return clip && !removed.has(clipId) ? [{ clipId, startSec: clip.startSec }] : [];
+          }),
+          add: op.remove.flatMap((clipId) => {
+            const clip = byId.get(clipId);
+            return clip ? [structuredClone(clip)] : [];
+          }),
+        },
+      ];
+      for (const t of track.transitions) {
+        if (removed.has(t.afterClipId) && !added.has(t.afterClipId)) {
+          inverse.push({ op: 'addTransition', trackId: track.id, transition: structuredClone(t) });
         }
       }
       return inverse;

@@ -255,8 +255,7 @@ export function videoLayers(comp: Composition): { picture: Track | undefined; ov
 }
 
 /** The document without the text over its picture: what a cut's exportability
- *  check looks at, since captions don't move with a cut and are made again after
- *  one. */
+ *  check looks at, since the text follows the cut only once it is planned. */
 export function withoutTextOverlays(comp: Composition): Composition {
   const overlays = new Set(videoLayers(comp).overlays);
   if (overlays.size === 0) return comp;
@@ -315,8 +314,8 @@ function selectLayers(comp: Composition): { track: Track; overlays: TextClip[] }
   if (late) {
     throw new CompileError(
       `Text clip "${late.id}" runs to ${clipEndSec(late).toFixed(3)}s, past the end of the picture ` +
-        `(${end.toFixed(3)}s), where there is nothing to draw it over. Trim or remove it ` +
-        '(after cutting a captioned clip, make the captions again).',
+        `(${end.toFixed(3)}s), where there is nothing to draw it over. Trim or remove it. ` +
+        'For a caption, make the captions again.',
     );
   }
   return { track, overlays: clips };

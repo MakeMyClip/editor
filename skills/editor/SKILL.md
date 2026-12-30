@@ -56,7 +56,7 @@ Read the relevant guides before running the commands. Resolve these links relati
 Prefix each `timeline` command with `npx -y @makemyclip/editor`.
 
 1. Inspect what's playing with `timeline at <sec>` and `timeline frame <sec>`. Use clip IDs from the current timeline.
-2. Finish cuts before adding captions or presets. After a cut, check the new clip IDs and transcript before editing more words.
+2. Finish cuts before adding captions or presets. If a cut comes later, the text follows it, so remake the captions only if the `warnings` say to. After a cut, check the new clip IDs and transcript before editing more words.
 3. Run `timeline check` before exporting. If it returns a contact sheet, inspect the file at `sheet.path`. Listen at flagged joins for clicks or clipped words.
 4. Export a finished video with `timeline export <output.mp4>`. Choose an unused path unless the user asked to overwrite a file. For an editable project, check the export limitations in the delivery guide first. Keep the original media in place.
 

@@ -18,7 +18,7 @@ Prefer the timeline over chaining single-file tools whenever the user is *assemb
 
 ## Cut pauses
 
-To cut the pauses out of a talking clip already on the timeline, use `timeline silence <clipId>` instead of the single-file `silence_remove`: it splits the clip into back-to-back sub-clips that keep the speech, moves later clips on the track up, and lands as one edit that `timeline undo` reverses. `--sensitivity` (0–1, default 0.5) cuts more as it rises; `--dry-run` prints the kept source windows and the seconds removed without changing the document. Later clips on other tracks don't move.
+To cut the pauses out of a talking clip already on the timeline, use `timeline silence <clipId>` instead of the single-file `silence_remove`: it splits the clip into back-to-back sub-clips that keep the speech, moves later clips on the track up, and lands as one edit that `timeline undo` reverses. `--sensitivity` (0–1, default 0.5) cuts more as it rises; `--dry-run` prints the kept source windows and the seconds removed without changing the document. Captions, cards, hooks and other text over the picture follow it, here and after any other cut, trim, move or removal, as long as every clip is on one video track. Later clips on audio tracks don't move.
 
 ## Check hard cuts
 

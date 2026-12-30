@@ -1,0 +1,604 @@
+import { describe, expect, it } from 'vitest';
+import { planCaptions } from '../src/timeline/captions.js';
+import { checkExportable } from '../src/timeline/compile.js';
+import {
+  type Composition,
+  clipEndSec,
+  emptyComposition,
+  findClip,
+  type TextClip,
+} from '../src/timeline/composition.js';
+import {
+  applyOps,
+  applyOpsTracked,
+  type CompositionOp,
+  colorClip,
+  mediaClip,
+  textClip,
+  videoTrack,
+} from '../src/timeline/ops.js';
+import type { MediaId } from '../src/timeline/schema.js';
+import { NoTranscriptError, type Transcript } from '../src/timeline/transcript.js';
+import { type CompositionVerb, lowerVerbs, type VerbContext } from '../src/timeline/verbs.js';
+
+const A = 'm_aaaaaaaaaaaa' as MediaId;
+const B = 'm_bbbbbbbbbbbb' as MediaId;
+const MEDIA = new Map([
+  [A, { path: '/a.mp4', hasAudio: true, durationSec: 60 }],
+  [B, { path: '/b.mp4', hasAudio: true, durationSec: 60 }],
+]);
+
+/** Words of 0.4 s said one after another, `|` standing for a one-second pause. */
+function transcriptOf(mediaId: MediaId, line: string): Transcript {
+  const words: Transcript['words'] = [];
+  let sec = 0;
+  for (const text of line.split(' ')) {
+    if (text === '|') {
+      sec += 1;
+      continue;
+    }
+    const startSec = Math.round(sec * 1000) / 1000;
+    words.push({ text, startSec, endSec: Math.round((sec + 0.4) * 1000) / 1000 });
+    sec += 0.4;
+  }
+  return {
+    version: 1,
+    mediaId,
+    language: 'en',
+    source: 'whisper-cpp',
+    model: 'ggml-tiny.en.bin',
+    modelKey: '',
+    requestedLanguage: 'auto',
+    sourceSize: 0,
+    sourceMtimeMs: 0,
+    words,
+  };
+}
+
+// a: 0–4.4 s of speech with a pause at 1.6–2.6; b: 4 s without one.
+const SAID_A = transcriptOf(A, 'one two um three. | four five six seven.');
+const SAID_B = transcriptOf(B, 'red orange yellow green. blue pink black white. gray gold');
+const SPOKEN = new Map([
+  [A, SAID_A],
+  [B, SAID_B],
+]);
+
+function recording(): Composition {
+  return applyOps(emptyComposition(), [
+    { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+    {
+      op: 'addClip',
+      trackId: 'v0',
+      clip: mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: 4.4 }),
+    },
+    {
+      op: 'addClip',
+      trackId: 'v0',
+      clip: mediaClip({ id: 'b', mediaId: B, startSec: 4.4, sourceOutSec: 4 }),
+    },
+  ]);
+}
+
+function context(
+  spoken: Map<MediaId, Transcript> = SPOKEN,
+  warnings: string[] = [],
+): VerbContext & { warnings: string[] } {
+  const refuse = async (): Promise<never> => {
+    throw new Error('not in this test');
+  };
+  return {
+    warnings,
+    warn: (message) => warnings.push(message),
+    defaultTrack: 'v0',
+    ingest: refuse,
+    readTimeline: refuse,
+    speechLevels: async () => null,
+    media: async () => MEDIA,
+    transcript: async (comp, clipId) => {
+      const clip = findClip(comp, clipId)?.clip;
+      if (clip?.kind !== 'media') throw new Error(`no media clip ${clipId}`);
+      const transcript = spoken.get(clip.mediaId);
+      if (!transcript) throw new NoTranscriptError('none');
+      return { clip, transcript, media: MEDIA };
+    },
+    // Cuts the pause of `a` with 0.1 s kept on each side.
+    analyzeSilence: async (comp, clipId) => {
+      const clip = findClip(comp, clipId)?.clip;
+      if (clip?.kind !== 'media') throw new Error(`no media clip ${clipId}`);
+      const keepRegions = [
+        { sourceInSec: clip.sourceInSec, sourceOutSec: 1.7 },
+        { sourceInSec: 2.5, sourceOutSec: clip.sourceOutSec },
+      ];
+      return {
+        op: { op: 'silenceCut', clipId, keepRegions, newClipIds: [`${clipId}2`] },
+        silenceCount: 1,
+        removedSec: 0.8,
+        keepRegions,
+      };
+    },
+  };
+}
+
+async function captioned(
+  options: { maxWords?: number; preset?: 'word-highlight' | 'one-word' } = { maxWords: 4 },
+  comp = recording(),
+): Promise<Composition> {
+  let n = 0;
+  const plan = await planCaptions(comp, options, context().transcript.bind(null, comp), () => {
+    n++;
+    return `cap${n}`;
+  });
+  return applyOps(comp, plan.ops);
+}
+
+async function edit(
+  comp: Composition,
+  verbs: CompositionVerb[],
+  ctx: VerbContext = context(),
+): Promise<Composition> {
+  return applyOps(comp, await lowerVerbs(comp, verbs, ctx));
+}
+
+function texts(comp: Composition, trackId = 'captions'): TextClip[] {
+  const clips = comp.tracks.find((t) => t.id === trackId)?.clips ?? [];
+  return clips.filter((c): c is TextClip => c.kind === 'text');
+}
+
+/** Each text as `text start-end`, to the hundredth. */
+function shown(comp: Composition, trackId = 'captions'): string[] {
+  const sec = (value: number): string => String(Math.round(value * 100) / 100);
+  return texts(comp, trackId).map((c) => `${c.text} ${sec(c.startSec)}-${sec(clipEndSec(c))}`);
+}
+
+const cutWords = (fromIndex: number, toIndex = fromIndex, clipId = 'a'): CompositionVerb => ({
+  verb: 'cut_words',
+  clipId,
+  fromIndex,
+  toIndex,
+  transcriptId: 't',
+});
+
+/** `comp` with an end card after the picture: a background and two lines. */
+function withEndCard(comp: Composition): Composition {
+  const line = (id: string, text: string): CompositionOp => ({
+    op: 'addClip',
+    trackId: 'cards',
+    clip: textClip({ id, text, startSec: 8.4, durationSec: 3, style: { baselineY: 500 } }),
+  });
+  return applyOps(comp, [
+    { op: 'addClip', trackId: 'v0', clip: colorClip({ id: 'bg', startSec: 8.4, durationSec: 3 }) },
+    { op: 'addTrack', track: videoTrack({ id: 'cards' }) },
+    line('line1', 'Alex Rivera'),
+    line('line2', '@alex'),
+  ]);
+}
+
+describe('captions follow a cut', () => {
+  it('starts from captions on the speech', async () => {
+    expect(shown(await captioned())).toEqual([
+      'one two um three. 0-2',
+      'four five six seven. 2.6-4.4',
+      'red orange yellow green. 4.4-6',
+      'blue pink black white. 6-7.6',
+      'gray gold 7.6-8.4',
+    ]);
+  });
+
+  it('moves them up with the footage when a pause is cut, their words untouched', async () => {
+    const after = await edit(await captioned(), [{ verb: 'remove_silence', clipId: 'a' }]);
+    expect(shown(after)).toEqual([
+      'one two um three. 0-1.7',
+      'four five six seven. 1.8-3.6',
+      'red orange yellow green. 3.6-5.2',
+      'blue pink black white. 5.2-6.8',
+      'gray gold 6.8-7.6',
+    ]);
+    expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
+  });
+
+  it('takes a cut word out of its caption and leaves the rest of the line', async () => {
+    const ctx = context();
+    const after = await edit(await captioned(), [cutWords(2)], ctx);
+    expect(shown(after).slice(0, 3)).toEqual([
+      'one two three. 0-1.6',
+      'four five six seven. 2.2-4',
+      'red orange yellow green. 4-5.6',
+    ]);
+    expect(ctx.warnings.filter((w) => /[Cc]aption/.test(w))).toEqual([]);
+    expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
+  });
+
+  it('removes a caption whose words were all cut', async () => {
+    const after = await edit(await captioned(), [cutWords(4, 7)]);
+    expect(shown(after).slice(0, 2)).toEqual([
+      'one two um three. 0-2',
+      'red orange yellow green. 2.8-4.4',
+    ]);
+  });
+
+  it('keeps each word lit when it is said, after a word before it was cut', async () => {
+    const before = await captioned({ preset: 'word-highlight', maxWords: 4 });
+    const after = await edit(before, [cutWords(0)]);
+    const [first] = texts(after);
+    expect(first?.text).toBe('two um three.');
+    expect(first?.words).toEqual([
+      { text: 'two', startSec: 0 },
+      { text: 'um', startSec: 0.4 },
+      { text: 'three.', startSec: 0.8 },
+    ]);
+  });
+
+  it('waits out a pause left before the first word it keeps', async () => {
+    const words = [
+      { text: 'one', startSec: 0, endSec: 0.4 },
+      { text: 'um', startSec: 0.4, endSec: 0.8 },
+      { text: 'two', startSec: 1.4, endSec: 1.8 },
+      { text: 'three.', startSec: 1.8, endSec: 2.2 },
+    ];
+    const ctx = context(new Map([[A, { ...SAID_A, words }]]));
+    const before = applyOps(emptyComposition(), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({ id: 'a', mediaId: A, startSec: 0, sourceOutSec: 3 }),
+      },
+    ]);
+    const plan = await planCaptions(before, { maxWords: 4 }, (id) => ctx.transcript(before, id));
+    const after = await edit(applyOps(before, plan.ops), [cutWords(0, 1)], ctx);
+    expect(shown(after)).toEqual(['two three. 0.6-1.8']);
+  });
+
+  it('gives each side of a cut its own words when their clips part', async () => {
+    // 5.2 + 0.8 s is a float just past where the third word starts.
+    const comp = applyOps(recording(), [{ op: 'moveClip', clipId: 'b', startSec: 4.4 }]);
+    const cut = await edit(await captioned({ maxWords: 4 }, comp), [cutWords(2, 2, 'b')]);
+    const second = cut.tracks[0]?.clips.at(-1)?.id as string;
+    expect(shown(cut)[2]).toBe('red orange green. 4.4-5.6');
+    const parted = await edit(cut, [{ verb: 'move', clipId: second, startSec: 20 }]);
+    expect(shown(parted).filter((t) => /red|green/.test(t))).toEqual([
+      'red orange 4.4-5.2',
+      'green. 20-20.4',
+    ]);
+  });
+
+  it('says when a caption goes with the pause its words were timed in', async () => {
+    const words = [
+      { text: 'one', startSec: 0, endSec: 0.4 },
+      { text: 'yes.', startSec: 1.8, endSec: 2 },
+      { text: 'two', startSec: 2.6, endSec: 3 },
+    ];
+    const ctx = context(new Map([[A, { ...SAID_A, words }]]));
+    const comp = applyOps(recording(), [{ op: 'removeClip', clipId: 'b' }]);
+    const plan = await planCaptions(comp, { maxWords: 1 }, (id) => ctx.transcript(comp, id));
+    const after = await edit(
+      applyOps(comp, plan.ops),
+      [{ verb: 'remove_silence', clipId: 'a' }],
+      ctx,
+    );
+    expect(texts(after).map((c) => c.text)).toEqual(['one', 'two']);
+    expect(ctx.warnings.join(' ')).toMatch(/removed with the pause .*"yes\."/);
+  });
+
+  it('skips an edit to a caption the same batch cut, and says so', async () => {
+    const ctx = context();
+    const after = await edit(
+      await captioned(),
+      [cutWords(4, 7), { verb: 'edit_text', clipId: 'cap2', text: 'Four' }],
+      ctx,
+    );
+    expect(shown(after)).toHaveLength(4);
+    expect(ctx.warnings.join(' ')).toMatch(/Skipped edit_text on "cap2"/);
+  });
+
+  it('says when it cannot follow because two tracks hold clips', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'addTrack', track: videoTrack({ id: 'broll' }) },
+      { op: 'moveClip', clipId: 'b', toTrackId: 'broll' },
+    ]);
+    const ctx = context();
+    const after = await edit(before, [{ verb: 'remove_silence', clipId: 'a' }], ctx);
+    expect(shown(after)).toEqual(shown(before));
+    expect(ctx.warnings.join(' ')).toMatch(/didn't follow this edit/);
+  });
+
+  it('records a moved caption by its start alone, so a long history stays small', async () => {
+    const ops = await lowerVerbs(await captioned(), [cutWords(2)], context());
+    const update = ops.find((o) => o.op === 'updateClips');
+    expect(update?.move.map((m) => m.clipId)).toEqual(['cap2', 'cap3', 'cap4', 'cap5']);
+    expect(update?.add.map((c) => c.id)).toEqual(['cap1']);
+  });
+
+  it('keeps a correction made to the caption', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'setText', clipId: 'cap1', text: 'Won two um tree.' },
+    ]);
+    const after = await edit(before, [cutWords(2)]);
+    expect(texts(after)[0]?.text).toBe('Won two tree.');
+  });
+
+  it('says which caption may show cut words when its text was rewritten', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'setText', clipId: 'cap1', text: 'My intro' },
+    ]);
+    const ctx = context();
+    const after = await edit(before, [cutWords(2)], ctx);
+    expect(shown(after)[0]).toBe('My intro 0-1.6');
+    expect(ctx.warnings.join(' ')).toMatch(/may still show words .*"My intro" \(cap1\)/);
+  });
+
+  it('is undone with the cut, to the same document', async () => {
+    const before = withEndCard(await captioned());
+    const ops = await lowerVerbs(before, [cutWords(2)], context());
+    const { doc, inverse } = applyOpsTracked(before, ops);
+    expect(shown(doc)).not.toEqual(shown(before));
+    expect(applyOps(doc, inverse)).toEqual(before);
+  });
+
+  it('adds nothing to an edit with no text over the picture', async () => {
+    const ops = await lowerVerbs(recording(), [cutWords(2)], context());
+    expect(ops.map((o) => o.op)).toEqual(['silenceCut']);
+  });
+});
+
+describe('captions follow a trim, a move and a removal', () => {
+  it('drops the trimmed words and moves the rest with the clip', async () => {
+    const after = await edit(await captioned(), [{ verb: 'trim', clipId: 'b', sourceInSec: 0.8 }]);
+    expect(shown(after).slice(2)).toEqual([
+      'yellow green. 4.4-5.2',
+      'blue pink black white. 5.2-6.8',
+      'gray gold 6.8-7.6',
+    ]);
+  });
+
+  it('closes the gap with the clips moved up after a trim, one edit at a time', async () => {
+    const trimmed = await edit(await captioned(), [{ verb: 'trim', clipId: 'a', sourceOutSec: 2 }]);
+    expect(shown(trimmed)[1]).toBe('red orange yellow green. 4.4-6');
+    const after = await edit(trimmed, [{ verb: 'move', clipId: 'b', startSec: 2 }]);
+    expect(shown(after)).toEqual([
+      'one two um three. 0-2',
+      'red orange yellow green. 2-3.6',
+      'blue pink black white. 3.6-5.2',
+      'gray gold 5.2-6',
+    ]);
+    expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
+  });
+
+  it('trims without a transcript, shortening the text over the cut', async () => {
+    const after = await edit(
+      await captioned(),
+      [{ verb: 'trim', clipId: 'b', sourceOutSec: 2 }],
+      context(new Map()),
+    );
+    expect(shown(after).slice(2)).toEqual([
+      'red orange yellow green. 4.4-6',
+      'blue pink black white. 6-6.4',
+    ]);
+  });
+
+  it('says when a longer clip plays words with no caption', async () => {
+    const short = await edit(recording(), [{ verb: 'trim', clipId: 'b', sourceOutSec: 1.6 }]);
+    const ctx = context();
+    await edit(
+      await captioned({ maxWords: 4 }, short),
+      [{ verb: 'trim', clipId: 'b', sourceOutSec: 2.4 }],
+      ctx,
+    );
+    expect(ctx.warnings).toEqual([
+      'Clip "b" now plays words that have no caption yet ("blue pink"). Make the captions again (caption_speech without a clipId).',
+    ]);
+  });
+
+  it('removes the captions of a removed clip', async () => {
+    const ctx = context();
+    const after = await edit(
+      await captioned(),
+      [
+        { verb: 'remove', clipId: 'a' },
+        { verb: 'move', clipId: 'b', startSec: 0 },
+      ],
+      ctx,
+    );
+    expect(shown(after)).toEqual([
+      'red orange yellow green. 0-1.6',
+      'blue pink black white. 1.6-3.2',
+      'gray gold 3.2-4',
+    ]);
+    expect(ctx.warnings).toEqual([]);
+  });
+
+  const reordered = [
+    'red orange yellow green. 0-1.6',
+    'blue pink black white. 1.6-3.2',
+    'gray gold 3.2-4',
+    'one two um three. 4-6',
+    'four five six seven. 6.6-8.4',
+  ];
+
+  it('takes captions along when clips swap places in one edit', async () => {
+    const after = await edit(await captioned(), [
+      { verb: 'move', clipId: 'b', startSec: 0 },
+      { verb: 'move', clipId: 'a', startSec: 4 },
+    ]);
+    expect(shown(after)).toEqual(reordered);
+  });
+
+  it('keeps captions apart when they were rounded past the edge of their clip', async () => {
+    const between = applyOps(recording(), [
+      { op: 'setTrim', clipId: 'a', sourceOutSec: 4.4004 },
+      { op: 'moveClip', clipId: 'b', startSec: 4.4004 },
+    ]);
+    const after = await edit(await captioned({ maxWords: 4 }, between), [
+      { verb: 'move', clipId: 'b', startSec: 0 },
+      { verb: 'move', clipId: 'a', startSec: 4 },
+    ]);
+    const clips = texts(after);
+    expect(clips).toHaveLength(5);
+    for (const [i, clip] of clips.entries()) {
+      const limit = clips[i + 1]?.startSec ?? 8.4004;
+      expect(clipEndSec(clip)).toBeLessThanOrEqual(limit + 1e-6);
+    }
+  });
+
+  it('tells overlapping clips apart by their words when they swap in two edits', async () => {
+    const half = await edit(await captioned(), [{ verb: 'move', clipId: 'b', startSec: 0 }]);
+    const after = await edit(half, [{ verb: 'move', clipId: 'a', startSec: 4 }]);
+    expect(shown(after)).toEqual(reordered);
+  });
+
+  it('gives each clip its own words of a caption across them when they part', async () => {
+    // Cutting "um" leaves "one two three." across the new cut.
+    const cut = await edit(await captioned({ preset: 'word-highlight', maxWords: 4 }), [
+      cutWords(2),
+    ]);
+    const [, second] = cut.tracks.find((t) => t.id === 'v0')?.clips ?? [];
+    const after = await edit(cut, [{ verb: 'move', clipId: second?.id ?? '', startSec: 20 }]);
+    const parts = texts(after).filter((c) => /one|three/.test(c.text));
+    expect(parts.map((c) => [c.text, c.startSec, c.words])).toEqual([
+      [
+        'one two',
+        0,
+        [
+          { text: 'one', startSec: 0 },
+          { text: 'two', startSec: 0.4 },
+        ],
+      ],
+      ['three.', 20, [{ text: 'three.', startSec: 0 }]],
+    ]);
+    expect(new Set(texts(after).map((c) => c.id)).size).toBe(texts(after).length);
+  });
+});
+
+describe('cards and other text follow the picture', () => {
+  it("moves an end card's lines with its background, so the timeline still exports", async () => {
+    const after = await edit(withEndCard(await captioned()), [
+      { verb: 'remove_silence', clipId: 'a' },
+    ]);
+    expect(findClip(after, 'bg')?.clip.startSec).toBeCloseTo(7.6, 9);
+    expect(shown(after, 'cards')).toEqual(['Alex Rivera 7.6-10.6', '@alex 7.6-10.6']);
+    expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
+  });
+
+  it("removes an end card's lines with its background, however the rest is removed", async () => {
+    const before = withEndCard(recording());
+    const ctx = context();
+    const after = await edit(before, [{ verb: 'remove', clipId: 'bg' }], ctx);
+    expect(texts(after, 'cards')).toEqual([]);
+    expect(ctx.warnings).toEqual([
+      'Text removed with the picture under it: "Alex Rivera" (line1), "@alex" (line2).',
+    ]);
+    const oneByOne = await edit(before, [
+      { verb: 'remove', clipId: 'bg' },
+      { verb: 'remove', clipId: 'line1' },
+      { verb: 'remove', clipId: 'line2' },
+    ]);
+    expect(oneByOne).toEqual(after);
+  });
+
+  it('shortens text that runs over a cut and keeps text over the whole video whole', async () => {
+    const before = applyOps(recording(), [
+      { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+      {
+        op: 'addClip',
+        trackId: 'titles',
+        clip: textClip({ id: 'tag', text: 'Alex', startSec: 1, durationSec: 2 }),
+      },
+      { op: 'addTrack', track: videoTrack({ id: 'mark' }) },
+      {
+        op: 'addClip',
+        trackId: 'mark',
+        clip: textClip({ id: 'mark1', text: 'demo', startSec: 0, durationSec: 8.4 }),
+      },
+    ]);
+    const ctx = context();
+    const cut = await edit(before, [{ verb: 'remove_silence', clipId: 'a' }], ctx);
+    expect(shown(cut, 'titles')).toEqual(['Alex 1-2.2']);
+    expect(shown(cut, 'mark')).toEqual(['demo 0-7.6']);
+    expect(ctx.warnings).toEqual([]);
+
+    const swapped = context();
+    const after = await edit(
+      before,
+      [
+        { verb: 'move', clipId: 'b', startSec: 0 },
+        { verb: 'move', clipId: 'a', startSec: 4 },
+      ],
+      swapped,
+    );
+    expect(shown(after, 'titles')).toEqual(['Alex 5-7']);
+    expect(shown(after, 'mark')).toEqual(['demo 0-8.4']);
+    expect(swapped.warnings.join(' ')).toMatch(/stayed where it was: "demo" \(mark1\)/);
+  });
+
+  it('says when a cut leaves a card little of its time', async () => {
+    const before = applyOps(recording(), [
+      { op: 'addTrack', track: videoTrack({ id: 'cards' }) },
+      {
+        op: 'addClip',
+        trackId: 'cards',
+        clip: textClip({ id: 'tag', text: 'Alex', startSec: 1.5, durationSec: 1.2 }),
+      },
+    ]);
+    const ctx = context();
+    await edit(before, [{ verb: 'remove_silence', clipId: 'a' }], ctx);
+    expect(ctx.warnings).toEqual([
+      'Text now shown for less than half as long, since the picture under it was cut: "Alex" (tag).',
+    ]);
+  });
+
+  it('never rewords a hook or a name tag that says what the speaker does', async () => {
+    const before = applyOps(recording(), [
+      { op: 'addTrack', track: videoTrack({ id: 'hooks' }) },
+      {
+        op: 'addClip',
+        trackId: 'hooks',
+        clip: textClip({ id: 'hook', text: 'one two um three.', startSec: 0, durationSec: 2 }),
+      },
+      { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+      {
+        op: 'addClip',
+        trackId: 'titles',
+        clip: textClip({ id: 'title', text: 'um three.', startSec: 0, durationSec: 2 }),
+      },
+    ]);
+    const ctx = context();
+    const after = await edit(before, [cutWords(2)], ctx);
+    expect(shown(after, 'hooks')).toEqual(['one two um three. 0-1.6']);
+    expect(shown(after, 'titles')).toEqual(['um three. 0-1.6']);
+    expect(ctx.warnings.filter((w) => /[Cc]aption/.test(w))).toEqual([]);
+  });
+
+  it('takes captions on a track with a name of its own along like any others', async () => {
+    const comp = recording();
+    const plan = await planCaptions(comp, { maxWords: 4, track: 'subs' }, (id) =>
+      context().transcript(comp, id),
+    );
+    const after = await edit(applyOps(comp, plan.ops), [cutWords(2)]);
+    expect(texts(after, 'subs')[0]?.text).toBe('one two three.');
+  });
+
+  it("keeps an end card's lines when its background is replaced in one edit", async () => {
+    const ctx = context();
+    const before = withEndCard(recording());
+    const after = await edit(
+      before,
+      [
+        { verb: 'remove', clipId: 'bg' },
+        { verb: 'add_color', color: 'navy', durationSec: 3, startSec: 8.4 },
+        { verb: 'edit_text', clipId: 'line1', text: 'Sam Rivera' },
+      ],
+      ctx,
+    );
+    expect(shown(after, 'cards')).toEqual(['Sam Rivera 8.4-11.4', '@alex 8.4-11.4']);
+    expect(ctx.warnings).toEqual([]);
+    expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
+  });
+
+  it('leaves text where a move puts it, whatever else the edit cuts', async () => {
+    const after = await edit(await captioned(), [
+      { verb: 'remove_silence', clipId: 'a' },
+      { verb: 'move', clipId: 'cap2', startSec: 1.7 },
+    ]);
+    expect(shown(after)[1]).toBe('four five six seven. 1.7-3.5');
+  });
+});
