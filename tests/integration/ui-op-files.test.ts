@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -60,5 +60,31 @@ describe.skipIf(!IS_CI)('clip ui op files against real FFmpeg', () => {
       expect(res.status, route).toBe(403);
       await res.arrayBuffer();
     }
+  });
+
+  it("serves a split's second half when asked for it", async () => {
+    const half = async (name: string, color: string, sec: number): Promise<string> => {
+      const path = join(workspace, name);
+      await runFfmpeg([
+        ...['-hide_banner', '-loglevel', 'error'],
+        ...['-f', 'lavfi', '-i', `color=c=${color}:s=96x64:r=10:d=${sec}`],
+        ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', path],
+      ]);
+      return path;
+    };
+    const before = await half('before.mp4', 'black', 1);
+    const after = await half('after.mp4', 'white', 3);
+    const { id } = await appendOp({ tool: 'split', args: {}, result: { before, after } });
+    const get = async (route: string, query: string) =>
+      Buffer.from(await (await fetch(`${server.url}/api/${route}/${id}${query}`)).arrayBuffer());
+    const durationOf = async (query: string) =>
+      (JSON.parse(String(await get('duration', query))) as { durationSec: number }).durationSec;
+
+    expect(await durationOf('')).toBeCloseTo(1, 1);
+    expect(await durationOf('?part=after')).toBeCloseTo(3, 1);
+    expect(await durationOf('?part=before')).toBeCloseTo(1, 1);
+    expect(await get('output', '?part=after')).toEqual(await readFile(after));
+    expect(await get('output', '')).toEqual(await readFile(before));
+    expect(await get('preview', '?part=after')).not.toEqual(await get('preview', '?part=before'));
   });
 });

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { type BottomVideo, clipDuration, clipEndSec, clipLabel } from '../lib/composition.js';
 import type { Verb } from '../lib/verbs.js';
 import type { Clip, Fit } from '../types.js';
@@ -84,6 +84,14 @@ export function ClipInspector({
   const [inSec, setInSec] = useState(isMedia ? String(clip.sourceInSec) : '');
   const [outSec, setOutSec] = useState(isMedia ? String(clip.sourceOutSec) : '');
   const [startSec, setStartSec] = useState(String(clip.startSec));
+  // An undo, a cut or another editor can change the clip while it is selected.
+  // The fields follow, so Apply trim or Move can't send the old numbers back.
+  const { startSec: clipStart } = clip;
+  const clipIn = isMedia ? clip.sourceInSec : null;
+  const clipOut = isMedia ? clip.sourceOutSec : null;
+  useEffect(() => setStartSec(String(clipStart)), [clipStart]);
+  useEffect(() => setInSec(String(clipIn ?? '')), [clipIn]);
+  useEffect(() => setOutSec(String(clipOut ?? '')), [clipOut]);
   const [trKind, setTrKind] = useState('fade');
   const [trDur, setTrDur] = useState('0.5');
   const [silencePreset, setSilencePreset] = useState('Normal');

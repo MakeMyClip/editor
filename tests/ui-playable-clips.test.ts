@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   allPlayableClips,
   clipKey,
+  clipUrl,
   type PlayableClip,
+  placeInQueue,
   playableClipsFrom,
 } from '../src/ui/web/src/lib/playable-clips.js';
 
@@ -121,5 +123,31 @@ describe('clipKey', () => {
   it('disambiguates split halves', () => {
     expect(clipKey({ opId: 'op_y', subId: 'before' } as PlayableClip)).toBe('op_y#before');
     expect(clipKey({ opId: 'op_y', subId: 'after' } as PlayableClip)).toBe('op_y#after');
+  });
+});
+
+describe('clipUrl', () => {
+  it('names the half of a split, so its two cards show their own file', () => {
+    expect(clipUrl('duration', { opId: 'op_1' })).toBe('/api/duration/op_1');
+    expect(clipUrl('duration', { opId: 'op_1', subId: 'after' })).toBe(
+      '/api/duration/op_1?part=after',
+    );
+    expect(clipUrl('preview', { opId: 'op_1', subId: 'before' }, { atSec: '1.5' })).toBe(
+      '/api/preview/op_1?part=before&atSec=1.5',
+    );
+  });
+});
+
+describe('placeInQueue', () => {
+  it('adds a clip in front of the card it is dropped on, or at the end', () => {
+    expect(placeInQueue(['a', 'b'], 'c', 'b')).toEqual(['a', 'c', 'b']);
+    expect(placeInQueue(['a', 'b'], 'c', null)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('moves a queued clip either way, and leaves one dropped on itself', () => {
+    expect(placeInQueue(['a', 'b', 'c'], 'c', 'a')).toEqual(['c', 'a', 'b']);
+    expect(placeInQueue(['a', 'b', 'c'], 'a', 'c')).toEqual(['b', 'a', 'c']);
+    expect(placeInQueue(['a', 'b', 'c'], 'a', null)).toEqual(['b', 'c', 'a']);
+    expect(placeInQueue(['a', 'b', 'c'], 'b', 'b')).toEqual(['a', 'b', 'c']);
   });
 });
