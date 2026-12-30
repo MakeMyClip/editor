@@ -211,11 +211,11 @@ function storeFor(timeline: string): RevisionedStore<Composition> {
 // ─── op-log (undo/redo) ──────────────────────────────────────────────────────
 //
 // The undo/redo history lives in a SEPARATE file from composition.json. Each
-// mutation writes the log FIRST, then the doc: a crash in between leaves the log
-// "ahead", which `reconcile` safely discards on the next read. The reverse
-// ordering could leave the doc ahead and replay a stale inverse onto it, so it is
-// never used. doc.rev and log.rev advance together so `reconcile` can spot the
-// crash window.
+// mutation writes the log FIRST, then the doc: a process stopped in between leaves
+// the log one write "ahead", which `reconcile` steps back on the next read. The
+// reverse ordering could leave the doc ahead and replay a stale inverse onto it, so
+// it is never used. doc.rev and log.rev advance together so `reconcile` can spot
+// the crash window.
 
 const MAX_COMMIT_ATTEMPTS = 8;
 
@@ -252,7 +252,7 @@ async function writeDocOpLog(log: DocOpLog, timeline: string): Promise<void> {
 }
 
 /** The op-log reconciled against the current document rev — the trustworthy view
- *  of undo/redo state (drops history left inconsistent by a crash). Both reads run
+ *  of undo/redo state (see `reconcile`). Both reads run
  *  inside the store's exclusive section so an interleaved IN-PROCESS commit can't
  *  make a consistent log momentarily read as empty (cross-process reads stay
  *  best-effort, as everywhere in this store). */
@@ -301,7 +301,11 @@ async function commitDocAndLog<T>(
 
       const nextRev = current.rev + 1;
       const committedDoc = { ...derived.doc, rev: nextRev };
-      const committedLog = { ...derived.log, rev: nextRev };
+      const committedLog = {
+        ...derived.log,
+        rev: nextRev,
+        before: { rev: log.rev, cursor: log.cursor },
+      };
       await writeDocOpLog(committedLog, timeline);
       await writeComposition(committedDoc, timeline);
       return { doc: committedDoc, result: derived.result };
