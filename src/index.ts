@@ -64,6 +64,7 @@ export {
   FFMPEG_PATH_ENV,
   type FfmpegLookup,
   type FfmpegResolution,
+  MissingFfmpegError,
   MissingFilterError,
   resolveFfmpeg,
   runFfmpeg,

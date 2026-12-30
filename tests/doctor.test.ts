@@ -167,7 +167,9 @@ describe('doctor', () => {
 
     expect(check(result.checks, 'ffmpeg')).toMatchObject({
       status: 'fail',
-      fix: expect.stringMatching(/install script.*sudo apt install ffmpeg.*MAKEMYCLIP_FFMPEG_PATH/),
+      fix: expect.stringMatching(
+        /install script.*npm cache npx rm --force.*--allow-scripts=ffmpeg-static.*sudo apt install ffmpeg.*MAKEMYCLIP_FFMPEG_PATH/s,
+      ),
     });
   });
 

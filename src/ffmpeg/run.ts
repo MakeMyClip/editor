@@ -5,6 +5,7 @@ import {
   findSystemBinaries,
   findSystemBinary,
   isExecutable,
+  isFile,
   type SystemLookup,
 } from '../system-binary.js';
 
@@ -52,8 +53,108 @@ export async function runFfmpeg(
   path: string = resolveFfmpeg().path,
 ): Promise<FfmpegResult> {
   const start = Date.now();
-  const { stdout, stderr } = await execa(path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  return { stdout, stderr, durationMs: Date.now() - start };
+  try {
+    const { stdout, stderr } = await execa(path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    return { stdout, stderr, durationMs: Date.now() - start };
+  } catch (err) {
+    const resolution = resolveFfmpeg();
+    if (path === resolution.path && isFfmpegMissing(resolution, err))
+      throw new MissingFfmpegError(resolution);
+    throw err;
+  }
+}
+
+/**
+ * Whether a run failed because there is no FFmpeg at `resolution.path`. On
+ * Windows a missing program is exit code 1 from cmd.exe, not ENOENT, so the
+ * file is checked as well. A bare name in the override is left to the OS, which
+ * looks it up on PATH.
+ */
+export function isFfmpegMissing(
+  resolution: FfmpegResolution,
+  failure: unknown,
+  fileExists: (path: string) => boolean = isFile,
+): boolean {
+  if ((failure as { code?: unknown } | null)?.code === 'ENOENT') return true;
+  const { path, source } = resolution;
+  if (source === 'system') return path === 'ffmpeg';
+  return source === 'env' && /[\\/]/.test(path) && !fileExists(path);
+}
+
+/** Whether this runs as the Claude Desktop extension, whose manifest sets the variable. */
+export function isExtension(env: Record<string, string | undefined> = process.env): boolean {
+  return env.MAKEMYCLIP_BUNDLE === 'mcpb';
+}
+
+export function installFfmpegHint(platform: NodeJS.Platform): string {
+  if (platform === 'darwin') return '`brew install ffmpeg`';
+  if (platform === 'win32') return '`winget install Gyan.FFmpeg`';
+  return 'on Debian or Ubuntu, `sudo apt install ffmpeg`';
+}
+
+export interface FfmpegSetup {
+  env: Record<string, string | undefined>;
+  platform: NodeJS.Platform;
+  /** ffmpeg-static's binary path; null on a platform it has no build for. */
+  bundled: string | null;
+}
+
+/**
+ * How to get an FFmpeg when none was found. npm 12 blocks the `ffmpeg-static`
+ * install script unless it is allowed, and `npx` reuses the install that lacks
+ * the binary, so allowing the script does nothing until its cache is cleared.
+ */
+export function missingFfmpegFix(
+  { env, platform, bundled }: FfmpegSetup = {
+    env: process.env,
+    platform: process.platform,
+    bundled: ffmpegStatic,
+  },
+): string {
+  const install = installFfmpegHint(platform);
+  const found = `It is found on PATH and in Homebrew's, MacPorts' and winget's folders; or set ${FFMPEG_PATH_ENV} to its path.`;
+  if (isExtension(env)) {
+    return `The Claude Desktop extension doesn't include FFmpeg: install it (${install}). ${found}`;
+  }
+  if (bundled === null) {
+    return `ffmpeg-static has no build for this platform. Install FFmpeg (${install}). ${found}`;
+  }
+  return (
+    "ffmpeg-static's FFmpeg isn't installed: it downloads in an install script, which was skipped " +
+    '(npm 12 blocks it unless allowed, as does --ignore-scripts). ' +
+    'With npx, run `npm cache npx rm --force` to clear its cache, then ' +
+    '`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`; if an MCP client starts ' +
+    'the editor with npx, add that flag to its args too. For a global install, run ' +
+    '`npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`. If npm is set to ignore ' +
+    'scripts, also pass `--ignore-scripts=false`. ' +
+    `Or install FFmpeg yourself (${install}). ${found}`
+  );
+}
+
+/** What to tell a caller whose edit needs an FFmpeg that isn't there. */
+export function missingFfmpegMessage(resolution: FfmpegResolution, setup?: FfmpegSetup): string {
+  const check = 'Run `clip doctor` (or the `doctor` MCP tool) to check the setup.';
+  if (resolution.source === 'env') {
+    return (
+      `FFmpeg could not be started: ${FFMPEG_PATH_ENV} points at ${resolution.path}, ` +
+      'which was not found. Point it at a working ffmpeg binary, or unset it to use ' +
+      `the bundled or installed FFmpeg. ${check}`
+    );
+  }
+  return `FFmpeg could not be found. ${missingFfmpegFix(setup)} ${check}`;
+}
+
+/** Thrown when the resolved FFmpeg binary cannot be started because it is missing. */
+export class MissingFfmpegError extends Error {
+  readonly ffmpegPath: string;
+  readonly source: FfmpegResolution['source'];
+
+  constructor(resolution: FfmpegResolution) {
+    super(missingFfmpegMessage(resolution));
+    this.name = 'MissingFfmpegError';
+    this.ffmpegPath = resolution.path;
+    this.source = resolution.source;
+  }
 }
 
 /**

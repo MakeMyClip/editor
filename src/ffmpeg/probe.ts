@@ -1,5 +1,5 @@
 import { execa } from 'execa';
-import { resolveFfmpeg } from './run.js';
+import { isFfmpegMissing, MissingFfmpegError, resolveFfmpeg } from './run.js';
 
 export interface VideoStream {
   codec: string;
@@ -62,18 +62,22 @@ export async function probe(inputPath: string): Promise<MediaProbe> {
   return parseProbeOutput(stderr);
 }
 
-function decodeForProbe(
+async function decodeForProbe(
   inputPath: string,
   limits: string[],
 ): Promise<{ stderr: string; exitCode?: number | null }> {
-  return execa(
-    resolveFfmpeg().path,
+  const resolution = resolveFfmpeg();
+  const result = await execa(
+    resolution.path,
     ['-hide_banner', '-i', inputPath, ...limits, '-f', 'null', '-'],
     {
       reject: false,
       env: { ...process.env, LC_ALL: 'C' },
     },
   );
+  if (result.failed && isFfmpegMissing(resolution, result))
+    throw new MissingFfmpegError(resolution);
+  return result;
 }
 
 function hasFailed(exitCode: number | null | undefined): boolean {
@@ -158,11 +162,14 @@ function parseAudioStream(stderr: string): AudioStream | null {
  * no decode, unlike `probe`.
  */
 export async function probeTimecode(inputPath: string): Promise<string | null> {
-  const { stderr } = await execa(resolveFfmpeg().path, ['-hide_banner', '-i', inputPath], {
+  const resolution = resolveFfmpeg();
+  const result = await execa(resolution.path, ['-hide_banner', '-i', inputPath], {
     reject: false,
     env: { ...process.env, LC_ALL: 'C' },
   });
-  return parseTimecode(stderr);
+  if (result.failed && isFfmpegMissing(resolution, result))
+    throw new MissingFfmpegError(resolution);
+  return parseTimecode(result.stderr);
 }
 
 export function parseTimecode(stderr: string): string | null {
