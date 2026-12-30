@@ -19,7 +19,7 @@ Use this skill to edit local video files. For transcription alone, use a speech-
 Run the CLI with Node 24 or later. The first run downloads the package and, when install scripts are allowed, FFmpeg. If FFmpeg is missing because its install script was blocked (npm 12 does this), run `npm cache npx rm --force`, then `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`; without the first command, `npx` reuses the install that has no FFmpeg. Installing FFmpeg or setting `MAKEMYCLIP_FFMPEG_PATH` also works. Editing runs locally without an API key, global install or MCP setup.
 
 ```bash
-npx -y @makemyclip/editor ingest "talk.mp4"
+npx -y --allow-scripts=ffmpeg-static @makemyclip/editor ingest "talk.mp4"
 ```
 
 Read the JSON for the duration, dimensions, frame rate, audio streams and media ID. Check these before choosing cut times, placing overlays or mixing audio. Quote file paths and replace placeholders with actual values.
