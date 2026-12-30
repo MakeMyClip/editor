@@ -38,7 +38,7 @@ import {
   writeComposition,
 } from '../src/timeline/document-store.js';
 import { buildLayout } from '../src/timeline/interchange-layout.js';
-import { applyOps, colorClip, mediaClip, videoTrack } from '../src/timeline/ops.js';
+import { applyOps, colorClip, mediaClip, textClip, videoTrack } from '../src/timeline/ops.js';
 import { hardCuts } from '../src/timeline/review.js';
 import type { MediaId } from '../src/timeline/schema.js';
 import {
@@ -934,6 +934,64 @@ describe('planCaptions', () => {
     expect(checkExportable(doc, new Map([[M, { path: '/a.mp4', hasAudio: true }]]), '.')).toEqual({
       exportable: true,
       blockers: [],
+    });
+  });
+
+  describe('recaptioning one of two clips that meet at a cut', () => {
+    const twoClips = (at: number, resumeAt = at): Composition =>
+      applyOps(emptyComposition({ fps: 30 }), [
+        { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({ id: 'a', mediaId: M, sourceInSec: 0, sourceOutSec: at, startSec: 0 }),
+        },
+        {
+          op: 'addClip',
+          trackId: 'v0',
+          clip: mediaClip({
+            id: 'b',
+            mediaId: M,
+            sourceInSec: resumeAt,
+            sourceOutSec: 5,
+            startSec: at,
+          }),
+        },
+      ]);
+    const words = spoken('one two three four five six seven eight nine ten eleven twelve');
+    const transcripts = lookup(new Map([[M, transcriptOf(M, words)]]));
+    const shown = (comp: Composition) =>
+      comp.tracks[1]?.clips
+        .map((c) => ({ text: c.kind === 'text' && c.text, startSec: c.startSec }))
+        .sort((x, y) => x.startSec - y.startSec);
+
+    it.each([
+      // The caption after the cut starts on 2.033 s, just before the cut itself.
+      { side: 'after', clipId: 'a', at: 61 / 30 },
+      // The same with a cut on half a millisecond, which can round either way.
+      { side: 'after', clipId: 'a', at: 1.5015, resumeAt: 1.5015 + (7 * 1001) / 30000 },
+      // The caption before the cut adds up to a hair past 2.767 s.
+      { side: 'before', clipId: 'b', at: 2.767 },
+    ])('keeps the caption just $side a cut at $at s', async ({ clipId, at, resumeAt }) => {
+      currentDoc = twoClips(at, resumeAt);
+      const all = await planCaptions(currentDoc, {}, transcripts, counter());
+      currentDoc = applyOps(currentDoc, all.ops);
+      const again = await planCaptions(currentDoc, { clipId }, transcripts, counter('again'));
+      expect(shown(applyOps(currentDoc, again.ops))).toEqual(shown(currentDoc));
+    });
+
+    it('keeps a caption split by hand at a cut that rounds up', async () => {
+      const at = 62 / 30;
+      currentDoc = twoClips(at);
+      const caption = textClip({ id: 'mine', text: 'mine', startSec: 1.6, durationSec: 0.8 });
+      currentDoc = applyOps(currentDoc, [
+        { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+        { op: 'addClip', trackId: 'captions', clip: caption },
+        { op: 'splitClip', clipId: 'mine', atSec: at, newClipId: 'mine-after' },
+      ]);
+      const again = await planCaptions(currentDoc, { clipId: 'a' }, transcripts, counter());
+      expect(findClip(applyOps(currentDoc, again.ops), 'mine-after')?.clip.startSec).toBe(at);
+      expect(findClip(applyOps(currentDoc, again.ops), 'mine')).toBeNull();
     });
   });
 
