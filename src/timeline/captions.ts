@@ -35,11 +35,10 @@ import { type ClipWord, clipWords, NoTranscriptError, type Transcript } from './
 /**
  * Captions from a stored transcript: the spoken words grouped into short
  * phrases (or one word at a time), each a text clip on a caption track above
- * the picture, timed to the speech. Export burns them in. Making captions
- * replaces the ones already there, so running it again after an edit brings
- * them back in line with the speech. It refuses to remove text it can't make
- * again: cards and hooks, and captions over a clip whose source has no
- * transcript.
+ * the picture, timed to the speech. Export burns them in. Later cuts and moves
+ * take them along (see `follow-picture.ts`); making captions again replaces the
+ * ones already there. It refuses to remove text it can't make again: cards and
+ * hooks, and captions over a clip whose source has no transcript.
  */
 
 export const DEFAULT_CAPTION_TRACK = 'captions';
@@ -59,9 +58,9 @@ const PORTRAIT_SIDE_SHARE = 0.14;
 /** A pause this long between words starts a new caption, or a new sentence. */
 export const PAUSE_SEC = 0.7;
 /** How long a caption stays up after its last word, unless the next one starts. */
-const HOLD_SEC = 0.4;
+export const HOLD_SEC = 0.4;
 /** Shortest caption shown. */
-const MIN_CAPTION_SEC = 0.3;
+export const MIN_CAPTION_SEC = 0.3;
 /** Most captions an error names. */
 const MAX_LISTED = 5;
 
@@ -485,6 +484,7 @@ export async function planCaptions(
     clipIds: sources.map(({ clip }) => clip.id),
     track: trackId,
     warnings: [
+      ...sharedCaptionNotes(comp, sources, (track?.clips ?? []).filter(replaced), request),
       ...fontFamilyNotes(face, lines),
       ...(layoutIssues.has('script')
         ? [
@@ -516,6 +516,32 @@ function isOver(caption: Clip, start: number, end: number): boolean {
   return caption.startSec < end - 0.0006 && clipEndSec(caption) > start + 1e-6;
 }
 
+/** Name replaced captions that also held words of a clip not captioned now: a
+ *  caption a word cut left on both sides of a join. */
+function sharedCaptionNotes(
+  comp: Composition,
+  sources: { clip: MediaClip }[],
+  replaced: Clip[],
+  request: CaptionRequest,
+): string[] {
+  if (!request.clipId) return [];
+  const captioned = new Set(sources.map((s) => s.clip.id));
+  const others = comp.tracks
+    .flatMap((t) => t.clips)
+    .filter((c) => c.kind === 'media' && !captioned.has(c.id));
+  const shared = replaced.flatMap((caption) => {
+    if (caption.kind !== 'text') return [];
+    const isShared = others.some((c) => isOver(caption, c.startSec, clipEndSec(c)));
+    const isOwn = sources.some(({ clip }) => isOver(caption, clip.startSec, clipEndSec(clip)));
+    return isShared && isOwn ? [`${caption.id} "${caption.text}"`] : [];
+  });
+  if (shared.length === 0) return [];
+  const more = shared.length > MAX_LISTED ? ` and ${shared.length - MAX_LISTED} more` : '';
+  return [
+    `Replaced captions that also ran over the clip beside this one, whose words in them have no caption now: ${shared.slice(0, MAX_LISTED).join(', ')}${more}. Caption every clip (no clip id) to bring them back.`,
+  ];
+}
+
 /** Refuse to remove captions over a clip that has no transcript to make them
  *  again from. */
 function refuseLostCaptions(
@@ -541,8 +567,9 @@ function refuseLostCaptions(
 
 /**
  * Whether the transcribed clips' new captions stand in for this one: it shows
- * over one of them, or it says their words. Captions don't move with a cut, so
- * the old ones can be left over whatever clip moved up into their place.
+ * over one of them, or it says their words. Captions left behind by a cut, as
+ * all were before they followed one, can be over whatever clip moved up into
+ * their place.
  */
 function isRemade(
   caption: TextClip,
@@ -1215,6 +1242,11 @@ const CLOSING_PUNCTUATION = /^[,.!?;:%)\]}。，、！？：；）」』]/u;
 // Marks that only ever close, so a token of them alone belongs to the word
 // before it; a straight quote or a guillemet can open as well.
 const CLOSING_MARKS = /^[,.!?;:%。，、！？：；…”’\p{Pe}]+$/u;
+
+/** Whether a word of a transcript is only marks that close the word before it. */
+export function isClosingMark(text: string): boolean {
+  return CLOSING_MARKS.test(text);
+}
 
 function withAttachedPunctuation(transcript: Transcript): Transcript {
   const words: Transcript['words'] = [];

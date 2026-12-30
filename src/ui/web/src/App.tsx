@@ -108,8 +108,9 @@ export function App() {
     setVerbBusy(true);
     setVerbError(null);
     try {
-      const { applied } = await applyTimelineVerbs(verbs, timeline);
+      const { applied, warnings } = await applyTimelineVerbs(verbs, timeline);
       await Promise.all([refreshTimeline(), refresh()]);
+      if (warnings.length > 0) setNotice({ kind: 'warn', lines: warnings });
       return applied;
     } catch (err) {
       setVerbError(err instanceof Error ? err.message : String(err));

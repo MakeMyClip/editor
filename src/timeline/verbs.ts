@@ -10,7 +10,7 @@ import {
   planCaptions,
 } from './captions.js';
 import { ColorSchema } from './color.js';
-import type { MediaInfo } from './compile.js';
+import { type MediaInfo, videoLayers } from './compile.js';
 import {
   AnchorSchema,
   type Composition,
@@ -26,6 +26,7 @@ import {
   TextStyleSchema,
   TransitionKindSchema,
 } from './composition.js';
+import { followPicture, type PictureEdit, removedRanges } from './follow-picture.js';
 import { applyOps, type CompositionOp, colorClip, mediaClip, textClip, videoTrack } from './ops.js';
 import { PRESET_CATALOG, PresetNameSchema, planPreset } from './presets.js';
 import {
@@ -734,17 +735,18 @@ export function ensureTrack(comp: Composition, trackId: string): CompositionOp[]
     : [{ op: 'addTrack', track: videoTrack({ id: trackId }) }];
 }
 
-/**
- * Lower one verb to the `CompositionOp`s that carry it out, against the CURRENT
- * document. Impure (mints ids, may `ingest`), but it never mutates `comp` — the
- * caller applies the returned ops through `mutateComposition` so the edit is
- * validated, recorded, and undoable.
- */
 /** Tell the caller when a text's family isn't installed and a system font stands in. */
 function warnFont(ctx: VerbContext, face: FontChoice, text: string): void {
   for (const note of fontFamilyNotes(face, [text])) ctx.warn?.(note);
 }
 
+/**
+ * Lower one verb to the `CompositionOp`s that carry it out, against the CURRENT
+ * document. Impure (mints ids, may `ingest`), but it never mutates `comp` — the
+ * caller applies the returned ops through `mutateComposition` so the edit is
+ * validated, recorded, and undoable. Text over the picture follows in
+ * `lowerVerbs`, not here.
+ */
 export async function lowerVerb(
   comp: Composition,
   verb: CompositionVerb,
@@ -860,74 +862,16 @@ export async function lowerVerb(
       });
       return [...ensureTrack(comp, trackId), { op: 'addClip', trackId, clip }];
     }
-    case 'trim': {
-      // An intent-free verb lowers to nothing; `mutateComposition`'s empty-batch
-      // guard then makes it a true no-op (no rev bump, no spurious undo entry).
-      if (verb.sourceInSec === undefined && verb.sourceOutSec === undefined) return [];
-      return [
-        {
-          op: 'setTrim',
-          clipId: verb.clipId,
-          ...(verb.sourceInSec !== undefined ? { sourceInSec: verb.sourceInSec } : {}),
-          ...(verb.sourceOutSec !== undefined ? { sourceOutSec: verb.sourceOutSec } : {}),
-        },
-      ];
-    }
-    case 'move': {
-      if (verb.startSec === undefined && verb.toTrack === undefined) return [];
-      return [
-        {
-          op: 'moveClip',
-          clipId: verb.clipId,
-          ...(verb.startSec !== undefined ? { startSec: verb.startSec } : {}),
-          ...(verb.toTrack !== undefined ? { toTrackId: verb.toTrack } : {}),
-        },
-      ];
-    }
+    case 'trim':
+    case 'move':
+    case 'remove':
+    case 'remove_silence':
+    case 'cut_words':
+    case 'remove_retakes':
+    case 'split_edit':
+      return (await lowerPictureVerb(comp, verb, ctx)).ops;
     case 'split':
       return [{ op: 'splitClip', clipId: verb.clipId, atSec: verb.atSec, newClipId: makeClipId() }];
-    case 'remove':
-      return [{ op: 'removeClip', clipId: verb.clipId }];
-    case 'remove_silence': {
-      // Nothing to cut lowers to an empty batch, which is a true no-op.
-      const cut = await ctx.analyzeSilence(comp, verb.clipId, verb.sensitivity);
-      return cut.op ? [cut.op] : [];
-    }
-    case 'cut_words': {
-      const { clip, transcript, media } = await ctx.transcript(
-        comp,
-        verb.clipId,
-        verb.transcriptId,
-      );
-      const op = await planWordCutInPauses(
-        comp,
-        clip,
-        transcript,
-        [{ fromIndex: verb.fromIndex, toIndex: verb.toIndex }],
-        { media, levels: (atSec) => ctx.speechLevels(comp, clip.id, atSec), warn: ctx.warn },
-      );
-      if (!op) {
-        throw new TranscriptError(
-          `Words ${verb.fromIndex}..${verb.toIndex} aren't inside clip "${verb.clipId}".`,
-        );
-      }
-      return [op];
-    }
-    case 'remove_retakes': {
-      const { clip, transcript, media } = await ctx.transcript(
-        comp,
-        verb.clipId,
-        verb.transcriptId,
-      );
-      const op = await planWordCutInPauses(
-        comp,
-        clip,
-        transcript,
-        findRetakes(clipWords(transcript, clip)),
-        { media, levels: (atSec) => ctx.speechLevels(comp, clip.id, atSec), warn: ctx.warn },
-      );
-      return op ? [op] : [];
-    }
     case 'caption_speech': {
       const style: Partial<TextStyle> = {};
       if (verb.fontSize !== undefined) style.fontSize = verb.fontSize;
@@ -1019,21 +963,6 @@ export async function lowerVerb(
       for (const warning of plan.warnings) ctx.warn?.(warning);
       return plan.ops;
     }
-    case 'split_edit': {
-      const plan = await planSplitEdit(
-        comp,
-        {
-          clipId: verb.clipId,
-          kind: verb.kind,
-          wordIndex: verb.wordIndex,
-          transcriptId: verb.transcriptId,
-          offsetSec: verb.offsetSec,
-        },
-        { transcript: ctx.transcript, media: ctx.media },
-      );
-      for (const note of plan.notes) ctx.warn?.(note);
-      return plan.ops;
-    }
     case 'transition':
       return [
         {
@@ -1063,9 +992,126 @@ export async function lowerVerb(
   }
 }
 
-/** Lower a batch of verbs against the CURRENT doc, threading state so each verb
- *  sees the effect of the ones before it (e.g. a default append point shifts as
- *  earlier verbs add clips). Returns the flat op list to apply atomically. */
+/** The verbs that change what the picture track plays, or when. */
+type PictureVerb = Extract<
+  CompositionVerb,
+  {
+    verb:
+      | 'trim'
+      | 'move'
+      | 'remove'
+      | 'remove_silence'
+      | 'cut_words'
+      | 'remove_retakes'
+      | 'split_edit';
+  }
+>;
+
+const PICTURE_VERBS: ReadonlySet<CompositionVerbKind> = new Set<PictureVerb['verb']>([
+  'trim',
+  'move',
+  'remove',
+  'remove_silence',
+  'cut_words',
+  'remove_retakes',
+  'split_edit',
+]);
+
+function isPictureVerb(verb: CompositionVerb): verb is PictureVerb {
+  return PICTURE_VERBS.has(verb.verb);
+}
+
+/** Lower a verb that can change the picture, with what it cuts, so the text
+ *  over the picture can follow (see `followPicture`). */
+async function lowerPictureVerb(
+  comp: Composition,
+  verb: PictureVerb,
+  ctx: VerbContext,
+): Promise<PictureEdit> {
+  switch (verb.verb) {
+    case 'trim':
+      // An intent-free verb lowers to nothing; `mutateComposition`'s empty-batch
+      // guard then makes it a true no-op (no rev bump, no spurious undo entry).
+      if (verb.sourceInSec === undefined && verb.sourceOutSec === undefined) return { ops: [] };
+      return {
+        ops: [
+          {
+            op: 'setTrim',
+            clipId: verb.clipId,
+            ...(verb.sourceInSec !== undefined ? { sourceInSec: verb.sourceInSec } : {}),
+            ...(verb.sourceOutSec !== undefined ? { sourceOutSec: verb.sourceOutSec } : {}),
+          },
+        ],
+      };
+    case 'move':
+      if (verb.startSec === undefined && verb.toTrack === undefined) return { ops: [] };
+      return {
+        ops: [
+          {
+            op: 'moveClip',
+            clipId: verb.clipId,
+            ...(verb.startSec !== undefined ? { startSec: verb.startSec } : {}),
+            ...(verb.toTrack !== undefined ? { toTrackId: verb.toTrack } : {}),
+          },
+        ],
+      };
+    case 'remove':
+      return { ops: [{ op: 'removeClip', clipId: verb.clipId }] };
+    case 'remove_silence': {
+      // Nothing to cut lowers to an empty batch, which is a true no-op.
+      const { op } = await ctx.analyzeSilence(comp, verb.clipId, verb.sensitivity);
+      return op ? { ops: [op], silence: removedRanges(comp, op) } : { ops: [] };
+    }
+    case 'cut_words':
+    case 'remove_retakes': {
+      const { clip, transcript, media } = await ctx.transcript(
+        comp,
+        verb.clipId,
+        verb.transcriptId,
+      );
+      const cutWords =
+        verb.verb === 'cut_words'
+          ? [{ fromIndex: verb.fromIndex, toIndex: verb.toIndex }]
+          : findRetakes(clipWords(transcript, clip));
+      const op = await planWordCutInPauses(comp, clip, transcript, cutWords, {
+        media,
+        levels: (atSec) => ctx.speechLevels(comp, clip.id, atSec),
+        warn: ctx.warn,
+      });
+      if (!op && verb.verb === 'cut_words') {
+        throw new TranscriptError(
+          `Words ${verb.fromIndex}..${verb.toIndex} aren't inside clip "${verb.clipId}".`,
+        );
+      }
+      return op ? { ops: [op], cutWords } : { ops: [] };
+    }
+    case 'split_edit': {
+      const plan = await planSplitEdit(
+        comp,
+        {
+          clipId: verb.clipId,
+          kind: verb.kind,
+          wordIndex: verb.wordIndex,
+          transcriptId: verb.transcriptId,
+          offsetSec: verb.offsetSec,
+        },
+        { transcript: ctx.transcript, media: ctx.media },
+      );
+      for (const note of plan.notes) ctx.warn?.(note);
+      return { ops: plan.ops };
+    }
+  }
+}
+
+/**
+ * Lower a batch of verbs against the CURRENT doc, threading state so each verb
+ * sees the effect of the ones before it (e.g. a default append point shifts as
+ * earlier verbs add clips). Returns the flat op list to apply atomically.
+ *
+ * Text over the picture follows each run of verbs that change the picture as a
+ * whole, not verb by verb: clips being reordered overlap on the way, where it
+ * can't be told which of them a text belongs to.
+ */
 export async function lowerVerbs(
   comp: Composition,
   verbs: CompositionVerb[],
@@ -1073,12 +1119,56 @@ export async function lowerVerbs(
 ): Promise<CompositionOp[]> {
   let doc = comp;
   const all: CompositionOp[] = [];
-  for (const verb of verbs) {
-    const ops = await lowerVerb(doc, verb, ctx);
+  const apply = (ops: CompositionOp[]): void => {
     all.push(...ops);
     doc = applyOps(doc, ops);
+  };
+  let runStart = comp;
+  let run: PictureEdit[] = [];
+  const goneWithPicture = new Set<string>();
+  const followRun = async (): Promise<void> => {
+    if (run.length === 0) return;
+    const follow = await followPicture(runStart, doc, run, ctx.transcript);
+    run = [];
+    for (const clipId of follow.removed) goneWithPicture.add(clipId);
+    for (const warning of follow.warnings) ctx.warn?.(warning);
+    apply(follow.ops);
+  };
+  for (const verb of verbs) {
+    // A clip added in the place of one just removed keeps the text there, so
+    // it belongs to the same run.
+    if (run.length > 0 && (verb.verb === 'add_media' || verb.verb === 'add_color')) {
+      const ops = await lowerVerb(doc, verb, ctx);
+      run.push({ ops });
+      apply(ops);
+      continue;
+    }
+    const isPictureEdit = isPictureVerb(verb) && !isTextOverPicture(doc, verb.clipId);
+    if (!isPictureEdit) await followRun();
+    if ('clipId' in verb && verb.clipId && goneWithPicture.has(verb.clipId)) {
+      // Removing a card clip by clip still works once its background took its lines.
+      if (verb.verb !== 'remove') {
+        ctx.warn?.(
+          `Skipped ${verb.verb} on "${verb.clipId}": this edit removed it with the picture under it.`,
+        );
+      }
+      continue;
+    }
+    if (!isPictureEdit) {
+      apply(await lowerVerb(doc, verb, ctx));
+      continue;
+    }
+    if (run.length === 0) runStart = doc;
+    const edit = await lowerPictureVerb(doc, verb, ctx);
+    run.push(edit);
+    apply(edit.ops);
   }
+  await followRun();
   return all;
+}
+
+function isTextOverPicture(comp: Composition, clipId: string): boolean {
+  return videoLayers(comp).overlays.some((t) => t.clips.some((c) => c.id === clipId));
 }
 
 export { DEFAULT_TRACK as DEFAULT_VERB_TRACK };

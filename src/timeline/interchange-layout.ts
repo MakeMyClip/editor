@@ -654,8 +654,8 @@ export function buildLayout(comp: Composition, media: Map<MediaId, InterchangeMe
       if (clipEndSec(clip) > clipEndSec(clips[clips.length - 1] as Clip) + ABUT_EPSILON) {
         throw new InterchangeError(
           `Text clip "${clip.id}" runs to ${clipEndSec(clip).toFixed(3)}s, past the end of the picture ` +
-            `(${(docEnd / (rate.den / rate.num)).toFixed(3)}s), where there is nothing to put it over. Trim or remove it ` +
-            '(after cutting a captioned clip, make the captions again).',
+            `(${(docEnd / (rate.den / rate.num)).toFixed(3)}s), where there is nothing to put it over. Trim or remove it. ` +
+            'For a caption, make the captions again.',
         );
       }
       const spec = titleSpec(clip, track.id);

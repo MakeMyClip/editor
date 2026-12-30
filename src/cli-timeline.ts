@@ -36,6 +36,7 @@ import {
 } from './timeline/composition.js';
 import { canRedo, canUndo, historyBlockedMessage, isReadableEntry } from './timeline/doc-op-log.js';
 import {
+  CompositionConflictError,
   deleteTimeline,
   listTimelines,
   mutateComposition,
@@ -47,6 +48,7 @@ import {
   TimelineIdError,
   undoLastDocOp,
 } from './timeline/document-store.js';
+import { followPicture, type PictureEdit, removedRanges } from './timeline/follow-picture.js';
 import {
   exportInterchange,
   InterchangeFormatSchema,
@@ -59,7 +61,7 @@ import {
   type PreparedMedia,
   prepareMedia,
 } from './timeline/media-registry.js';
-import { colorClip, mediaClip, textClip } from './timeline/ops.js';
+import { applyOps, type CompositionOp, colorClip, mediaClip, textClip } from './timeline/ops.js';
 import { measureSpeechLevels } from './timeline/pauses.js';
 import { PRESET_CATALOG, PresetNameSchema, planPreset, presetEntry } from './timeline/presets.js';
 import {
@@ -170,6 +172,9 @@ interface CommandArgs {
   maxArgs: number;
   options: string[];
 }
+
+/** How often an edit is planned again after another landed first. */
+const MAX_EDIT_ATTEMPTS = 8;
 
 const TEXT_LOOK = ['font-family', 'font-weight', 'outline', 'shadow', 'uppercase'];
 const TEXT_STYLE = ['font', 'color', 'anchor', 'background', ...TEXT_LOOK];
@@ -490,6 +495,50 @@ function clipLabel(clip: Clip): string {
   }
 }
 
+/** Make an edit to the picture with the text over it following, and report
+ *  both. A dry run plans the same and changes nothing. */
+async function editPicture(
+  comp: Composition,
+  edit: PictureEdit,
+  opts: { timeline: string; isDryRun?: boolean },
+): Promise<{ rev?: number; text?: Record<string, number>; warnings: string[] }> {
+  const follow = await followPicture(comp, applyOps(comp, edit.ops), [edit], async (doc, clipId) =>
+    storedTranscriptForClip(doc, clipId, await buildMediaMap()),
+  );
+  const { moved, shortened, removed, warnings } = follow;
+  const report = {
+    ...(follow.ops.length > 0 ? { text: { moved, shortened, removed: removed.length } } : {}),
+    warnings,
+  };
+  if (opts.isDryRun) return report;
+  // Planned from `comp`, outside the write lock; reject if the doc moved since.
+  const doc = await mutateComposition([...edit.ops, ...follow.ops], {
+    expectedBaseRev: comp.rev,
+    timeline: opts.timeline,
+  });
+  return { ...report, rev: doc.rev };
+}
+
+/** `editPicture` for ops that hold for whatever the document is when they land:
+ *  planned again when another edit lands first. */
+async function editClip(
+  op: CompositionOp,
+  timeline: string,
+): Promise<{ text?: Record<string, number>; warnings: string[] }> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await editPicture(await readComposition(timeline), { ops: [op] }, { timeline });
+    } catch (err) {
+      if (!(err instanceof CompositionConflictError) || attempt === MAX_EDIT_ATTEMPTS) throw err;
+    }
+  }
+}
+
+/** `{ warnings }` for a report, left out when there are none. */
+function warned(warnings: string[]): { warnings?: string[] } {
+  return warnings.length > 0 ? { warnings } : {};
+}
+
 export async function runTimeline(args: string[]): Promise<void> {
   const parsed = parseArgs(args);
   const [sub, ...positional] = parsed.positional;
@@ -640,11 +689,9 @@ export async function runTimeline(args: string[]): Promise<void> {
       if (!clipId || inSec === undefined || outSec === undefined) {
         throw new Error('Usage: clip timeline trim <clipId> <inSec> <outSec>');
       }
-      await mutateComposition(
-        [{ op: 'setTrim', clipId, sourceInSec: num(inSec, 0), sourceOutSec: num(outSec, 0) }],
-        { timeline },
-      );
-      out({ trimmed: clipId, sourceInSec: num(inSec, 0), sourceOutSec: num(outSec, 0) });
+      const range = { sourceInSec: num(inSec, 0), sourceOutSec: num(outSec, 0) };
+      const { text, warnings } = await editClip({ op: 'setTrim', clipId, ...range }, timeline);
+      out({ trimmed: clipId, ...range, text, ...warned(warnings) });
       return;
     }
 
@@ -652,18 +699,13 @@ export async function runTimeline(args: string[]): Promise<void> {
       const [clipId, startSec] = positional;
       if (!clipId || startSec === undefined)
         throw new Error('Usage: clip timeline move <clipId> <startSec>');
-      await mutateComposition(
-        [
-          {
-            op: 'moveClip',
-            clipId,
-            startSec: num(startSec, 0),
-            toTrackId: flags.track || undefined,
-          },
-        ],
-        { timeline },
+      const start = num(startSec, 0);
+      const toTrackId = flags.track || undefined;
+      const { text, warnings } = await editClip(
+        { op: 'moveClip', clipId, startSec: start, toTrackId },
+        timeline,
       );
-      out({ moved: clipId, startSec: num(startSec, 0), trackId: flags.track || undefined });
+      out({ moved: clipId, startSec: start, trackId: toTrackId, text, ...warned(warnings) });
       return;
     }
 
@@ -682,8 +724,8 @@ export async function runTimeline(args: string[]): Promise<void> {
     case 'remove': {
       const [clipId] = positional;
       if (!clipId) throw new Error('Usage: clip timeline remove <clipId>');
-      await mutateComposition([{ op: 'removeClip', clipId }], { timeline });
-      out({ removed: clipId });
+      const { text, warnings } = await editClip({ op: 'removeClip', clipId }, timeline);
+      out({ removed: clipId, text, ...warned(warnings) });
       return;
     }
 
@@ -710,13 +752,17 @@ export async function runTimeline(args: string[]): Promise<void> {
         out({ ...report, applied: false, message: 'No silence to remove at this sensitivity.' });
         return;
       }
+      const { rev, text, warnings } = await editPicture(
+        comp,
+        { ops: [cut.op], silence: removedRanges(comp, cut.op) },
+        { timeline, isDryRun: Boolean(flags['dry-run']) },
+      );
       if (flags['dry-run']) {
-        out({ ...report, applied: false, dryRun: true });
+        out({ ...report, applied: false, dryRun: true, text, ...warned(warnings) });
         return;
       }
-      // Analysis read `comp` outside the write lock; reject if the doc moved since.
-      const doc = await mutateComposition([cut.op], { expectedBaseRev: comp.rev, timeline });
-      out({ ...report, applied: true, clipIds: [clipId, ...cut.op.newClipIds], rev: doc.rev });
+      const clipIds = [clipId, ...cut.op.newClipIds];
+      out({ ...report, applied: true, clipIds, text, rev, ...warned(warnings) });
       return;
     }
 
@@ -1179,18 +1225,21 @@ export async function runTimeline(args: string[]): Promise<void> {
         levels: async (atSec) => (info?.hasAudio ? measureSpeechLevels(info.path, atSec) : null),
         warn: (message) => warnings.push(message),
       });
-      const warned = warnings.length > 0 ? { warnings } : {};
       if (!op) {
         out({ clipId, applied: false, ranges, message: 'Nothing to cut in this clip.' });
         return;
       }
+      const { rev, text, ...followed } = await editPicture(
+        comp,
+        { ops: [op], cutWords: ranges },
+        { timeline, isDryRun: Boolean(flags['dry-run']) },
+      );
+      warnings.push(...followed.warnings);
       if (flags['dry-run']) {
-        out({ clipId, applied: false, dryRun: true, ranges, ...warned });
+        out({ clipId, applied: false, dryRun: true, ranges, text, ...warned(warnings) });
         return;
       }
-      // The transcript was read outside the write lock; reject if the doc moved since.
-      const doc = await mutateComposition([op], { expectedBaseRev: comp.rev, timeline });
-      out({ clipId, applied: true, ranges, rev: doc.rev, ...warned });
+      out({ clipId, applied: true, ranges, text, rev, ...warned(warnings) });
       return;
     }
 
@@ -1219,7 +1268,7 @@ export async function runTimeline(args: string[]): Promise<void> {
           media: async () => media,
         },
       );
-      if (flags['dry-run'] || plan.ops.length === 0) {
+      if (plan.ops.length === 0) {
         out({
           clipId,
           applied: false,
@@ -1228,9 +1277,14 @@ export async function runTimeline(args: string[]): Promise<void> {
         });
         return;
       }
-      // The transcript was read outside the write lock; reject if the doc moved since.
-      const doc = await mutateComposition(plan.ops, { expectedBaseRev: comp.rev, timeline });
-      out({ clipId, applied: true, notes: plan.notes, rev: doc.rev });
+      const { rev, text, warnings } = await editPicture(
+        comp,
+        { ops: plan.ops },
+        { timeline, isDryRun: Boolean(flags['dry-run']) },
+      );
+      const report = { notes: plan.notes, text, ...warned(warnings) };
+      if (flags['dry-run']) out({ clipId, applied: false, dryRun: true, ...report });
+      else out({ clipId, applied: true, ...report, rev });
       return;
     }
 

@@ -208,19 +208,6 @@ describe('planSplitEdit — L-cut', () => {
       /would cut "click"/,
     );
   });
-
-  it('warns that captions did not move when the track moved up', async () => {
-    const comp = applyOps(doc(0.5), [
-      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
-      {
-        op: 'addClip',
-        trackId: 'captions',
-        clip: textClip({ id: 'cap', text: 'hi', durationSec: 2, startSec: 23 }),
-      },
-    ]);
-    const result = await plan({ clipId: 'b', kind: 'L' }, comp);
-    expect(result.notes[1]).toContain('make the captions again');
-  });
 });
 
 describe('planSplitEdit — J-cut', () => {
@@ -415,5 +402,23 @@ describe('split_edit verb', () => {
     expect(findClip(after, 'b')?.clip).toMatchObject({ pictureOffsetSec: -2, sourceInSec: 2 });
     expect(applyOps(after, inverse)).toEqual(before);
     expect(warnings[0]).toContain('L-cut into "b"');
+  });
+
+  it('moves captions up with the clips under them', async () => {
+    const comp = applyOps(doc(0.5), [
+      { op: 'addTrack', track: videoTrack({ id: 'captions' }) },
+      {
+        op: 'addClip',
+        trackId: 'captions',
+        clip: textClip({ id: 'cap', text: 'hi', durationSec: 2, startSec: 23 }),
+      },
+    ]);
+    const ops = await lowerVerbs(
+      comp,
+      [{ verb: 'split_edit', clipId: 'b', kind: 'L' }],
+      verbCtx([]),
+    );
+    // b gives up 1.5 s of its sound, so what follows it plays that much sooner.
+    expect(findClip(applyOps(comp, ops), 'cap')?.clip.startSec).toBeCloseTo(21.5, 9);
   });
 });

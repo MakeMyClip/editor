@@ -24,7 +24,9 @@ Each highlighted word slows export, so the captions over one clip are highlighte
 
 On a vertical (portrait) canvas captions sit above the bottom quarter and keep 14% in from each side, clear of the Shorts, Reels and TikTok overlays; `--margin <px>` sets the distance from the bottom (or top) edge. A line never gets wider than fits at its font size (22 characters at the default size on 1080x1920), so a bigger `--font` makes shorter lines.
 
-Captions don't move with later cuts, so run it again after one. It's one edit that `timeline undo` reverses, and `timeline frame <sec>` shows a captioned frame.
+Captions follow later edits: when a cut, trim, move or removal changes the clips under them, they move with the footage, lose the words that were cut, and go when all of their words do, in the same edit. The command's `text` counts them (`moved`, `shortened`, `removed`), and its `warnings` name what's left to do by hand, such as a rewritten caption over a cut or words a longer clip now plays. Run `timeline captions` again to group the lines afresh.
+
+Captioning is one edit that `timeline undo` reverses, and `timeline frame <sec>` shows a captioned frame.
 
 ## Missing characters
 
