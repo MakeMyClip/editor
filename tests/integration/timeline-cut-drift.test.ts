@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runFfmpeg } from '../../src/ffmpeg/run.js';
 import { compileTimeline } from '../../src/timeline/compile.js';
 import { emptyComposition } from '../../src/timeline/composition.js';
-import { applyOps, type CompositionOp, mediaClip, videoTrack } from '../../src/timeline/ops.js';
+import {
+  applyOps,
+  type CompositionOp,
+  colorClip,
+  mediaClip,
+  videoTrack,
+} from '../../src/timeline/ops.js';
 import { runPlan } from '../../src/timeline/run-plan.js';
 import type { MediaId } from '../../src/timeline/schema.js';
 
@@ -78,7 +84,7 @@ async function beepSec(path: string, fromSec = 0): Promise<number> {
 }
 
 describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
-  it('exports thirty off-grid clips at the planned length', async () => {
+  it('exports seventy off-grid clips at the planned length', async () => {
     const source = join(dir, 'source.mp4');
     await runFfmpeg([
       ...['-hide_banner', '-loglevel', 'error'],
@@ -88,12 +94,13 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     ]);
     // Lengths between 0.3 and 0.6 s that fall between frames, as cuts at
     // pauses do. Before the fix each cut kept its frame or AAC round-up
-    // (about 20 ms), so thirty clips ran about 0.4 s long.
+    // (about 20 ms), so thirty clips ran about 0.4 s long. Seventy take three
+    // folds, one of them from the middle of the timeline.
     const ops: CompositionOp[] = [{ op: 'addTrack', track: videoTrack({ id: 'v0' }) }];
     let start = 0;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 70; i++) {
       const length = 0.3 + 0.0371 * (i % 9);
-      const sourceInSec = i * 0.6;
+      const sourceInSec = i * 0.28;
       ops.push({
         op: 'addClip',
         trackId: 'v0',
@@ -119,6 +126,105 @@ describe.skipIf(!IS_CI)('joins against real FFmpeg', () => {
     const { length } = await samples(output);
     expect(length).toBeGreaterThanOrEqual(planned);
     expect(length - planned).toBeLessThan(AAC_FRAME);
+  }, 120_000);
+
+  it('exports short clips joined with dissolves at the planned length', async () => {
+    const source = join(dir, 'source.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `testsrc=size=160x120:rate=${FPS}:duration=15`],
+      ...['-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=${RATE}:duration=15`],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', source],
+    ]);
+    // Clips this short are read to their end before their dissolve starts,
+    // where FFmpeg 7's acrossfade can stop with no sound out. Seventy take
+    // three folds, one of them from the middle of the timeline.
+    const ops: CompositionOp[] = [{ op: 'addTrack', track: videoTrack({ id: 'v0' }) }];
+    for (let i = 0; i < 70; i++) {
+      const sourceInSec = i * 0.2;
+      ops.push({
+        op: 'addClip',
+        trackId: 'v0',
+        clip: mediaClip({
+          id: `c${i}`,
+          mediaId: M,
+          sourceInSec,
+          sourceOutSec: sourceInSec + 0.3,
+          startSec: i * 0.3,
+        }),
+      });
+    }
+    for (let i = 0; i < 69; i++) {
+      ops.push({
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: `c${i}`, kind: 'fade', durationSec: 0.2 },
+      });
+    }
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: FPS }), ops);
+    const output = join(dir, 'dissolves.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    const plan = compileTimeline(doc, { media, dir, output });
+    await runPlan(plan);
+
+    expect(await frameCount(output)).toBe(Math.round(plan.durationSec * FPS));
+    const planned = Math.round(plan.durationSec * RATE);
+    const { length } = await samples(output);
+    expect(length).toBeGreaterThanOrEqual(planned);
+    expect(length - planned).toBeLessThan(AAC_FRAME);
+  }, 120_000);
+
+  it('keeps the color of a clip that dissolves in from a card', async () => {
+    // A card has no color tags. FFmpeg 7 converts what it joins to the first
+    // picture's color space, so a fold of the card and the clip after it must
+    // not lose the clip's, or the next fold converts the clip once more.
+    const source = join(dir, 'green.mp4');
+    await runFfmpeg([
+      ...['-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', `color=c=0x1E9632:s=160x120:r=${FPS}:d=3`],
+      ...['-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=${RATE}:duration=3`],
+      ...['-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p'],
+      ...['-c:v', 'libx264', '-colorspace', 'bt709', '-color_primaries', 'bt709'],
+      ...['-color_trc', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-shortest', source],
+    ]);
+    const clip = (id: string, startSec: number) => ({
+      op: 'addClip' as const,
+      trackId: 'v0',
+      clip: mediaClip({ id, mediaId: M, sourceInSec: 1, sourceOutSec: 2, startSec }),
+    });
+    const doc = applyOps(emptyComposition({ width: 160, height: 120, fps: FPS }), [
+      { op: 'addTrack', track: videoTrack({ id: 'v0' }) },
+      clip('a', 0),
+      {
+        op: 'addClip',
+        trackId: 'v0',
+        clip: colorClip({ id: 'card', color: '#202020', durationSec: 1, startSec: 1 }),
+      },
+      clip('b', 2),
+      {
+        op: 'addTransition',
+        trackId: 'v0',
+        transition: { afterClipId: 'card', kind: 'fade', durationSec: 0.3 },
+      },
+    ]);
+    const output = join(dir, 'card.mp4');
+    const media = new Map([[M, { path: source, hasAudio: true }]]);
+    const plan = compileTimeline(doc, { media, dir, output });
+    await runPlan(plan);
+
+    const raw = await decode(output, [
+      ...['-map', '0:v:0', '-f', 'rawvideo', '-pix_fmt', 'yuv420p'],
+    ]);
+    const frameBytes = (160 * 120 * 3) / 2;
+    expect(raw.length / frameBytes).toBe(Math.round(plan.durationSec * FPS));
+    const colorAt = (sec: number): number[] => {
+      const at = Math.round(sec * FPS) * frameBytes;
+      return [0, 160 * 120, 160 * 120 * 1.25].map((plane) => raw[at + plane] ?? 0);
+    };
+    const [before, after] = [colorAt(0.5), colorAt(2.4)];
+    for (const [i, value] of before.entries()) {
+      expect(Math.abs(value - (after[i] ?? 0)), `plane ${i}`).toBeLessThanOrEqual(1);
+    }
   }, 120_000);
 
   it('keeps a flash and its beep together, on time, after two transitions', async () => {

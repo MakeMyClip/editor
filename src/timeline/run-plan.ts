@@ -92,8 +92,9 @@ export async function writeSideFile(path: string, content: string): Promise<void
  * Execute a compiled plan: write each step's text side-files, run the FFmpeg
  * steps in order, then clean up every intermediate segment and text file —
  * keeping only the final output. An intermediate goes as soon as the last step
- * that reads it has run: they are lossless, and each fold is as long as the
- * export so far, so kept to the end they would add up to many copies of it.
+ * that reads it has run: they are lossless, and a clip can be in a segment and
+ * several folds, so kept to the end they would add up to several copies of the
+ * export.
  * Cleanup runs even on failure so a botched export doesn't litter the workspace.
  */
 export async function runPlan(plan: FfmpegPlan): Promise<RunPlanResult> {
