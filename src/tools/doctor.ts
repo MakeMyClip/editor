@@ -33,14 +33,7 @@ export type DoctorInputType = z.infer<typeof DoctorInput>;
 export type DoctorStatus = 'ok' | 'warn' | 'fail' | 'skip';
 
 export type DoctorCheckId =
-  | 'node'
-  | 'ffmpeg'
-  | 'drawtext'
-  | 'vidstab'
-  | 'workspace'
-  | 'font'
-  | 'whisper'
-  | 'whisper-model';
+  'node' | 'ffmpeg' | 'drawtext' | 'vidstab' | 'workspace' | 'font' | 'whisper' | 'whisper-model';
 
 export interface DoctorCheck {
   id: DoctorCheckId;
