@@ -1143,7 +1143,9 @@ export async function lowerVerbs(
       apply(ops);
       continue;
     }
-    const isPictureEdit = isPictureVerb(verb) && !isTextOverPicture(doc, verb.clipId);
+    // With its last clip gone, the text left would count as the picture.
+    const isPictureEdit =
+      isPictureVerb(verb) && !isTextOverPicture(run.length > 0 ? runStart : doc, verb.clipId);
     if (!isPictureEdit) await followRun();
     if ('clipId' in verb && verb.clipId && goneWithPicture.has(verb.clipId)) {
       // Removing a card clip by clip still works once its background took its lines.

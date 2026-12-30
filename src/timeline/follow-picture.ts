@@ -19,7 +19,7 @@ import {
   type Track,
 } from './composition.js';
 import type { CompositionOp, SourceRange } from './ops.js';
-import { clipWords, type Transcript, type WordRange } from './transcript.js';
+import { clipWords, normalizeWord, type Transcript, type WordRange } from './transcript.js';
 
 /**
  * Text follows the picture. An edit that cuts, trims, moves or removes clips of
@@ -80,6 +80,8 @@ interface SpokenWord {
   index: number;
   text: string;
   startSec: number;
+  /** The caption has another word in its place. */
+  isReworded?: boolean;
 }
 
 /** The source ranges a cut op takes out of its clip. */
@@ -101,7 +103,7 @@ export function removedRanges(comp: Composition, op: CompositionOp): SourceRange
 
 /**
  * Plan how the text over the picture follows `edits`, which took `before` to
- * `after`. The edits may only touch clips of the picture track.
+ * `after`. Edits to the text itself leave the rest of it alone.
  */
 export async function followPicture(
   before: Composition,
@@ -112,7 +114,11 @@ export async function followPicture(
 ): Promise<FollowPlan> {
   const plan: FollowPlan = { ops: [], moved: 0, shortened: 0, removed: [], warnings: [] };
   const { picture, overlays } = videoLayers(before);
-  if (overlays.length === 0) return plan;
+  const texts = new Set(overlays.flatMap((t) => t.clips).map((c) => c.id));
+  const isTextEdit = edits.every(({ ops }) =>
+    ops.every((op) => 'clipId' in op && texts.has(op.clipId)),
+  );
+  if (overlays.length === 0 || isTextEdit) return plan;
   if (!picture) {
     plan.warnings.push(
       "The text didn't follow this edit, because more than one video track has clips. Bring them onto one track, then check the text over them.",
@@ -130,6 +136,7 @@ export async function followPicture(
     pictures: picture.clips,
     pieces: placed.flat(),
     added: clipsAdded(before, after, lineage),
+    endSec: pictureEndSec(after, overlays),
     fps: before.fps,
   };
   const captionTracks = new Map<string, boolean>();
@@ -281,6 +288,12 @@ function clipsAdded(before: Composition, after: Composition, { rootOf }: Lineage
     .filter((c) => c.kind !== 'text' && !old.has(c.id) && !rootOf.has(c.id));
 }
 
+function pictureEndSec(after: Composition, overlays: Track[]): number {
+  const above = new Set(overlays.map((t) => t.id));
+  const tracks = after.tracks.filter((t) => t.kind === 'video' && !above.has(t.id));
+  return Math.max(0, ...tracks.flatMap((t) => t.clips).map(clipEndSec));
+}
+
 function piecesOf(clip: Clip, after: Composition, lineage: Lineage): Piece[] {
   const old = windowOf(clip);
   return descendants(after, clip.id, lineage).flatMap((now) => {
@@ -313,6 +326,8 @@ interface Footage {
   pieces: Piece[];
   /** Clips new with the edit. */
   added: Clip[];
+  /** Where the picture ends after the edit. */
+  endSec: number;
   fps: number;
 }
 
@@ -336,7 +351,7 @@ interface Followed {
 async function followText(
   text: TextClip,
   isCaption: boolean,
-  { pictures, pieces, added, fps }: Footage,
+  { pictures, pieces, added, endSec: pictureEnd, fps }: Footage,
   speech: SpeechReader,
   mintId: () => string,
 ): Promise<Followed | 'left' | null> {
@@ -363,15 +378,20 @@ async function followText(
     const next = under[i + 1];
     return next && clipEndSec(c) - next.startSec > EDGE_SEC;
   });
+  // A caption can stay up into the clip after its own, until the two part.
+  let hasNextLeft = false;
   if (isShared) {
     if (stays(over())) return null;
     const owner = isCaption ? await speech.speaker(text, under) : null;
     if (!owner) return 'left';
+    hasNextLeft = under.some(
+      (c) => Math.abs(c.startSec - clipEndSec(owner)) < EDGE_SEC && !stillFollows(owner, c, pieces),
+    );
     under = [owner];
   }
 
   const kept = over();
-  if (stays(kept)) return null;
+  if (stays(kept) && !hasNextLeft) return null;
   const first = kept[0];
   const last = kept.at(-1);
   if (!first || !last) {
@@ -398,28 +418,42 @@ async function followText(
   const isCut =
     isCaption && under.some((c) => lost(c, kept, start, end) && speech.isCutUnder(c, start, end));
   const read = isCaption && (isCut || runs.length > 1) ? await speech.read(text, under) : null;
-  if (runs.length > 1 && !read) return 'left';
+  const words = (read?.words ?? []).map((w) => {
+    const piece = pieceSaying(w, kept) ?? last;
+    return { ...w, run: speech.isHeard(w) ? runs.find((r) => r.includes(piece)) : undefined };
+  });
+  // Side by side, words that aren't the ones said may be in another order or
+  // another language, so which of them to take out can't be told.
+  const isRead =
+    read !== null &&
+    words.every((w, i) => {
+      const next = words[i + 1];
+      return !w.isReworded || !next?.isReworded || w.run === next.run;
+    });
+  if (runs.length > 1 && !isRead) return 'left';
 
-  const words = (read?.words ?? []).map((w) => ({ ...w, isHeard: speech.isHeard(w) }));
-  const isCutHere = words.some((w) => !w.isHeard);
+  const isCutHere = isRead && words.some((w) => !w.run);
   const clips: TextClip[] = [];
   let isRigid = false;
   for (const run of runs) {
     const from = run[0] as Piece;
     const to = run.at(-1) as Piece;
-    const own = words.flatMap((w, i) => {
-      return w.isHeard && run.includes(pieceSaying(w, kept) ?? last) ? [{ ...w, i }] : [];
-    });
-    if (read && own.length === 0) continue;
+    const own = isRead ? words.flatMap((w, i) => (w.run === run ? [{ ...w, i }] : [])) : [];
+    if (isRead && own.length === 0) continue;
     const isStartCut =
       from !== first || (start < from.from - EDGE_SEC && under.some((c) => covers(c, start)));
     const isEndCut = to !== last || (end > to.to + EDGE_SEC && under.some((c) => covers(c, end)));
     // Rounding past an edge of its clip would overlap the text beside it, or
     // outlast the picture, once the clip has a new neighbor.
     const isFromEdge = isStartCut || start > from.from - EDGE_SEC;
-    const isToEdge = isEndCut || end < to.to + EDGE_SEC;
+    const isToEdge = hasNextLeft || isEndCut || end < to.to + EDGE_SEC;
     let startSec = roundNano((isFromEdge ? Math.max(from.from, start) : start) + from.shift);
-    const endSec = roundNano((isToEdge ? Math.min(to.to, end) : end) + to.shift);
+    let endSec = roundNano((isToEdge ? Math.min(to.to, end) : end) + to.shift);
+    if (startSec < 0) {
+      // Text that started in a gap keeps its length while there is picture for it.
+      endSec = Math.max(endSec, Math.min(roundNano(endSec - startSec), pictureEnd));
+      startSec = 0;
+    }
     // With its first words cut, a caption waits out a pause left before the rest.
     const lead = own[0];
     const said = lead && lead.i > 0 ? roundNano(at(run, lead.startSec)) : startSec;
@@ -430,11 +464,11 @@ async function followText(
     const clip: TextClip = {
       ...text,
       id: clips.length === 0 ? text.id : mintId(),
-      startSec: Math.max(0, startSec),
+      startSec,
       durationSec,
     };
     if (isStartCut) delete clip.popStartSec;
-    const isWholeText = !read || own.length === words.length;
+    const isWholeText = !isRead || own.length === words.length;
     if (!isWholeText) clip.text = joinWords(own.map((w) => w.text));
     const timings = text.words;
     if (isWholeText && isSameLength && run.every((p) => Math.abs(p.shift - from.shift) < 1e-9)) {
@@ -457,7 +491,7 @@ async function followText(
     }
     clips.push(clip);
   }
-  const mayShowCutWords = isCut && !read;
+  const mayShowCutWords = isCut && !isRead;
   const only = clips.length === 1 ? clips[0] : undefined;
   const isSame =
     only?.startSec === start && only.durationSec === text.durationSec && only.text === text.text;
@@ -478,6 +512,13 @@ async function followText(
 function pieceSaying(word: SpokenWord, pieces: Piece[]): Piece | undefined {
   const own = pieces.filter((p) => p.clipId === word.clipId);
   return own.find((p) => word.startSec < p.to - EDGE_SEC) ?? own.at(-1);
+}
+
+/** Whether the clip right after another still plays there. */
+function stillFollows(clip: Clip, next: Clip, pieces: Piece[]): boolean {
+  const end = pieces.find((p) => p.clipId === clip.id && p.to > clipEndSec(clip) - EDGE_SEC);
+  const start = pieces.find((p) => p.clipId === next.id && p.from < next.startSec + EDGE_SEC);
+  return end !== undefined && start !== undefined && Math.abs(end.shift - start.shift) < EDGE_SEC;
 }
 
 /** Whether a clip's footage between two times was partly cut. */
@@ -670,7 +711,12 @@ function speechReader(
           w.startSec < clipEndSec(text) - EDGE_SEC,
       );
       if (own.length === 0 || own.length !== shown.length) return null;
-      return { words: own.map((w, i) => ({ ...w, text: shown[i] as string })) };
+      return {
+        words: own.map((w, i) => {
+          const word = shown[i] as string;
+          return { ...w, text: word, isReworded: normalizeWord(word) !== normalizeWord(w.text) };
+        }),
+      };
     },
     speaker: async (text, under) => {
       const speakers: Clip[] = [];

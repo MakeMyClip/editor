@@ -8,6 +8,7 @@ import {
   findClip,
   type TextClip,
 } from '../src/timeline/composition.js';
+import { followPicture } from '../src/timeline/follow-picture.js';
 import {
   applyOps,
   applyOpsTracked,
@@ -300,6 +301,16 @@ describe('captions follow a cut', () => {
     const after = await edit(before, [{ verb: 'remove_silence', clipId: 'a' }], ctx);
     expect(shown(after)).toEqual(shown(before));
     expect(ctx.warnings.join(' ')).toMatch(/didn't follow this edit/);
+
+    // An edit to the text itself leaves nothing to follow.
+    const ops: CompositionOp[] = [{ op: 'removeClip', clipId: 'cap1' }];
+    const { warnings } = await followPicture(
+      before,
+      applyOps(before, ops),
+      [{ ops }],
+      ctx.transcript,
+    );
+    expect(warnings).toEqual([]);
   });
 
   it('records a moved caption by its start alone, so a long history stays small', async () => {
@@ -325,6 +336,33 @@ describe('captions follow a cut', () => {
     const after = await edit(before, [cutWords(2)], ctx);
     expect(shown(after)[0]).toBe('My intro 0-1.6');
     expect(ctx.warnings.join(' ')).toMatch(/may still show words .*"My intro" \(cap1\)/);
+  });
+
+  it('leaves a caption in other words alone, though it has as many as were said', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'setText', clipId: 'cap1', text: 'Uno dos eh tres.' },
+    ]);
+    const ctx = context();
+    const cut = await edit(before, [cutWords(1)], ctx);
+    expect(shown(cut)[0]).toBe('Uno dos eh tres. 0-1.6');
+    expect(ctx.warnings.join(' ')).toMatch(/may still show words .*"Uno dos eh tres\." \(cap1\)/);
+
+    // Nor is it split between clips that part.
+    const [, second] = cut.tracks.find((t) => t.id === 'v0')?.clips ?? [];
+    ctx.warnings.length = 0;
+    const parted = await edit(cut, [{ verb: 'move', clipId: second?.id ?? '', startSec: 20 }], ctx);
+    expect(shown(parted)[0]).toBe('Uno dos eh tres. 0-1.6');
+    expect(ctx.warnings.join(' ')).toMatch(/stayed where it was: "Uno dos eh tres\." \(cap1\)/);
+  });
+
+  it('keeps corrections side by side when the cut is elsewhere in the caption', async () => {
+    const before = applyOps(await captioned(), [
+      { op: 'setText', clipId: 'cap1', text: 'Won too um, three.' },
+    ]);
+    const ctx = context();
+    const after = await edit(before, [cutWords(2)], ctx);
+    expect(texts(after)[0]?.text).toBe('Won too three.');
+    expect(ctx.warnings.filter((w) => /[Cc]aption/.test(w))).toEqual([]);
   });
 
   it('is undone with the cut, to the same document', async () => {
@@ -407,6 +445,14 @@ describe('captions follow a trim, a move and a removal', () => {
     expect(ctx.warnings).toEqual([]);
   });
 
+  it('removes every clip and then their captions in one edit', async () => {
+    const remove = (clipId: string): CompositionVerb => ({ verb: 'remove', clipId });
+    const before = await captioned();
+    const ids = before.tracks.flatMap((t) => t.clips).map((c) => c.id);
+    const after = await edit(before, ids.map(remove));
+    expect(after.tracks.flatMap((t) => t.clips)).toEqual([]);
+  });
+
   const reordered = [
     'red orange yellow green. 0-1.6',
     'blue pink black white. 1.6-3.2',
@@ -444,6 +490,36 @@ describe('captions follow a trim, a move and a removal', () => {
     const half = await edit(await captioned(), [{ verb: 'move', clipId: 'b', startSec: 0 }]);
     const after = await edit(half, [{ verb: 'move', clipId: 'a', startSec: 4 }]);
     expect(shown(after)).toEqual(reordered);
+  });
+
+  it('ends a caption with its clip once the clip after it has moved off', async () => {
+    // With "um three." cut, "one two" stays up into the clip after the cut.
+    const cut = await edit(await captioned(), [cutWords(2, 3)]);
+    const second = cut.tracks.find((t) => t.id === 'v0')?.clips[1]?.id as string;
+    expect(shown(cut)[0]).toBe('one two 0-1.2');
+    let after = cut;
+    for (const [clipId, startSec] of [
+      ['b', 0],
+      [second, 4],
+      ['a', 6.8],
+    ] as const) {
+      after = await edit(after, [{ verb: 'move', clipId, startSec }]);
+    }
+    expect(shown(after)).toEqual([
+      'red orange yellow green. 0-1.6',
+      'blue pink black white. 1.6-3.2',
+      'gray gold 3.2-4',
+      'four five six seven. 5-6.8',
+      'one two 6.8-7.6',
+    ]);
+    expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
+
+    // Another clip that passes over the two leaves it up.
+    const over = await edit(cut, [{ verb: 'move', clipId: 'b', startSec: 0.5 }]);
+    const back = await edit(over, [{ verb: 'move', clipId: 'b', startSec: 3.6 }]);
+    expect(shown(back)).toEqual(shown(cut));
+    const gone = await edit(over, [{ verb: 'move', clipId: 'a', startSec: 20 }]);
+    expect(shown(gone).at(-1)).toBe('one two 20-20.8');
   });
 
   it('gives each clip its own words of a caption across them when they part', async () => {
@@ -591,6 +667,26 @@ describe('cards and other text follow the picture', () => {
     );
     expect(shown(after, 'cards')).toEqual(['Sam Rivera 8.4-11.4', '@alex 8.4-11.4']);
     expect(ctx.warnings).toEqual([]);
+    expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
+  });
+
+  it('keeps text up as long as the picture lets it when the gap it started in closes', async () => {
+    const titled = (durationSec: number): Composition =>
+      applyOps(recording(), [
+        { op: 'removeClip', clipId: 'b' },
+        { op: 'moveClip', clipId: 'a', startSec: 1 },
+        { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+        {
+          op: 'addClip',
+          trackId: 'titles',
+          clip: textClip({ id: 'title', text: 'Day one', startSec: 0.2, durationSec }),
+        },
+      ]);
+    const closed = async (durationSec: number): Promise<Composition> =>
+      edit(titled(durationSec), [{ verb: 'move', clipId: 'a', startSec: 0 }]);
+    expect(shown(await closed(1), 'titles')).toEqual(['Day one 0-1']);
+    const after = await closed(5.2);
+    expect(shown(after, 'titles')).toEqual(['Day one 0-4.4']);
     expect(checkExportable(after, MEDIA, '.').blockers).toEqual([]);
   });
 

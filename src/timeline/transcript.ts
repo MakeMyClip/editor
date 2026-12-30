@@ -677,7 +677,7 @@ export interface Retake extends WordRange {
 /** Longest phrase checked for an immediate repeat. */
 const MAX_RETAKE_WORDS = 12;
 
-function normalizeWord(text: string): string {
+export function normalizeWord(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
