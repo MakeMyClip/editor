@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { execa } from 'execa';
 import ffmpegStatic from 'ffmpeg-static';
@@ -108,6 +109,10 @@ export interface FfmpegSetup {
   bundled: string | null;
 }
 
+/** The folder npx names for `spec`: a hash of the package as it was typed. */
+const npxInstallKey = (spec: string): string =>
+  createHash('sha512').update(spec).digest('hex').slice(0, 16);
+
 /**
  * How to get an FFmpeg when none was found. npm 12 blocks the `ffmpeg-static`
  * install script unless it is allowed, and `npx` reuses the install that lacks
@@ -128,11 +133,13 @@ export function missingFfmpegFix(
   if (bundled === null) {
     return `ffmpeg-static has no build for this platform. Install FFmpeg (${install}). ${found}`;
   }
-  // npx installs each package in a folder of its own, `_npx/<key>`.
+  // npx installs each spelling of a package in a folder of its own, `_npx/<key>`,
+  // so the reinstall has to spell it as the run that lacks FFmpeg did.
   const npxKey = /[\\/]_npx[\\/]([0-9a-f]+)[\\/]/.exec(bundled)?.[1];
+  const spec = npxKey === npxInstallKey('@makemyclip/editor') ? '' : '@latest';
   const reinstall = npxKey
     ? `Run \`npm cache npx rm ${npxKey}\` to remove this install, which npx would reuse, then ` +
-      '`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor`; if an MCP client starts ' +
+      `\`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor${spec} doctor\`; if an MCP client starts ` +
       'the editor with npx, add that flag to its args too. '
     : 'For a global install, run `npm install -g --allow-scripts=ffmpeg-static @makemyclip/editor`. ' +
       'In a project, run `npm install-scripts approve ffmpeg-static` (npm 12), then `npm rebuild ffmpeg-static`. ';

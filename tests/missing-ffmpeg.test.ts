@@ -25,17 +25,21 @@ describe('missingFfmpegMessage', () => {
     expect(message).toContain('clip doctor');
   });
 
+  // npx names an install by the package as it was typed: here without a tag, then `@latest`.
   it.each([
-    '/home/me/.npm/_npx/0fb7decc1b13ee81/node_modules/ffmpeg-static/ffmpeg',
-    'C:\\npm-cache\\_npx\\0fb7decc1b13ee81\\node_modules\\ffmpeg-static\\ffmpeg.exe',
-  ])('removes only the install npx would reuse, in %s', (bundled) => {
+    ['', '/home/me/.npm/_npx/0fb7decc1b13ee81/node_modules/ffmpeg-static/ffmpeg'],
+    ['@latest', '/home/me/.npm/_npx/6b48e67907496883/node_modules/ffmpeg-static/ffmpeg'],
+    ['', 'C:\\npm-cache\\_npx\\0fb7decc1b13ee81\\node_modules\\ffmpeg-static\\ffmpeg.exe'],
+  ])('removes only the install npx would reuse and repeats its "%s", in %s', (tag, bundled) => {
+    const key = /_npx.([0-9a-f]+)/.exec(bundled)?.[1];
     const message = missingFfmpegMessage(
       { path: 'ffmpeg', source: 'system' },
       { env: {}, platform: 'linux', bundled },
     );
 
-    expect(message).toMatch(
-      /`npm cache npx rm 0fb7decc1b13ee81`.*`npx -y --allow-scripts=ffmpeg-static @makemyclip\/editor doctor`/,
+    expect(message).toContain(`\`npm cache npx rm ${key}\``);
+    expect(message).toContain(
+      `\`npx -y --allow-scripts=ffmpeg-static @makemyclip/editor${tag} doctor\``,
     );
     expect(message).not.toMatch(/--force|install -g|npm rebuild/);
   });
