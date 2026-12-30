@@ -39,7 +39,7 @@ The MCP server (`src/mcp/server.ts`, started with `clip mcp`) exposes the timeli
 - **Package manager:** pnpm (fast installs, strict resolution, content-addressable store; version pinned via `packageManager` field in `package.json`)
 - **Validation:** `zod` (timeline schema is shared with MakeMyClip.com)
 - **Subprocess:** `execa` — args always as an array, never shell-string
-- **FFmpeg:** `ffmpeg-static` (bundled); `$MAKEMYCLIP_FFMPEG_PATH` overrides it, and the system `ffmpeg` is the last fallback
+- **FFmpeg:** `ffmpeg-static` (bundled); `$MAKEMYCLIP_FFMPEG_PATH` overrides it, and the system `ffmpeg` is the last fallback (it also draws text when the bundled build has no drawtext, as on Linux)
 - **MCP:** `@modelcontextprotocol/sdk` (stdio server)
 - **UI:** `hono` + `@hono/node-server` (local API server), React 19 + Vite (web app in `src/ui/web/`)
 - **Build:** `tsup` (CLI + library bundle and `.d.ts`), `vite build` (UI)
