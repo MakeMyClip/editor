@@ -24,6 +24,7 @@ import { Viewer } from './components/Viewer.js';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts.js';
 import { useSession } from './hooks/useSession.js';
 import { useSessionSafety } from './hooks/useSessionSafety.js';
+import { useSideTabs } from './hooks/useSideTabs.js';
 import { useTimeline } from './hooks/useTimeline.js';
 import { useTimelines } from './hooks/useTimelines.js';
 import { bottomVideos, findClip, mediaNames, nextClipOnTrack } from './lib/composition.js';
@@ -72,6 +73,9 @@ export function App() {
     () => (primaryId ? bottomVideos(session.entries, primaryId) : []),
     [session.entries, primaryId],
   );
+  const hasDetail =
+    error !== null || activeTool !== null || selected !== null || selectedEntry !== null;
+  const sideTabs = useSideTabs({ hasDetail, hasError: error !== null });
   const freeShortId = nextShortId(timelines.map((t) => t.id));
 
   // Each timeline has its own clips and length, so switching starts clean.
@@ -98,8 +102,12 @@ export function App() {
     setSelectedHalf(half);
     setSelectedClipId(null);
     setActiveTool(null);
+    sideTabs.openDetail();
   }
   function selectClip(clipId: string | null) {
+    sideTabs.openDetail();
+    // A click on the selected clip clears it, unless another tab hides its settings.
+    if (clipId === null && sideTabs.isDetailHidden) return;
     setSelectedClipId(clipId);
     setSelectedId(null);
     setActiveTool(null);
@@ -253,6 +261,7 @@ export function App() {
 
   function handlePickTool(name: string) {
     setActiveTool(name);
+    sideTabs.openDetail();
     setPickerOpen(false);
     setSelectedId(null);
     setSelectedClipId(null);
@@ -336,7 +345,7 @@ export function App() {
         safetyLoading={safety.loading}
       />
       {safetyError ? <div className="safety-error-bar">{safetyError}</div> : null}
-      <main className="main">
+      <main className={`main${sideTabs.isNarrow ? ' is-narrow' : ''}`}>
         <ImportZone onImported={handleImported}>
           <SidePanel
             media={
@@ -350,10 +359,14 @@ export function App() {
             history={
               <OpList entries={session.entries} selectedId={selectedId} onSelect={selectOp} />
             }
+            current={sideTabs.current}
+            hasSelectedTab={sideTabs.isNarrow}
+            isSelectionEmpty={!hasDetail}
+            onSelect={sideTabs.open}
           />
         </ImportZone>
         <Viewer key={timeline} timeline={timeline} atSec={playheadSec} rev={composition.rev} />
-        <div className="stage-detail">
+        <div className="stage-detail" {...sideTabs.detailProps}>
           {error ? (
             <section className="detail">
               <div className="placeholder">Could not load session: {error}</div>
