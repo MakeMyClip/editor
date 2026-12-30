@@ -13,7 +13,7 @@ The open-source AI video editor for Claude Code and any MCP client: remove silen
   <a href="https://glama.ai/mcp/servers/MakeMyClip/editor"><img src="https://glama.ai/mcp/servers/MakeMyClip/editor/badges/score.svg" alt="MakeMyClip/editor on Glama"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="./package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-brightgreen" alt="Node 24+"></a>
-  <img src="https://img.shields.io/badge/tests-1684%20passing-brightgreen" alt="Tests: 1684 passing">
+  <img src="https://img.shields.io/badge/tests-1762%20passing-brightgreen" alt="Tests: 1762 passing">
 </p>
 
 <p align="center">
@@ -29,6 +29,8 @@ npx -y --allow-scripts=ffmpeg-static @makemyclip/editor demo
 You need Node 24 or later, and no footage, API key or whisper.cpp. The demo makes two sample clips and edits them while you watch in your browser: pauses cut, zooms, captions, a hook card and an end card. Then it hands you the mp4.
 
 <sub>On Linux, the FFmpeg that npm installs can't draw text. Install FFmpeg too (`sudo apt install ffmpeg` on Debian or Ubuntu), or the demo leaves out the captions and cards.</sub>
+
+<sub>If you ran the editor before with npm 12 and the demo can't find FFmpeg, run `npm cache npx rm --force`, then the command again.</sub>
 
 **MakeMyClip Editor is a free, open-source (MIT) video editor that AI agents drive.** You ask Claude to edit a recording; it calls the editor's tools, and FFmpeg and a local whisper.cpp do the work on your computer. It ships as a Claude Code skill, the `clip` CLI, an MCP server, and a browser timeline editor. No cloud upload, no account, no API key, no telemetry, no generative AI.
 
@@ -58,7 +60,7 @@ Tools used: five lines from two recordings, `silence` on each, then `split-edit 
 
 ## What it does
 
-Version 0.7.0 turns a raw talking-head recording into a clean, captioned cut: vertical or square for social at an even loudness, or a project that opens in a pro editor:
+Version 0.8.0 turns a raw talking-head recording into a clean, captioned cut: vertical or square for social at an even loudness, or a project that opens in a pro editor:
 
 | Feature | What it does | CLI |
 |---|---|---|
@@ -119,7 +121,7 @@ Check that `makemyclip-editor` lists the `editor` skill. With Node 24 or later i
 **As a CLI** (for scripts and CI):
 
 ```bash
-npm i -g @makemyclip/editor
+npm i -g --allow-scripts=ffmpeg-static @makemyclip/editor
 clip --help
 ```
 
@@ -143,7 +145,7 @@ Put your videos in the extension's **Media folder** (by default `Documents/MakeM
 {
   "makemyclip-editor": {
     "command": "npx",
-    "args": ["-y", "@makemyclip/editor", "mcp"],
+    "args": ["-y", "--allow-scripts=ffmpeg-static", "@makemyclip/editor", "mcp"],
     "env": {
       "MAKEMYCLIP_WORKSPACE": "/path/to/your/media",
       "MAKEMYCLIP_WHISPER_MODEL": "/path/to/ggml-base.en.bin"
@@ -157,11 +159,11 @@ Put your videos in the extension's **Media folder** (by default `Documents/MakeM
 ```toml
 [mcp_servers.makemyclip-editor]
 command = "npx"
-args = ["-y", "@makemyclip/editor@latest", "mcp"]
+args = ["-y", "--allow-scripts=ffmpeg-static", "@makemyclip/editor@latest", "mcp"]
 env = { MAKEMYCLIP_WORKSPACE = "/path/to/your/media", MAKEMYCLIP_WHISPER_MODEL = "/path/to/ggml-base.en.bin" }
 ```
 
-With npm 12, add `"--allow-scripts=ffmpeg-static"` after `"-y"` in either config, because npm 12 blocks the script that downloads FFmpeg.
+`--allow-scripts=ffmpeg-static` lets npm 12 run the script that downloads FFmpeg. Older versions of npm run it anyway.
 
 Keep `@latest` when working in this repository. Without it, `npx` can select the checkout and fail with `clip: command not found`.
 
@@ -181,7 +183,7 @@ Download a model such as `ggml-base.en.bin` from [huggingface.co/ggerganov/whisp
 **Check your setup:**
 
 ```bash
-npx -y @makemyclip/editor doctor   # add --json for a machine-readable report
+npx -y --allow-scripts=ffmpeg-static @makemyclip/editor doctor   # add --json for a machine-readable report
 ```
 
 It checks Node, which FFmpeg runs and whether it can draw text and captions, the workspace, a caption font, and the optional whisper.cpp and model, and prints the fix for anything missing. In Claude Desktop or another MCP client, ask "is my setup OK?" and Claude runs the same check.
@@ -425,7 +427,7 @@ No — nowhere. The CLI, the browser UI, the Claude Code skill, and the MCP serv
 ### Capabilities & limits
 
 **Is it production-ready?**
-This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1684 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
+This release is feature-complete for local editing — a dark timeline editor (view, edit, preview, export), silence removal, transcript editing, captions with ready styles, zoom presets, name tags, hook titles and end cards, J- and L-cuts, 9:16 / 1:1 / 4:5 reframing, loudness normalization, export to Final Cut Pro, DaVinci Resolve and Premiere Pro, 19 single-file tools, an MCP server, and 1762 tests passing. The API surface is still pre-1.0 (tool schemas may change in minor ways before 1.0). Use it for real work; pin a version in CI.
 
 **What's the maximum video size or duration?**
 No hardcoded limit. FFmpeg streams the file rather than loading it into memory, and the browser UI streams uploads to disk — multi-GB recordings work fine. This release isn't tuned for projects with hundreds of clips or runtime above 30 minutes; for those, drive the CLI directly.
@@ -475,7 +477,7 @@ Add a file in `src/tools/<name>.ts` exporting a Zod input schema and a handler, 
 
 ## Questions people ask
 
-Answers describe v0.7.1 (December 2026).
+Answers describe v0.8.0 (December 2026).
 
 ### How do I edit a video with Claude Code?
 
@@ -487,7 +489,7 @@ MakeMyClip Editor is built for that job: an open-source video editor that Claude
 
 ### Is there an MCP server for video editing?
 
-Yes. `npx -y @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech in a ready style, reframe to 9:16, set loudness, set a platform target, make shorts, transitions, J- and L-cuts, zoom presets, name tags, hook titles, end cards, starter recipes), list caption fonts, check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
+Yes. `npx -y --allow-scripts=ffmpeg-static @makemyclip/editor mcp` starts MakeMyClip Editor's local MCP server over stdio for Claude Desktop, Cursor, or any MCP client. Its tools show the timeline, edit it (add media, trim, split, remove silence, cut words, remove retakes, caption speech in a ready style, reframe to 9:16, set loudness, set a platform target, make shorts, transitions, J- and L-cuts, zoom presets, name tags, hook titles, end cards, starter recipes), list caption fonts, check the cuts, transcribe, undo, redo, and export to mp4, FCPXML or Premiere XML. Media stays in one workspace folder, and no API key is needed.
 
 ### How do I remove silence from a video automatically?
 
@@ -576,7 +578,7 @@ auto-editor is a mature open-source command-line tool that cuts silence or motio
 
 ## Roadmap
 
-- **Now (v0.7.0)** — caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), name tags, hook titles and end cards, J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, blurred fill instead of bars, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
+- **Now (v0.8.0)** — a self-running demo (`clip demo`), caption styles (word highlight, one-word pop-in, outlined, boxed) in any installed font, zoom presets (punch-in, push-in, pull-back), name tags, hook titles and end cards, J- and L-cuts, word and retake cuts at the pauses the audio shows, cuts that stay in sync over long edits, vertical shorts from a long recording, silence removal, local transcription, edit by transcript, retake removal, captions, 9:16 / 1:1 / 4:5 reframing, blurred fill instead of bars, loudness normalization, click-free cuts, export to Final Cut Pro / DaVinci Resolve / Premiere Pro, on top of the dark timeline editor (view / edit / preview / export), 19 tools, MCP server, and snapshot/undo
 - **Next** — keeping the speaker in frame on a vertical short ([#98](https://github.com/MakeMyClip/editor/issues/98))
 - **1.0** — frozen tool schemas, published Anthropic skill, docs site
 
