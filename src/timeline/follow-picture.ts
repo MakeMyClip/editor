@@ -73,6 +73,9 @@ interface Piece {
   from: number;
   to: number;
   shift: number;
+  /** False when the edit gave the clip's id to another file or card. Text put
+   *  there stays with the clip, but what it says is gone. */
+  isSameSource: boolean;
 }
 
 interface SpokenWord {
@@ -136,7 +139,8 @@ export async function followPicture(
   const lineage = traceClips(edits);
   const placed = picture.clips.map((clip) => piecesOf(clip, after, lineage));
   const isUntouched = placed.every(
-    (own, i) => own.length === 1 && isWhole(own[0] as Piece, picture.clips[i] as Clip),
+    (own, i) =>
+      own.length === 1 && own[0]?.isSameSource && isWhole(own[0], picture.clips[i] as Clip),
   );
   const speech = speechReader(before, after, lineage, speechOf);
   const footage: Footage = {
@@ -218,14 +222,21 @@ export async function followPicture(
   );
 
   for (const clip of picture.clips) {
-    const added = await speech.addedTo(clip);
-    if (!added) continue;
+    const isSwapped = descendants(after, clip.id, lineage).some((now) => !isSameSource(clip, now));
+    const added = isSwapped ? null : await speech.addedTo(clip);
+    if (!added && !isSwapped) continue;
     const isCaptioned = overlays.some((track) =>
       track.clips.some(
         (c) => isCaption(track, c) && overlapSec(c, clip.startSec, clipEndSec(clip)) > EDGE_SEC,
       ),
     );
     if (!isCaptioned) continue;
+    if (isSwapped) {
+      plan.warnings.push(
+        `Clip "${clip.id}" was replaced, so its captions were removed. If the new clip has speech, make the captions again (caption_speech without a clipId).`,
+      );
+      continue;
+    }
     plan.warnings.push(
       `Clip "${clip.id}" now plays words that have no caption yet (${JSON.stringify(added)}). Make the captions again (caption_speech without a clipId).`,
     );
@@ -299,6 +310,10 @@ function pictureEndSec(after: Composition, overlays: Track[]): number {
   return Math.max(0, ...tracks.flatMap((t) => t.clips).map(clipEndSec));
 }
 
+function isSameSource(a: Clip, b: Clip): boolean {
+  return a.kind === 'media' ? b.kind === 'media' && a.mediaId === b.mediaId : a.kind === b.kind;
+}
+
 function piecesOf(clip: Clip, after: Composition, lineage: Lineage): Piece[] {
   const old = windowOf(clip);
   return descendants(after, clip.id, lineage).flatMap((now) => {
@@ -308,7 +323,15 @@ function piecesOf(clip: Clip, after: Composition, lineage: Lineage): Piece[] {
     if (end <= start) return [];
     const from = clip.startSec + start - old.sourceInSec;
     const shift = now.startSec + start - sourceInSec - from;
-    return [{ clipId: clip.id, from, to: from + end - start, shift }];
+    return [
+      {
+        clipId: clip.id,
+        from,
+        to: from + end - start,
+        shift,
+        isSameSource: isSameSource(clip, now),
+      },
+    ];
   });
 }
 
@@ -374,6 +397,7 @@ async function followText(
       .filter(
         (p) =>
           under.some((c) => c.id === p.clipId) &&
+          (p.isSameSource || !isSpeech) &&
           Math.min(p.to, end) - Math.max(p.from, start) > EDGE_SEC,
       )
       .sort((a, b) => a.from - b.from);
@@ -650,10 +674,11 @@ function speechReader(
   /** What a clip still plays of its source, a pause cut out of it included. */
   const windowsNow = (clip: Clip): SourceRange[] => {
     const merged: SourceRange[] = [];
-    for (const range of [
-      ...descendants(after, clip.id, lineage).map(windowOf),
-      ...(lineage.silence.get(clip.id) ?? []),
-    ].sort((a, b) => a.sourceInSec - b.sourceInSec)) {
+    const now = descendants(after, clip.id, lineage).filter((c) => isSameSource(clip, c));
+    if (now.length === 0) return merged;
+    for (const range of [...now.map(windowOf), ...(lineage.silence.get(clip.id) ?? [])].sort(
+      (a, b) => a.sourceInSec - b.sourceInSec,
+    )) {
       const last = merged.at(-1);
       if (last && range.sourceInSec <= last.sourceOutSec + 1e-6) {
         last.sourceOutSec = Math.max(last.sourceOutSec, range.sourceOutSec);
