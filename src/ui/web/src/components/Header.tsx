@@ -39,7 +39,7 @@ export function Header({
           className="btn-secondary header-btn-secondary"
           onClick={onUndo}
           disabled={safetyLoading || totalOps === 0}
-          title="Undo last op (⌘Z)"
+          title="Undo last op"
         >
           Undo
         </button>
