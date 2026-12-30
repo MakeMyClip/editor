@@ -513,6 +513,85 @@ describe('captions follow a trim, a move and a removal', () => {
     expect(ctx.warnings).toEqual([]);
   });
 
+  describe('when the edit gives the id to another clip', () => {
+    /** A context that ingests every file as `b`'s. */
+    const ingesting = () => ({
+      ...context(),
+      ingest: (async () => ({ mediaId: B, durationSec: 60 })) as unknown as VerbContext['ingest'],
+    });
+    const media = (sourceInSec: number): CompositionVerb => ({
+      verb: 'add_media',
+      id: 'a',
+      path: '/b.mp4',
+      startSec: 0,
+      sourceInSec,
+      sourceOutSec: sourceInSec + 4.4,
+    });
+
+    it.each<[string, CompositionVerb[]]>([
+      ['a card', [{ verb: 'add_color', id: 'a', color: 'red', durationSec: 4.4, startSec: 0 }]],
+      ['a file', [media(0)]],
+      ['a later part of a file', [media(10)]],
+      ['a file cut at once', [media(0), { verb: 'remove_silence', clipId: 'a' }]],
+    ])('removes the captions and says so: %s', async (_name, added) => {
+      const before = await captioned();
+      const ctx = ingesting();
+      const after = await edit(before, [{ verb: 'remove', clipId: 'a' }, ...added], ctx);
+      const captionsOfB = texts(before)
+        .slice(2)
+        .map((c) => c.text);
+      expect(texts(after).map((c) => c.text)).toEqual(captionsOfB);
+      expect(ctx.warnings).toEqual([
+        expect.stringMatching(/^Clip "a" was replaced, so its captions were removed\./),
+      ]);
+    });
+
+    it('keeps the captions when it is the same file', async () => {
+      const before = await captioned();
+      const ctx = ingesting();
+      const again = { ...media(0), id: 'b', startSec: 4.4, sourceOutSec: 4 } as CompositionVerb;
+      const after = await edit(before, [{ verb: 'remove', clipId: 'b' }, again], ctx);
+      expect(shown(after)).toEqual(shown(before));
+      expect(ctx.warnings).toEqual([]);
+    });
+
+    it('keeps a title that runs on into the next clip', async () => {
+      const before = applyOps(recording(), [
+        { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+        {
+          op: 'addClip',
+          trackId: 'titles',
+          clip: textClip({ id: 't', text: 'Hi', durationSec: 6, startSec: 0 }),
+        },
+      ]);
+      const after = await edit(before, [{ verb: 'remove', clipId: 'a' }, media(0)], ingesting());
+      expect(shown(after, 'titles')).toEqual(['Hi 0-6']);
+    });
+  });
+
+  it('edits a new text that has the id of one the edit removed', async () => {
+    const before = applyOps(recording(), [
+      { op: 'addTrack', track: videoTrack({ id: 'titles' }) },
+      {
+        op: 'addClip',
+        trackId: 'titles',
+        clip: textClip({ id: 't', text: 'Hi', durationSec: 1, startSec: 5 }),
+      },
+    ]);
+    const ctx = context();
+    const after = await edit(
+      before,
+      [
+        { verb: 'remove', clipId: 'b' },
+        { verb: 'add_text', id: 't', track: 'titles', text: 'New', durationSec: 1, startSec: 0 },
+        { verb: 'edit_text', clipId: 't', text: 'Newer' },
+      ],
+      ctx,
+    );
+    expect(findClip(after, 't')?.clip).toMatchObject({ text: 'Newer', startSec: 0 });
+    expect(ctx.warnings.join()).not.toContain('Skipped');
+  });
+
   it('removes every clip and then their captions in one edit', async () => {
     const remove = (clipId: string): CompositionVerb => ({ verb: 'remove', clipId });
     const before = await captioned();
