@@ -270,6 +270,8 @@ const PAUSE_REACH_SEC = 0.5;
 const EDGE_SNAP_SEC = 0.2;
 /** Tolerance for clips that abut. */
 const ABUT_EPSILON = 1e-3;
+/** Decimal range boundaries can differ by a floating-point rounding error. */
+const TIME_ROUNDOFF = 1e-9;
 
 /** A catalog entry by name, or undefined. */
 export function presetEntry(name: string): PresetEntry | undefined {
@@ -323,7 +325,7 @@ export async function planPreset(
   }
   const entry = presetEntry(preset);
   if (entry?.status !== 'ready') throw new PresetError(`No preset "${preset}".`);
-  if (!(fromSec >= 0 && toSec - fromSec >= MIN_RANGE_SEC)) {
+  if (!(fromSec >= 0 && toSec - fromSec >= MIN_RANGE_SEC - TIME_ROUNDOFF)) {
     throw new PresetError(
       `A ${preset} needs a range of at least ${MIN_RANGE_SEC} s that starts at 0 or later, got ${fromSec}–${toSec} s.`,
     );
@@ -357,7 +359,7 @@ export async function planPreset(
     moveSide(run, toSec, (m, sourceSec) => m.fromSec >= sourceSec - ABUT_EPSILON);
   const from = cutFrom ? await cutAt(fromSec) : fromSec;
   const to = cutTo ? await cutAt(toSec) : toSec;
-  if (to - from < MIN_RANGE_SEC) {
+  if (to - from < MIN_RANGE_SEC - TIME_ROUNDOFF) {
     throw new PresetError(
       `Moved into pauses, the range is ${(to - from).toFixed(2)} s, under ${MIN_RANGE_SEC} s. Give it a longer range.`,
     );

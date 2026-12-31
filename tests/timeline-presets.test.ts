@@ -515,6 +515,10 @@ describe('planPreset — refusals', () => {
 
   it('refuses a short range, and a zoom that is not tighter', async () => {
     await refuses(oneShot(), { preset: 'punch-in', fromSec: 2, toSec: 2.3 }, /at least 0.5 s/);
+    // 2.3 - 1.8 is 0.4999999999999998 in floating point, but the range asked
+    // for is exactly the 0.5 s minimum, so it plans instead of refusing.
+    const exact = await planPreset(oneShot(), { preset: 'punch-in', fromSec: 1.8, toSec: 2.3 });
+    expect(exact.ops.some((op) => op.op === 'setTransform')).toBe(true);
     await refuses(oneShot(), { preset: 'punch-in', fromSec: 2, toSec: 5, scale: 1 }, /above 1/);
     const zoomed = applyOps(oneShot(), [
       { op: 'setTransform', clipId: 'a', transform: { scale: 1.5 } },
