@@ -296,6 +296,10 @@ export const TextClipSchema = z.object({
    *  when it pops in as it appears, less on a caption that carries on from
    *  one split before it, so the pop carries on rather than starting again. */
   popStartSec: z.number().max(0).optional(),
+  /** Set on a card or hook line moved to another track, where only its look
+   *  could tell it from a caption: it is the user's own line, so a cut leaves
+   *  its words alone. */
+  title: z.boolean().optional(),
   // `.default(fn)` (not `.default({})`): the default value must be the schema's
   // OUTPUT type, so materialize it by parsing an empty object through the field
   // defaults rather than handing Zod a bare `{}`.

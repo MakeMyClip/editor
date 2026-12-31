@@ -7,7 +7,6 @@ import {
   joinWords,
   MIN_CAPTION_SEC,
 } from './captions.js';
-import { anchoredBaselineY } from './cards.js';
 import { videoLayers } from './compile.js';
 import {
   type Clip,
@@ -770,6 +769,52 @@ function speechReader(
       // A word that runs on from the clip before isn't listed as this clip's.
       return (loaded.listed.has(index) ? loaded.listedNow : loaded.playedNow).has(index);
     });
+  /** Whether a clip starts in the middle of a word, as a part split off there
+   *  does. */
+  const isAfterSplit = ({ clip, transcript, words }: Said): boolean => {
+    const first = transcript.words[words[0]?.index ?? -1];
+    return first !== undefined && first.startSec < clip.sourceInSec - 1e-4;
+  };
+  /** A split clip with a part made longer plays the words at the split on both
+   *  parts. A caption over the two shows each once, so they're one word here,
+   *  first on the first part, unless that one plays less than half of it and
+   *  the other plays more. */
+  const joinSplit = (words: SpokenWord[], under: Clip[]): SpokenWord[] => {
+    const joined = new Map<string, SpokenWord & { playedSec: number }>();
+    const once = words.flatMap((word) => {
+      const loaded = said.get(word.clipIds[0] ?? '');
+      const spoken = loaded?.transcript.words[word.index];
+      if (!loaded || !spoken) return [word];
+      const { clip } = loaded;
+      const playedSec =
+        Math.min(clip.sourceOutSec, spoken.endSec) - Math.max(clip.sourceInSec, spoken.startSec);
+      const key = `${clip.mediaId} ${word.index}`;
+      const earlier = joined.get(key);
+      if (!earlier || !isAfterSplit(loaded)) {
+        const own = { ...word, clipIds: [...word.clipIds], playedSec };
+        joined.set(key, own);
+        return [own];
+      }
+      const isBarelyPlayed = earlier.playedSec < (spoken.endSec - spoken.startSec) / 2;
+      if (isBarelyPlayed && playedSec > earlier.playedSec) {
+        earlier.clipIds.unshift(...word.clipIds);
+        earlier.startSec = word.startSec;
+        earlier.playedSec = playedSec;
+      } else if (isListed(word)) earlier.clipIds.push(...word.clipIds);
+      return [];
+    });
+    // The other part may say a cut word too late to be near the caption.
+    for (const word of once) {
+      if (heardOn(word) !== undefined) continue;
+      const mediaId = said.get(word.clipIds[0] ?? '')?.clip.mediaId;
+      for (const { id } of under) {
+        const loaded = said.get(id);
+        if (loaded?.clip.mediaId !== mediaId || !loaded?.listed.has(word.index)) continue;
+        if (!word.clipIds.includes(id) && isAfterSplit(loaded)) word.clipIds.push(id);
+      }
+    }
+    return once;
+  };
   /** The stretch of words that spells the text, the one nearest its start. */
   const spelledBy = (text: TextClip, words: SpokenWord[]): CaptionWord[] | null => {
     let best: CaptionWord[] | null = null;
@@ -788,19 +833,24 @@ function speechReader(
   return {
     read: async (text, under) => {
       const near = await wordsNear(text, under);
-      const own = near.filter(
-        (w) =>
-          isListed(w) &&
-          w.startSec >= text.startSec - EDGE_SEC &&
-          w.startSec < clipEndSec(text) - EDGE_SEC,
-      );
+      const joined = joinSplit(near, under);
+      const isOwn = (w: SpokenWord): boolean =>
+        isListed(w) &&
+        w.startSec >= text.startSec - EDGE_SEC &&
+        w.startSec < clipEndSec(text) - EDGE_SEC;
       // Of a word said twice, the caption may show the one that is left.
       const isHeard = (w: SpokenWord): boolean => heardOn(w) !== undefined;
-      const spelled = spelledBy(text, own.filter(isHeard)) ?? spelledBy(text, near);
+      const spelled =
+        spelledBy(text, near.filter(isOwn).filter(isHeard)) ??
+        spelledBy(text, joined) ??
+        spelledBy(text, near);
       if (spelled) return spelled;
       // A caption with a word corrected still has one word for each said.
       const shown = [...text.text.matchAll(/(\s*)(\S+)/gu)];
-      if (own.length === 0 || own.length !== shown.length) return null;
+      const own = [joined, near]
+        .map((words) => words.filter(isOwn))
+        .find((words) => words.length > 0 && words.length === shown.length);
+      if (!own) return null;
       return own.map((w, i) => {
         const [, space = '', word = ''] = shown[i] ?? [];
         return { ...w, text: word, space };
@@ -884,8 +934,8 @@ export function isPresetTrack(trackId: string | undefined): boolean {
 }
 
 /** The ops that move a clip. A card or hook line that leaves its track without
- *  a baseline, since an anchor placed it, gets one there: it's what tells the
- *  line from a caption (see `isCaption`). */
+ *  a baseline, since an anchor placed it, is marked as a title: nothing else
+ *  tells it from a caption there (see `isCaption`). */
 export function moveOps(
   comp: Composition,
   move: { clipId: string; startSec?: number; toTrackId?: string },
@@ -899,8 +949,7 @@ export function moveOps(
     isPresetTrack(track?.id) &&
     !isPresetTrack(move.toTrackId ?? track?.id)
   ) {
-    const baselineY = anchoredBaselineY(comp, clip.style);
-    ops.push({ op: 'setText', clipId: clip.id, style: { baselineY } });
+    ops.push({ op: 'setText', clipId: clip.id, title: true });
   }
   return ops;
 }
@@ -911,7 +960,8 @@ export function moveOps(
 function isCaption(track: Track, text: Clip): boolean {
   if (text.kind !== 'text' || isPresetTrack(track.id)) return false;
   if (track.id === DEFAULT_CAPTION_TRACK || text.words || text.style.highlight) return true;
-  // Card and hook lines moved to another track have a baseline too (`moveOps`).
+  if (text.title) return false;
+  // Card and hook lines have a baseline, and keep it on another track.
   return text.style.margin !== undefined && text.style.baselineY === undefined;
 }
 

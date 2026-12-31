@@ -923,11 +923,11 @@ describe('cards and other text follow the picture', () => {
       [anchor, move],
     ]) {
       const moved = await edit(before, verbs);
-      const style = texts(moved, 'titles')[0]?.style;
-      expect(style).toMatchObject({ anchor: 'bottom-center', margin: hook.style.margin });
-      // Its baseline sits the margin and a descender up from the bottom.
-      expect(style?.baselineY).toBeGreaterThan(before.height - 240 - 20);
-      expect(style?.baselineY).toBeLessThan(before.height - 240);
+      const [title] = texts(moved, 'titles');
+      expect(title).toMatchObject({ title: true, style: { margin: hook.style.margin } });
+      // The anchor alone places it, so it stays in the frame when that changes.
+      expect(title?.style.anchor).toBe('bottom-center');
+      expect(title?.style).not.toHaveProperty('baselineY');
       const ctx = context();
       expect(texts(await edit(moved, [cutWords(1)], ctx), 'titles')[0]?.text).toBe('one two');
       expect(ctx.warnings.join(' ')).toMatch(/quotes words the edit cut/);
@@ -938,8 +938,10 @@ describe('cards and other text follow the picture', () => {
       ]);
       expect(texts(replaced, 'titles')[0]?.text).toBe('one two');
     }
-    // On its own track the anchor alone places it.
-    expect(texts(await edit(before, [anchor]), 'hooks')[0]?.style).not.toHaveProperty('baselineY');
+    // On its own track nothing has to tell it from a caption.
+    const [own] = texts(await edit(before, [anchor]), 'hooks');
+    expect(own?.style).not.toHaveProperty('baselineY');
+    expect(own).not.toHaveProperty('title');
   });
 
   it('keeps a word that a pause cut runs through as one word', async () => {
@@ -1008,6 +1010,79 @@ describe('cards and other text follow the picture', () => {
     expect(texts(parted)[0]?.startSec).toBe(0);
     const removed = await edit(before, [{ verb: 'remove', clipId: 'a2' }]);
     expect(texts(removed).map((c) => c.text)).toEqual(['one two um three.']);
+  });
+
+  it('keeps a word split across two clips that overlap a little on the one that is left', async () => {
+    // "two" runs from 0.4 to 0.8 s. The first part goes on 0.05 s into the second.
+    const parted = (said: Composition): Composition =>
+      applyOps(said, [
+        { op: 'splitClip', clipId: 'a', atSec: 0.45, newClipId: 'a2' },
+        { op: 'setTrim', clipId: 'a', sourceOutSec: 0.5 },
+        { op: 'moveClip', clipId: 'a2', startSec: 0.5 },
+      ]);
+    const remove: CompositionVerb[] = [{ verb: 'remove', clipId: 'a' }];
+    const cases: [maxWords: number, corrected: string | undefined, left: string][] = [
+      [2, undefined, 'two'],
+      [2, 'One, 2', '2'],
+      [4, undefined, 'two um three.'],
+    ];
+    for (const [maxWords, text, left] of cases) {
+      const said = parted(await captioned({ maxWords }));
+      const before = text ? applyOps(said, [{ op: 'setText', clipId: 'cap1', text }]) : said;
+      const ctx = context();
+      expect(texts(await edit(before, remove, ctx))[0]).toMatchObject({
+        text: left,
+        startSec: 0.5,
+      });
+      expect(ctx.warnings).toEqual([]);
+    }
+  });
+
+  it('moves a caption with the part of a split clip that says most of its first word', async () => {
+    // "um" runs from 0.8 to 1.2 s, and the first part plays 0.15 s of it.
+    const parted = applyOps(await captioned({ maxWords: 2 }), [
+      { op: 'splitClip', clipId: 'a', atSec: 0.9, newClipId: 'a2' },
+      { op: 'setTrim', clipId: 'a', sourceOutSec: 0.95 },
+    ]);
+    const before = await edit(parted, [{ verb: 'move', clipId: 'a2', startSec: 0.95 }]);
+    for (const text of ['um three.', 'um 3.']) {
+      const said = applyOps(before, [{ op: 'setText', clipId: 'cap2', text }]);
+      const ctx = context();
+      const moved = await edit(said, [{ verb: 'move', clipId: 'a2', startSec: 10 }], ctx);
+      expect(findClip(moved, 'cap2')?.clip).toMatchObject({ text, startSec: 10 });
+      const left = await edit(said, [{ verb: 'remove', clipId: 'a' }], ctx);
+      expect(findClip(left, 'cap2')?.clip).toMatchObject({ text, startSec: 0.95 });
+      expect(ctx.warnings).toEqual([]);
+    }
+  });
+
+  it('keeps a corrected word that the other part of a split clip says a little later', async () => {
+    // The first part plays "three" to its middle, and the second one all of it.
+    const parted = applyOps(await captioned({ maxWords: 4 }), [
+      { op: 'splitClip', clipId: 'a', atSec: 1, newClipId: 'a2' },
+      { op: 'setTrim', clipId: 'a', sourceOutSec: 1.45 },
+      { op: 'setText', clipId: 'cap1', text: 'one two um 3.' },
+    ]);
+    const ctx = context();
+    const before = await edit(parted, [{ verb: 'move', clipId: 'a2', startSec: 1.45 }]);
+    const after = await edit(before, [{ verb: 'remove', clipId: 'a' }], ctx);
+    expect(findClip(after, 'cap1')?.clip).toMatchObject({ text: 'um 3.' });
+    expect(ctx.warnings).toEqual([]);
+  });
+
+  it('keeps a caption with its clip when the clip before plays its second word too', async () => {
+    const parted = applyOps(await captioned({ maxWords: 4 }), [
+      { op: 'splitClip', clipId: 'a', atSec: 0.2, newClipId: 'a2' },
+      { op: 'setTrim', clipId: 'a', sourceOutSec: 0.65 },
+    ]);
+    const ctx = context();
+    const before = await edit(parted, [{ verb: 'move', clipId: 'a2', startSec: 0.65 }]);
+    const after = await edit(before, [{ verb: 'move', clipId: 'a2', startSec: 10 }], ctx);
+    expect(findClip(after, 'cap1')?.clip).toMatchObject({
+      text: 'one two um three.',
+      startSec: 10,
+    });
+    expect(ctx.warnings).toEqual([]);
   });
 
   it("keeps an end card's lines when its background is replaced in one edit", async () => {

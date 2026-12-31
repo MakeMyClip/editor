@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Composition, emptyComposition } from '../src/timeline/composition.js';
+import { type Composition, emptyComposition, findClip } from '../src/timeline/composition.js';
 import {
   applyOp,
   applyOps,
@@ -177,6 +177,15 @@ describe('invertOp — per-op round-trip (apply then inverse = identity)', () =>
     expect(() =>
       applyOps(richDoc(), [{ op: 'setText', clipId: 't1', popStartSec: 0.2 }]),
     ).toThrow();
+  });
+
+  it('setText marks a title or takes the mark off, and undo restores either', () => {
+    const mark: CompositionOp = { op: 'setText', clipId: 't1', title: true };
+    expectRoundtrip(richDoc(), mark);
+    const marked = applyOps(richDoc(), [mark]);
+    expect(findClip(marked, 't1')?.clip).toMatchObject({ title: true });
+    expectRoundtrip(marked, { op: 'setText', clipId: 't1', title: false });
+    expect(CompositionOpSchema.parse(mark)).toEqual(mark);
   });
 
   it('setText leaves a style field passed as undefined alone', () => {
