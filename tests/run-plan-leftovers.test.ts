@@ -1,6 +1,16 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, lstat, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -156,6 +166,33 @@ describe.skipIf(process.platform === 'win32')('what an unfinished export leaves'
     expect(await files()).toEqual(['shot1.jpg']);
   });
 
+  it('refuses an .m3u8 whose segments can replace a clip', async () => {
+    output = join(dir, 'show.m3u8');
+    const reading = (clip: string) => {
+      const { steps, ...rest } = plan('finish');
+      const [segment, join] = steps;
+      return { ...rest, steps: [{ ...segment, args: ['-i', clip, ...segment.args] }, join] };
+    };
+    const clip = join(dir, 'show12.ts');
+    await writeFile(clip, 'footage');
+    await expect(runPlan(reading(clip))).rejects.toThrow(/show12\.ts, which a clip/);
+    // Nor through a link: the export's own to another folder, or one to the clip.
+    const linked = join(bin, 'show.m3u8');
+    await writeFile(output, 'an earlier export');
+    await symlink(output, linked);
+    await expect(runPlan({ ...reading(clip), output: linked })).rejects.toThrow(CompileError);
+    await rename(clip, join(dir, 'clip.ts'));
+    await symlink(join(dir, 'clip.ts'), clip);
+    await expect(runPlan(reading(join(dir, 'clip.ts')))).rejects.toThrow(CompileError);
+    expect(await files()).toEqual(['clip.ts', 'show.m3u8', 'show12.ts']);
+    expect(await readFile(clip, 'utf8')).toBe('footage');
+    expect(await readFile(output, 'utf8')).toBe('an earlier export');
+    // Other names beside it are no segments of it.
+    await writeFile(join(dir, 'shows1.ts'), 'footage');
+    await runPlan(reading(join(dir, 'shows1.ts')));
+    expect(await readFile(output, 'utf8')).toContain('finish');
+  });
+
   it("keeps an earlier export's permissions when it replaces it", async () => {
     await writeFile(output, 'an earlier export', { mode: 0o600 });
     await runPlan(plan('finish'));
@@ -193,6 +230,33 @@ describe.skipIf(process.platform === 'win32')('what an unfinished export leaves'
     15_000,
   );
 
+  it.each(['mkdtempSync', 'rmdirSync'])(
+    'leaves no folder behind when stopped during %s',
+    async (call) => {
+      const { steps } = plan('finish');
+      const runner = `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { runPlan } from ${JSON.stringify(resolve('src/timeline/run-plan.ts'))};
+        const real = fs.${call};
+        fs.${call} = (...args) => {
+          if ('${call}' === 'rmdirSync') process.kill(process.pid, 'SIGINT');
+          const result = real(...args);
+          if ('${call}' === 'mkdtempSync') process.kill(process.pid, 'SIGINT');
+          return result;
+        };
+        syncBuiltinESMExports();
+        await runPlan(${JSON.stringify({ ...plan('finish'), steps: steps.slice(1) })});
+      `;
+      const args = ['--import', 'tsx', '--input-type=module', '-e', runner];
+      const child = spawn(process.execPath, args, { stdio: 'ignore' });
+      children.push(child);
+      await once(child, 'exit');
+      expect(await files()).toEqual(call === 'rmdirSync' ? ['out.mp4'] : []);
+    },
+    15_000,
+  );
+
   it("puts a long command's filter file in the workspace, not beside the export", async () => {
     const long = plan('finish');
     const graph = 'x'.repeat(INLINE_COMMAND_MAX);
@@ -220,6 +284,16 @@ describe.skipIf(process.platform === 'win32')('what an unfinished export leaves'
       );
       expect(await readFile(output, 'utf8')).toContain('finish');
       expect(await readdir(join(bin, 'workspace'))).toEqual([]);
+    });
+
+    it('exports over a file it can write but not read', async () => {
+      await writeFile(output, 'an earlier export', { mode: 0o200 });
+      await chmod(dir, 0o555);
+      const { steps } = plan('finish');
+      await runPlan({ ...plan('finish'), steps: steps.slice(1) });
+      expect((await lstat(output)).mode & 0o777).toBe(0o200);
+      await chmod(output, 0o600);
+      expect(await readFile(output, 'utf8')).toMatch(/^-y finish/);
     });
 
     it('ends by the signal that stops it when the folder can no longer be read', async () => {
