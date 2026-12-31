@@ -57,7 +57,7 @@ export function useSideTabs({ hasDetail, hasError }: { hasDetail: boolean; hasEr
   // The button that opened a tab can be in the one it hides. Its focus would be
   // lost, so the new tab gets it.
   useLayoutEffect(() => {
-    if (document.activeElement?.closest('[hidden]')) {
+    if (document.activeElement?.getClientRects().length === 0) {
       document.getElementById(sideTabId(current))?.focus();
     }
   }, [current]);
