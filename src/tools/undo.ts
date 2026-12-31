@@ -20,7 +20,7 @@ export interface UndoResult {
 }
 
 export async function undo(input: UndoInputType = {}): Promise<UndoResult> {
-  if (input.snapshotLabel) {
+  if (input.snapshotLabel !== undefined) {
     // Read+validate the snapshot OUTSIDE the mutation so a bad file fails fast
     // (a torn snapshot throws SessionCorruptError, not a raw parse error).
     // Restore via overwriteSession (NOT mutateSession): restore must succeed even

@@ -531,7 +531,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     if (!rev.success) return c.json({ error: 'rev must be a whole number.' }, 400);
     try {
       const { undone, label, doc } = await undoLastDocOp(timelineOf(c), { expectedRev: rev.data });
-      return c.json({ undone, label: label ?? null, rev: doc.rev });
+      return c.json({ undone, label: label ?? null, document: doc });
     } catch (err) {
       if (err instanceof CompositionConflictError) return c.json({ error: err.message }, 409);
       throw err;
@@ -541,7 +541,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   /** POST /api/timeline/redo — redo the most recently undone document edit. */
   app.post('/api/timeline/redo', async (c) => {
     const { redone, label, doc } = await redoDocOp(timelineOf(c));
-    return c.json({ redone, label: label ?? null, rev: doc.rev });
+    return c.json({ redone, label: label ?? null, document: doc });
   });
 
   /** GET /api/timeline/history — undo/redo availability for the doc op-log. */

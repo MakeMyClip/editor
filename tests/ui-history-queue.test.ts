@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHistoryQueue } from '../src/ui/web/src/lib/history-queue.js';
 
 /** A promise to settle by hand, as a slow answer from the server. */
@@ -22,7 +22,6 @@ function setup() {
       timeline = 'main',
       isRepeat = false,
       answer = async (rev: number | undefined): Promise<number | null> => (rev ?? 0) + 1,
-      refresh = async (): Promise<unknown> => undefined,
     } = {},
   ) =>
     queue.press({
@@ -33,7 +32,6 @@ function setup() {
         sent.push(`${direction} ${timeline}@${rev}`);
         return answer(rev);
       },
-      refresh,
     });
   return { queue, sent, press };
 }
@@ -99,21 +97,45 @@ describe('the browser editor’s undo queue', () => {
     queue.show('main', 9);
     // Another tab restored an older timeline.
     queue.show('main', 4);
-    await press('undo', {
-      // Someone else's edit comes with the answer, and the page shows it.
-      refresh: async () => queue.show('main', 6),
-    });
     await press('undo');
-    expect(sent).toEqual(['undo main@undefined', 'undo main@4', 'undo main@6']);
+    expect(sent).toEqual(['undo main@undefined', 'undo main@4']);
+  });
+
+  it('counts an edit the page made while the press before was running', async () => {
+    const { queue, sent, press } = setup();
+    const undone = slow<number | null>();
+    queue.show('main', 5);
+    const first = press('undo', { answer: () => undone.answer });
+    queue.addEdit('main', Promise.resolve(7));
+    await Promise.resolve();
+    const second = press('undo');
+    undone.settle(6);
+    await Promise.all([first, second]);
+    expect(sent).toEqual(['undo main@5', 'undo main@7']);
+  });
+
+  it('drops what waits for a deleted timeline, and starts over for a new one', async () => {
+    const { queue, sent, press } = setup();
+    const undone = slow<number | null>();
+    queue.show('short-1', 5);
+    const first = press('undo', { timeline: 'short-1', answer: () => undone.answer });
+    const second = press('undo', { timeline: 'short-1' });
+    await vi.waitFor(() => expect(sent).toEqual(['undo short-1@5']));
+    queue.forget('short-1');
+    queue.show('short-1', 1);
+    undone.settle(6);
+    await Promise.all([first, second]);
+    await press('undo', { timeline: 'short-1' });
+    expect(sent).toEqual(['undo short-1@5', 'undo short-1@1']);
   });
 
   it('goes on step by step while the key is held', async () => {
     const { queue, sent, press } = setup();
-    const refresh = slow<void>();
+    const undone = slow<number | null>();
     queue.show('main', 5);
-    const first = press('undo', { refresh: () => refresh.answer });
+    const first = press('undo', { answer: () => undone.answer });
     await press('undo', { isRepeat: true });
-    refresh.settle();
+    undone.settle(6);
     await first;
     expect(sent).toEqual(['undo main@5']);
     await press('undo', { isRepeat: true });

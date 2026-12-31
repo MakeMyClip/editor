@@ -61,6 +61,12 @@ describe('undo', () => {
     await expect(undo({})).rejects.toThrow(/empty/i);
   });
 
+  it('refuses an empty snapshot name instead of popping an entry', async () => {
+    await appendOp({ tool: 'a', args: {}, result: {} });
+    await expect(undo({ snapshotLabel: '' })).rejects.toThrow('Snapshot "" not found');
+    expect((await readSession()).entries).toHaveLength(1);
+  });
+
   it('restores from a snapshot', async () => {
     await appendOp({ tool: 'a', args: {}, result: {} });
     await snapshot({ label: 'one-op' });
