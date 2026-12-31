@@ -9,7 +9,6 @@ import {
   HOOK_TRACK,
   planCaptions,
 } from './captions.js';
-import { anchoredBaselineY } from './cards.js';
 import { ColorSchema } from './color.js';
 import { type MediaInfo, videoLayers } from './compile.js';
 import {
@@ -809,21 +808,16 @@ export async function lowerVerb(
       if (text === undefined && !hasStyle) return [];
       const found = findClip(comp, clipId);
       const edited = found?.clip;
+      let isTitle = false;
       // An anchor asked for places the text up and down again, not its baseline.
       if (
         fields.anchor !== undefined &&
         edited?.kind === 'text' &&
         edited.style.baselineY !== undefined
       ) {
-        // Off its own track, the baseline tells a card or hook line from a caption.
-        style.baselineY =
-          edited.style.margin && !isPresetTrack(found?.track.id)
-            ? anchoredBaselineY(comp, {
-                ...edited.style,
-                anchor: fields.anchor,
-                fontSize: fields.fontSize ?? edited.style.fontSize,
-              })
-            : null;
+        style.baselineY = null;
+        // Off its own track, the baseline told a card or hook line from a caption.
+        isTitle = edited.style.margin !== undefined && !isPresetTrack(found?.track.id);
       }
       const isFontTouched = [text, fields.fontFamily, fields.fontWeight, fields.uppercase].some(
         (v) => v !== undefined,
@@ -862,6 +856,7 @@ export async function lowerVerb(
           op: 'setText',
           clipId,
           ...(text !== undefined ? { text } : {}),
+          ...(isTitle ? { title: true } : {}),
           ...(hasStyle ? { style } : {}),
         },
       ];
