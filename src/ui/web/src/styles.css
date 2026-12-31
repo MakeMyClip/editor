@@ -1973,6 +1973,7 @@ select.form-input {
 }
 
 .is-narrow .side-tabs {
+  grid-row: 2;
   padding-inline: 0.5rem;
 }
 
@@ -1984,4 +1985,19 @@ select.form-input {
   grid-area: 3 / 1;
   border-left: 0;
   border-right: 1px solid var(--border);
+}
+
+/* A low window: the tracks scroll, down to two of them, so the preview and the
+   settings keep their height. The import row makes room for the settings too, but
+   not while it has an import or an error to show. */
+@media (max-height: 600px) {
+  .doc-tl-scroll {
+    /* The ruler, two tracks and the scrollbar. */
+    max-height: clamp(124px, 100vh - 340px, 260px);
+    padding-block: 0.2rem 0;
+  }
+
+  .is-narrow:has(> .stage-detail:not([hidden])) .import-zone.is-idle {
+    display: none;
+  }
 }

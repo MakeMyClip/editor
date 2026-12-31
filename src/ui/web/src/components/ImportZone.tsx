@@ -60,7 +60,7 @@ export function ImportZone({
       onDrop={onDrop}
       aria-label="Files and history"
     >
-      <div className="import-zone">
+      <div className={`import-zone${loading || error ? '' : ' is-idle'}`}>
         <div className="import-zone-prompt">
           {loading ? (
             <span>Importing…</span>
