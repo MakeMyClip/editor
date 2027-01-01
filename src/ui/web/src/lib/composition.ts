@@ -67,7 +67,7 @@ export function bottomVideos(entries: SessionEntry[], primaryId: string): Bottom
  *  file name, or its media id when the session log doesn't name it. */
 export function clipLabel(clip: Clip, names: ReadonlyMap<string, string>): string {
   if (clip.kind === 'media') return names.get(clip.mediaId) ?? clip.mediaId;
-  if (clip.kind === 'text') return `“${clip.text.slice(0, 20)}”`;
+  if (clip.kind === 'text') return `“${clip.text}”`;
   return `color · ${clip.color}`;
 }
 
