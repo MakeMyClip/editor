@@ -109,8 +109,8 @@ describe('clipLabel', () => {
   it('does not truncate long text clip labels', () => {
     const names = new Map<string, string>();
     const text = 'Working from home, week 3';
-    expect(
-      clipLabel({ kind: 'text', id: 'c_t', startSec: 0, text, durationSec: 2 }, names),
-    ).toBe(`“${text}”`);
+    expect(clipLabel({ kind: 'text', id: 'c_t', startSec: 0, text, durationSec: 2 }, names)).toBe(
+      `“${text}”`,
+    );
   });
 });
