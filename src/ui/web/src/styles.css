@@ -1799,6 +1799,8 @@ select.form-input {
   right: 0;
   bottom: calc(100% + 6px);
   z-index: 20;
+  max-height: calc(100dvh - 15rem);
+  overflow-y: auto;
   width: 300px;
   display: flex;
   flex-direction: column;
